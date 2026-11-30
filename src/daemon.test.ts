@@ -352,6 +352,34 @@ test('two results requesting the same operation, subject and key start one job',
   assert.deepEqual((await jobsBy(daemon, 'emit')).map((job) => job.outcome?.next), [[sinks[0]?.id], [sinks[0]?.id]]);
 });
 
+test('a request for a subject a question was opened on during the run waits for the answer', async () => {
+  const p = await project({ extraOperations: [
+    '      emit: { kind: script, command: node scripts/emit-later.mjs }',
+    '      sink: { kind: script, command: node scripts/sink.mjs }',
+  ].join('\n') });
+  const release = join(p.root, 'release');
+  await writeFile(join(p.root, 'scripts', 'emit-later.mjs'), [
+    "import { existsSync, writeFileSync } from 'node:fs';",
+    "if (process.argv.includes('--describe')) { console.log(JSON.stringify({ contract: 1 })); process.exit(0); }",
+    `const timer = setInterval(() => { if (!existsSync(${JSON.stringify(release)})) return; clearInterval(timer);`,
+    "  writeFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'done', next: [{ operation: 'sink', subject: 'pr-7' }, { operation: 'sink', subject: 'pr-8' }] })); }, 50);",
+  ].join('\n'));
+  await writeFile(join(p.root, 'scripts', 'sink.mjs'), [
+    "import { writeFileSync } from 'node:fs';",
+    "if (process.argv.includes('--describe')) { console.log(JSON.stringify({ contract: 1 })); process.exit(0); }",
+    "writeFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'done' }));",
+  ].join('\n'));
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'emit', subject: '', input: {}, trigger: { id: 'look', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'emit'))[0]?.status === 'running');
+  await daemon.waits.open('demo', 'demo', 'ask-pr-7', 1, { on: 'answer', subject: 'pr-7', key: 'q1', resume: 'sink', input: {} });
+  await writeFile(release, '1');
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'emit'))[0]?.status === 'done' && (await jobsBy(daemon, 'sink', 'pr-8'))[0]?.status === 'done');
+  assert.deepEqual(await jobsBy(daemon, 'sink', 'pr-7'), []);
+  assert.ok(p.lines.some((line) => line.includes('left to the answer') && line.includes('pr-7')));
+});
+
 /** A herdr that hosts tabs: its pane runs the wrapper as a detached shell, as `herdr pane run` would. */
 function hostingHerdr(notes: string[] = []): Herdr {
   return {

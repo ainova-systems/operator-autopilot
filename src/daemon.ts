@@ -1262,7 +1262,15 @@ export class Daemon {
       if (!run.slot?.member || !workflow) return undefined;
       return workflow.operations.get(operation)?.pool === run.slot.pool ? run.slot.member : undefined;
     };
+    // A question opened on a subject while this run was looking cannot be in what it saw: a request
+    // for that subject repeats work the question has just stopped, so it waits for the answer instead.
+    const askedSince = new Set((await this.waits.listOpen({ workflow: job.workflow }))
+      .filter((wait) => wait.jobId !== job.id && wait.createdAt >= run.startedAt).map((wait) => wait.subject));
     for (const [index, request] of result.next.entries()) {
+      if (askedSince.has(request.subject)) {
+        this.log.info('a request for a subject asked about during the run is left to the answer', { job: job.id, operation: request.operation, subject: request.subject });
+        continue;
+      }
       const member = request.member ?? stay(request.operation);
       const queued = await enqueue(this.jobs, {
         project: this.manifest.project,
