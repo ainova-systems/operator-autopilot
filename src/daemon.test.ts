@@ -362,7 +362,8 @@ test('a request for a subject a question was opened on during the run waits for 
     "import { existsSync, writeFileSync } from 'node:fs';",
     "if (process.argv.includes('--describe')) { console.log(JSON.stringify({ contract: 1 })); process.exit(0); }",
     `const timer = setInterval(() => { if (!existsSync(${JSON.stringify(release)})) return; clearInterval(timer);`,
-    "  writeFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'done', next: [{ operation: 'sink', subject: 'pr-7' }, { operation: 'sink', subject: 'pr-8' }] })); }, 50);",
+    "  const next = ['pr-7', 'pr-8', 'pr-9', 'pr-10'].map((subject) => ({ operation: 'sink', subject }));",
+    "  writeFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'done', next, endSubjects: ['pr-10'] })); }, 50);",
   ].join('\n'));
   await writeFile(join(p.root, 'scripts', 'sink.mjs'), [
     "import { writeFileSync } from 'node:fs';",
@@ -371,11 +372,17 @@ test('a request for a subject a question was opened on during the run waits for 
   ].join('\n'));
   const daemon = p.daemon();
   await daemon.acquireLeader();
+  // A question the run could see: its subject's request stands.
+  await daemon.waits.open('demo', 'demo', 'ask-pr-8', 1, { on: 'answer', subject: 'pr-8', key: 'q1', resume: 'sink', input: {} });
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'emit', subject: '', input: {}, trigger: { id: 'look', name: 'test', kind: 'manual' } });
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'emit'))[0]?.status === 'running');
   await daemon.waits.open('demo', 'demo', 'ask-pr-7', 1, { on: 'answer', subject: 'pr-7', key: 'q1', resume: 'sink', input: {} });
+  // Opened during the run, but its answer resumes another operation, or this result ends the subject.
+  await daemon.waits.open('demo', 'demo', 'ask-pr-9', 1, { on: 'answer', subject: 'pr-9', key: 'q1', resume: 'emit', input: {} });
+  await daemon.waits.open('demo', 'demo', 'ask-pr-10', 1, { on: 'answer', subject: 'pr-10', key: 'q1', resume: 'sink', input: {} });
   await writeFile(release, '1');
-  await pollUntil(daemon, async () => (await jobsBy(daemon, 'emit'))[0]?.status === 'done' && (await jobsBy(daemon, 'sink', 'pr-8'))[0]?.status === 'done');
+  const sunk = async (subject: string) => (await jobsBy(daemon, 'sink', subject))[0]?.status === 'done';
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'emit'))[0]?.status === 'done' && (await sunk('pr-8')) && (await sunk('pr-9')) && (await sunk('pr-10')));
   assert.deepEqual(await jobsBy(daemon, 'sink', 'pr-7'), []);
   assert.ok(p.lines.some((line) => line.includes('left to the answer') && line.includes('pr-7')));
 });
