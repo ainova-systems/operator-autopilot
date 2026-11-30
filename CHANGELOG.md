@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.11.11] - 2026-11-30
+
+- A `next` request is left to the answer when, while its run was looking, a question opened on its subject whose answer resumes the requested operation: the run could not see that question, and the request ran the operation once more for nothing. Requests for a subject the same result ends still run.
+
 ## [0.11.10] - 2026-11-18
 
 - A result's `evidence` of any shape is read as a list of strings: a map as `key: value` entries and a value that is not a string as JSON. A map holding numbers, booleans or nested values still failed the finished run as an invalid result, and the subject stopped moving.

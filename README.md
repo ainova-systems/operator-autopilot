@@ -122,7 +122,9 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
 - **Dedupe, not exactly-once.** A job's id is derived from (workflow, operation, subject, trigger
   id); the same trigger twice is one job. A `next` request may carry a `key`: requests with the
   same operation, subject and key are one job while its record is kept, so a discovery that runs
-  every few minutes can ask for the same work each time. Operations re-read live state before acting.
+  every few minutes can ask for the same work each time. A request whose subject got a question
+  during the run, answered by the same operation, is left to that answer. Operations re-read live
+  state before acting.
 - **Crash safety.** A run's wrapper is detached from the daemon and leaves a heartbeat and
   `exit.json` in its run directory. A restarted daemon adopts running jobs instead of starting them
   again, and re-runs a job whose wrapper died.
