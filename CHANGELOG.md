@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.12] - 2026-12-06
+
 - A Codex run that resumes its per-subject thread while another process still writes it - a tab the runtime just closed, or one a console restored after a restart - resumes again after 5 s and 15 s, then continues in a fresh thread, instead of failing on Codex's `already has an active writer` and waiting for the operation's retry.
 
 ## [0.11.11] - 2026-11-30
