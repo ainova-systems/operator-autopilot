@@ -15,6 +15,8 @@ export interface EngineCommand {
    * it under its id. The wrapper, where the session runs, picks between them.
    */
   session?: { id: string; resume: boolean; resumeArgv: string[]; freshArgv: string[] };
+  /** A Codex run that resumes a thread (`argv`), and the command that starts a fresh one instead. */
+  codexThread?: { id: string; freshArgv: string[] };
 }
 
 export interface CommandContext {
@@ -99,10 +101,10 @@ export function buildCommand(op: OperationSpec, context: CommandContext): Engine
       ];
       const shared = ['--json', '-o', outputPath, ...(op.contractResult && op.access === 'write' ? ['-c', `sandbox_workspace_write.writable_roots=${JSON.stringify([context.runDir])}`] : []), ...(op.schema ? ['--output-schema', resolve(context.root, op.schema)] : []), ...(model ? ['-m', model] : []), ...fromAgent, ...op.args];
       // `exec resume` takes no --sandbox flag, so the read-only sandbox is set through config there.
-      const argv = context.threadId
-        ? ['codex', 'exec', 'resume', context.threadId, ...shared, '-c', `sandbox_mode=${JSON.stringify(sandbox)}`, prompt]
-        : ['codex', 'exec', '-s', sandbox, ...shared, prompt];
-      return { argv, outputPath };
+      const freshArgv = ['codex', 'exec', '-s', sandbox, ...shared, prompt];
+      if (!context.threadId) return { argv: freshArgv, outputPath };
+      const argv = ['codex', 'exec', 'resume', context.threadId, ...shared, '-c', `sandbox_mode=${JSON.stringify(sandbox)}`, prompt];
+      return { argv, outputPath, codexThread: { id: context.threadId, freshArgv } };
     }
   }
 }

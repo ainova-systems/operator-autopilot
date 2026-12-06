@@ -15,6 +15,10 @@ const HEAD_CHARS = 4_000;
 /** What claude 2.1.308 prints when it refuses a session id. */
 const ALREADY_IN_USE = 'is already in use';
 const NO_CONVERSATION = 'No conversation found with session ID';
+/** What Codex 0.173 prints when it refuses to resume a thread another process still writes. */
+const ACTIVE_WRITER = 'already has an active writer';
+/** How long a run waits for that process before each new resume. */
+const CODEX_WRITER_WAITS_MS = [5_000, 15_000];
 
 /** Signals the command's whole process group, so a shell's children end with it. */
 export function signalGroup(pid: number, signal: NodeJS.Signals): void {
@@ -237,6 +241,29 @@ export async function runJobExec(runDir: string): Promise<number> {
       say(`operator: claude would not ${resuming ? 'start' : 'resume'} session ${session.id}; trying once to ${resuming ? 'resume' : 'start'} it\n`);
       head = '';
       exit = await runCommand(resuming ? session.resumeArgv : session.freshArgv);
+    }
+  }
+  // A Codex thread whose earlier client has not let go yet - a tab the runtime just closed, or one a
+  // console restored after a restart - refuses the resume at once. That process ends on its own, so
+  // the resume is tried again after each wait, and a thread still held after the last one continues
+  // in a fresh thread rather than failing the run. Only on Codex's own refusal message.
+  const thread = launch.codexThread;
+  if (thread && attended === undefined) {
+    const waits = thread.retryDelaysMs ?? CODEX_WRITER_WAITS_MS;
+    const refused = async (): Promise<boolean> => !stopping && !released && !exit.timedOut && exit.signal === null && exit.exitCode !== 0
+      && head.includes(ACTIVE_WRITER) && !(await resultWritten(String(launch.env['OPERATOR_RESULT'])));
+    for (const wait of waits) {
+      if (!(await refused())) break;
+      say(`operator: codex thread ${thread.id} is still held by another process; resuming it again in ${Math.round(wait / 1000)}s\n`);
+      await new Promise((resolveWait) => setTimeout(resolveWait, wait));
+      if (stopping) break;
+      head = '';
+      exit = await runCommand(launch.argv);
+    }
+    if (await refused()) {
+      say(`operator: codex thread ${thread.id} is still held; continuing in a fresh thread\n`);
+      head = '';
+      exit = await runCommand(thread.freshArgv);
     }
   }
 

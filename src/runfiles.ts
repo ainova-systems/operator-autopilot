@@ -28,6 +28,11 @@ export interface LaunchSpec {
   retainedTab?: boolean;
   /** A claude session the wrapper resumes when claude has it, and starts under its id otherwise. */
   claudeSession?: { id: string; resume: boolean; resumeArgv: string[]; freshArgv: string[] };
+  /**
+   * A Codex run that resumes its per-subject thread (`argv`): when Codex says another process still
+   * writes the thread, the wrapper waits `retryDelaysMs` and resumes again, then starts `freshArgv`.
+   */
+  codexThread?: { id: string; freshArgv: string[]; retryDelaysMs?: number[] };
   /** The host the daemon goes by, recorded by the wrapper: a pane does not inherit the daemon's environment. */
   host?: string;
 }

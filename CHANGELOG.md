@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A Codex run that resumes its per-subject thread while another process still writes it - a tab the runtime just closed, or one a console restored after a restart - resumes again after 5 s and 15 s, then continues in a fresh thread, instead of failing on Codex's `already has an active writer` and waiting for the operation's retry.
+
 ## [0.11.11] - 2026-11-30
 
 - A `next` request is left to the answer when, while its run was looking, a question opened on its subject whose answer resumes the requested operation: the run could not see that question, and the request ran the operation once more for nothing. Requests for a subject the same result ends still run.
