@@ -260,7 +260,10 @@ export async function runJobExec(runDir: string): Promise<number> {
     for (const wait of waits) {
       if (!(await refused())) break;
       say(`operator: codex thread ${thread.id} is still held by another process; resuming it again in ${Math.round(wait / 1000)}s\n`);
+      // The refused command has ended: a signal now has no process to reach, only the wait to end.
+      current = undefined;
       await new Promise<void>((resolveWait) => {
+        if (signalled) { resolveWait(); return; }
         const timer = setTimeout(resolveWait, wait);
         interruptWait = () => { clearTimeout(timer); resolveWait(); };
       });
