@@ -96,6 +96,7 @@ export async function prepareRun(manifest: Manifest, job: JobRecord, op: Operati
     suspendQuotaTimeout: Boolean(options.attended) && ![op.pool, op.limit].some((name) => name && manifest.pools.get(name)?.kind === 'limit'),
     ...(op.engine !== 'command' ? { provider: op.engine } : {}),
     ...(command.session ? { claudeSession: command.session } : {}),
+    ...(command.codexThread ? { codexThread: command.codexThread } : {}),
     ...(options.retain ? { retainedTab: true } : {}),
     ...(options.attended ? { attended: { resultPath, graceMs: ATTENDED_CLOSE_GRACE_MS, ...(options.retain ? { retain: true } : op.keepTabMs > 0 ? { keepMs: op.keepTabMs } : {}) } } : {}),
     ...(manifest.envFile ? { envFile: manifest.envFile } : {}),

@@ -172,3 +172,75 @@ for (const exitDelay of [0, 1000, 1500]) {
     assert.notEqual(child.signalCode, 'SIGKILL', 'wrapper must exit without an external watchdog');
   });
 }
+
+/** A Codex run in a per-subject thread: `codex exec resume` while another writer holds the thread, then a fresh thread. */
+async function codexThreadDir(busyResumes: number, retryDelaysMs = [10, 10]): Promise<{ dir: string; log: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-exec-'));
+  dirs.push(dir);
+  const resultPath = runPath(dir, 'result');
+  const log = join(dir, 'launches.log');
+  const count = join(dir, 'resumes');
+  // Codex refuses to resume a thread another process still writes; this one refuses the first `busyResumes` tries.
+  const resume = [process.execPath, '-e', [
+    "const fs = require('node:fs');",
+    `fs.appendFileSync(${JSON.stringify(log)}, 'resume\\n');`,
+    `const n = fs.existsSync(${JSON.stringify(count)}) ? Number(fs.readFileSync(${JSON.stringify(count)}, 'utf8')) : 0;`,
+    `fs.writeFileSync(${JSON.stringify(count)}, String(n + 1));`,
+    `if (n < ${busyResumes}) { console.error('Error: thread/resume: thread/resume failed: thread t-1 already has an active writer (code -32600)'); process.exit(1); }`,
+    WRITE_RESULT,
+  ].join(' ')];
+  const fresh = [process.execPath, '-e', `require('node:fs').appendFileSync(${JSON.stringify(log)}, 'fresh\\n'); ${WRITE_RESULT}`];
+  const launch: LaunchSpec = {
+    jobId: 'j1', attempt: 1, title: 'pr-7 op:review', argv: resume, cwd: dir,
+    env: { OPERATOR_RESULT: resultPath }, timeoutMs: 30_000,
+    codexThread: { id: 't-1', freshArgv: fresh, retryDelaysMs },
+  };
+  await writeJsonAtomic(runPath(dir, 'launch'), launch);
+  return { dir, log };
+}
+
+test('a Codex thread another writer still holds is resumed again once it is free, not failed', async () => {
+  const { dir, log } = await codexThreadDir(1);
+  assert.equal(await runJobExec(dir), 0);
+  assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['resume', 'resume']);
+});
+
+test('a Codex thread that stays held through every retry continues in a fresh thread', async () => {
+  const { dir, log } = await codexThreadDir(99);
+  assert.equal(await runJobExec(dir), 0);
+  assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['resume', 'resume', 'resume', 'fresh']);
+});
+
+test('a Codex run that fails for another reason is not retried', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-exec-'));
+  dirs.push(dir);
+  const log = join(dir, 'launches.log');
+  const fail = [process.execPath, '-e', `require('node:fs').appendFileSync(${JSON.stringify(log)}, 'resume\\n'); console.error('Error: model unavailable'); process.exit(1);`];
+  const launch: LaunchSpec = {
+    jobId: 'j1', attempt: 1, title: 'pr-7 op:review', argv: fail, cwd: dir,
+    env: { OPERATOR_RESULT: runPath(dir, 'result') }, timeoutMs: 30_000,
+    codexThread: { id: 't-1', freshArgv: fail, retryDelaysMs: [10, 10] },
+  };
+  await writeJsonAtomic(runPath(dir, 'launch'), launch);
+  assert.equal(await runJobExec(dir), 1);
+  assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['resume']);
+});
+
+test('a stop while the wrapper waits for a held Codex thread ends the wait, and nothing more starts', async () => {
+  const { dir, log } = await codexThreadDir(99, [20_000]);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `import { runJobExec } from ${JSON.stringify(new URL('./job-exec.ts', import.meta.url).href)}; await runJobExec(${JSON.stringify(dir)});`], { stdio: 'ignore' });
+  const closed = new Promise<void>((resolve) => child.on('close', () => resolve()));
+  const watchdog = setTimeout(() => child.kill('SIGKILL'), 10_000);
+  for (let i = 0; i < 100; i += 1) {
+    const text = await readFile(runPath(dir, 'output'), 'utf8').catch(() => '');
+    if (text.includes('resuming it again')) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const stoppedAt = Date.now();
+  child.kill('SIGTERM');
+  await closed;
+  clearTimeout(watchdog);
+  assert.ok(Date.now() - stoppedAt < 5_000, 'the 20 s wait was cut short');
+  assert.notEqual(child.signalCode, 'SIGKILL');
+  assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['resume']);
+});

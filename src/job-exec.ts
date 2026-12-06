@@ -15,6 +15,10 @@ const HEAD_CHARS = 4_000;
 /** What claude 2.1.308 prints when it refuses a session id. */
 const ALREADY_IN_USE = 'is already in use';
 const NO_CONVERSATION = 'No conversation found with session ID';
+/** What Codex 0.173 prints when it refuses to resume a thread another process still writes. */
+const ACTIVE_WRITER = 'already has an active writer';
+/** How long a run waits for that process before each new resume. */
+const CODEX_WRITER_WAITS_MS = [5_000, 15_000];
 
 /** Signals the command's whole process group, so a shell's children end with it. */
 export function signalGroup(pid: number, signal: NodeJS.Signals): void {
@@ -133,8 +137,13 @@ export async function runJobExec(runDir: string): Promise<number> {
   let stopping = false;
   /** The start of what the command printed, where claude says why a session would not start. */
   let head = '';
+  /** Any signal forwarded while the wrapper waits between two commands ends the wait, and no command follows. */
+  let signalled = false;
+  let interruptWait: (() => void) | undefined;
   const forward = (signal: NodeJS.Signals): void => {
     if (signal !== 'SIGINT') stopping = true;
+    signalled = true;
+    interruptWait?.();
     if (current) signalCommand(current, signal);
   };
   process.on('SIGTERM', forward);
@@ -237,6 +246,36 @@ export async function runJobExec(runDir: string): Promise<number> {
       say(`operator: claude would not ${resuming ? 'start' : 'resume'} session ${session.id}; trying once to ${resuming ? 'resume' : 'start'} it\n`);
       head = '';
       exit = await runCommand(resuming ? session.resumeArgv : session.freshArgv);
+    }
+  }
+  // A Codex thread whose earlier client has not let go yet - a tab the runtime just closed, or one a
+  // console restored after a restart - refuses the resume at once. That process ends on its own, so
+  // the resume is tried again after each wait, and a thread still held after the last one continues
+  // in a fresh thread rather than failing the run. Only on Codex's own refusal message.
+  const thread = launch.codexThread;
+  if (thread && attended === undefined) {
+    const waits = thread.retryDelaysMs ?? CODEX_WRITER_WAITS_MS;
+    const refused = async (): Promise<boolean> => !stopping && !signalled && !released && !exit.timedOut && exit.signal === null && exit.exitCode !== 0
+      && head.includes(ACTIVE_WRITER) && !(await resultWritten(String(launch.env['OPERATOR_RESULT'])));
+    for (const wait of waits) {
+      if (!(await refused())) break;
+      say(`operator: codex thread ${thread.id} is still held by another process; resuming it again in ${Math.round(wait / 1000)}s\n`);
+      // The refused command has ended: a signal now has no process to reach, only the wait to end.
+      current = undefined;
+      await new Promise<void>((resolveWait) => {
+        if (signalled) { resolveWait(); return; }
+        const timer = setTimeout(resolveWait, wait);
+        interruptWait = () => { clearTimeout(timer); resolveWait(); };
+      });
+      interruptWait = undefined;
+      if (stopping || signalled) break;
+      head = '';
+      exit = await runCommand(launch.argv);
+    }
+    if (await refused()) {
+      say(`operator: codex thread ${thread.id} is still held; continuing in a fresh thread\n`);
+      head = '';
+      exit = await runCommand(thread.freshArgv);
     }
   }
 

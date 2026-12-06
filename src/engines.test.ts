@@ -29,6 +29,9 @@ test('a codex operation is read-only, schema-bound, and resumes its thread', () 
   assert.deepEqual(resumed.argv.slice(0, 4), ['codex', 'exec', 'resume', 'th-1']);
   assert.ok(!resumed.argv.includes('-s'));
   assert.ok(resumed.argv.includes('sandbox_mode="read-only"'));
+  // A held thread falls back to the fresh command, which a run without a thread has no use for.
+  assert.deepEqual(resumed.codexThread, { id: 'th-1', freshArgv: fresh.argv });
+  assert.equal(fresh.codexThread, undefined);
 });
 
 test('a codex operation carries its agent definition\'s model and instructions', () => {
@@ -52,6 +55,11 @@ test('the codex thread id is read from the JSON event stream', () => {
   const output = 'operator: job j1\n{"type":"thread.started","thread_id":"0199-abc"}\n{"type":"turn.completed"}\nplain text\n';
   assert.equal(findCodexThread(output), '0199-abc');
   assert.equal(findCodexThread('no events here'), undefined);
+});
+
+test('a run that resumed a held thread and then started a fresh one records the fresh thread', () => {
+  const output = '{"type":"thread.started","thread_id":"held-1"}\nError: thread held-1 already has an active writer\n{"type":"thread.started","thread_id":"fresh-2"}\n';
+  assert.equal(findCodexThread(output), 'fresh-2');
 });
 
 test('an attended claude run starts a session with the same prompt; without its terminal it runs -p', () => {
