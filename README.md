@@ -184,7 +184,9 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   it new under the same id - its first run never got to start it. If an agent run's claude still
   refuses ("already in use", "No conversation found"), the wrapper tries once the other way; never
   after a result, a signal or a hand-over, and never in an attended session, whose terminal output the
-  wrapper does not see - one the owner quit stays quit. A session kept after its result no longer has a timeout. `keepTab` applies to per-job tabs
+  wrapper does not see - one the owner quit stays quit. A Codex run whose per-subject thread is still
+  held by an earlier client ("already has an active writer") resumes it again after 5 s and 15 s, then
+  continues in a fresh thread, which becomes the subject's thread; a signal during a wait ends the run. A session kept after its result no longer has a timeout. `keepTab` applies to per-job tabs
   only.
 - **Tabs in use.** The runtime closes a tab - a kept tab whose `keepTab` ran out, a per-subject tab
   whose subject ended - or ends the session in a per-subject tab for the next run only when herdr

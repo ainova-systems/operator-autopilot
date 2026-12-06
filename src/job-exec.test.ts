@@ -174,7 +174,7 @@ for (const exitDelay of [0, 1000, 1500]) {
 }
 
 /** A Codex run in a per-subject thread: `codex exec resume` while another writer holds the thread, then a fresh thread. */
-async function codexThreadDir(busyResumes: number): Promise<{ dir: string; log: string }> {
+async function codexThreadDir(busyResumes: number, retryDelaysMs = [10, 10]): Promise<{ dir: string; log: string }> {
   const dir = await mkdtemp(join(tmpdir(), 'operator-exec-'));
   dirs.push(dir);
   const resultPath = runPath(dir, 'result');
@@ -193,7 +193,7 @@ async function codexThreadDir(busyResumes: number): Promise<{ dir: string; log: 
   const launch: LaunchSpec = {
     jobId: 'j1', attempt: 1, title: 'pr-7 op:review', argv: resume, cwd: dir,
     env: { OPERATOR_RESULT: resultPath }, timeoutMs: 30_000,
-    codexThread: { id: 't-1', freshArgv: fresh, retryDelaysMs: [10, 10] },
+    codexThread: { id: 't-1', freshArgv: fresh, retryDelaysMs },
   };
   await writeJsonAtomic(runPath(dir, 'launch'), launch);
   return { dir, log };
@@ -223,5 +223,24 @@ test('a Codex run that fails for another reason is not retried', async () => {
   };
   await writeJsonAtomic(runPath(dir, 'launch'), launch);
   assert.equal(await runJobExec(dir), 1);
+  assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['resume']);
+});
+
+test('a stop while the wrapper waits for a held Codex thread ends the wait, and nothing more starts', async () => {
+  const { dir, log } = await codexThreadDir(99, [20_000]);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `import { runJobExec } from ${JSON.stringify(new URL('./job-exec.ts', import.meta.url).href)}; await runJobExec(${JSON.stringify(dir)});`], { stdio: 'ignore' });
+  const closed = new Promise<void>((resolve) => child.on('close', () => resolve()));
+  const watchdog = setTimeout(() => child.kill('SIGKILL'), 10_000);
+  for (let i = 0; i < 100; i += 1) {
+    const text = await readFile(runPath(dir, 'output'), 'utf8').catch(() => '');
+    if (text.includes('resuming it again')) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const stoppedAt = Date.now();
+  child.kill('SIGTERM');
+  await closed;
+  clearTimeout(watchdog);
+  assert.ok(Date.now() - stoppedAt < 5_000, 'the 20 s wait was cut short');
+  assert.notEqual(child.signalCode, 'SIGKILL');
   assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['resume']);
 });

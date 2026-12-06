@@ -109,18 +109,22 @@ export function buildCommand(op: OperationSpec, context: CommandContext): Engine
   }
 }
 
-/** Finds the thread id Codex announces on its JSON event stream (`thread.started`). */
+/**
+ * Finds the thread id Codex announces on its JSON event stream (`thread.started`). The last one wins:
+ * a run that resumed a held thread and then started a fresh one continues in the fresh thread.
+ */
 export function findCodexThread(output: string): string | undefined {
+  let found: string | undefined;
   for (const line of output.split('\n')) {
     if (!line.includes('thread.started')) continue;
     try {
       const event = JSON.parse(line) as { type?: string; thread_id?: string };
-      if (event.type === 'thread.started' && typeof event.thread_id === 'string') return event.thread_id;
+      if (event.type === 'thread.started' && typeof event.thread_id === 'string') found = event.thread_id;
     } catch {
       // Output lines that are not JSON events are normal and carry no thread id.
     }
   }
-  return undefined;
+  return found;
 }
 
 /** Creates a Codex-compatible task only for an explicitly opted-in Claude operation. */

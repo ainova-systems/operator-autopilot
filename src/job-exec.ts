@@ -137,8 +137,13 @@ export async function runJobExec(runDir: string): Promise<number> {
   let stopping = false;
   /** The start of what the command printed, where claude says why a session would not start. */
   let head = '';
+  /** Any signal forwarded while the wrapper waits between two commands ends the wait, and no command follows. */
+  let signalled = false;
+  let interruptWait: (() => void) | undefined;
   const forward = (signal: NodeJS.Signals): void => {
     if (signal !== 'SIGINT') stopping = true;
+    signalled = true;
+    interruptWait?.();
     if (current) signalCommand(current, signal);
   };
   process.on('SIGTERM', forward);
@@ -250,13 +255,17 @@ export async function runJobExec(runDir: string): Promise<number> {
   const thread = launch.codexThread;
   if (thread && attended === undefined) {
     const waits = thread.retryDelaysMs ?? CODEX_WRITER_WAITS_MS;
-    const refused = async (): Promise<boolean> => !stopping && !released && !exit.timedOut && exit.signal === null && exit.exitCode !== 0
+    const refused = async (): Promise<boolean> => !stopping && !signalled && !released && !exit.timedOut && exit.signal === null && exit.exitCode !== 0
       && head.includes(ACTIVE_WRITER) && !(await resultWritten(String(launch.env['OPERATOR_RESULT'])));
     for (const wait of waits) {
       if (!(await refused())) break;
       say(`operator: codex thread ${thread.id} is still held by another process; resuming it again in ${Math.round(wait / 1000)}s\n`);
-      await new Promise((resolveWait) => setTimeout(resolveWait, wait));
-      if (stopping) break;
+      await new Promise<void>((resolveWait) => {
+        const timer = setTimeout(resolveWait, wait);
+        interruptWait = () => { clearTimeout(timer); resolveWait(); };
+      });
+      interruptWait = undefined;
+      if (stopping || signalled) break;
       head = '';
       exit = await runCommand(launch.argv);
     }
