@@ -1,0 +1,85 @@
+# A mid-size product team's pull-request pipeline: work is queued in the repository, each change
+# passes plan, implementation, an independent code review on another engine, verification on its
+# preview environment and the owner's accept, then merges. Two build hosts with three agent slots
+# each, sessions a person can attend in terminal tabs, and each engine standing in for the other at
+# its usage limit.
+#
+# The phases and their skills come from the operator packs' development pack, installed through
+# intelligence; its reference manifest (packs/development/skills/operator-contract/references/
+# operator.example.yaml) and runtime-manifest.md are the source for each phase's model, effort and
+# retries. This file shows the runtime keys a team at this scale adds on top. Keys: docs/manifest.md.
+contract: 1
+project: acme-web
+# Each host's service reads AINOFLOW_API_KEY from its own private file; OPERATOR_HOST names the host.
+envFile: ~/.config/operator/acme-web.env
+envKeys: [AINOFLOW_API_KEY]
+state:
+  provider: ainoflow
+  namespace: op-acme-web            # shared by both hosts: one job queue, one set of waits
+runtime:
+  poll: 10s
+  idleNudge: 20m                    # an attended session idle without a result is asked what it waits for
+  retention: { noop: 1d, done: 14d, failed: 30d }
+pools:
+  # Six delivery slots, b1-b3 and c1-c3: a pull request keeps its slot from intake to merge. Each is a
+  # locked git worktree of that host's main checkout, shown in its own herdr workspace.
+  delivery-slot:
+    workspaces:
+      b: { count: 3, host: build-01, cwd: '../acme-web-{name}', herdr: 'acme-web-{name}' }
+      c: { count: 3, host: build-02, cwd: '../acme-web-{name}', herdr: 'acme-web-{name}' }
+  # One slot for questions the owner must settle before work can start (the clarification pack).
+  clarify-slot:
+    workspaces:
+      q: { count: 1, host: build-01, cwd: '../acme-web-{name}', herdr: 'acme-web-{name}' }
+workflows:
+  development:
+    timezone: Europe/Berlin
+    triggers:
+      - { every: 5m, run: discover }
+      - { on: poke, run: discover }
+    operations:
+      # The project's discovery, built on the development pack's helpers: one pass at a time across both hosts.
+      discover: { kind: script, command: node scripts/operator/discover.mjs, timeout: 3m, exclusive: true }
+
+      # Claude first, Codex at Claude's usage limit. Planning and implementation are interactive: the
+      # owner can watch and steer them in the slot's tab, and each pull request keeps one tab and one
+      # session per phase until it merges or closes. A timeout or an outage runs again after 30 minutes.
+      intake:    { kind: agent,       engine: claude, fallback: codex, skill: operator-intake,    pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 1h, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
+      plan:      { kind: interactive, engine: claude, fallback: codex, skill: operator-plan,      pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 2h, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
+      implement: { kind: interactive, engine: claude, fallback: codex, skill: operator-implement, pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 4h, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
+
+      # The independent review: Codex, read-only, in the pull request's own slot without taking it from
+      # the implementer, re-reviewing in the same thread. Claude stands in at Codex's usage limit.
+      review:
+        kind: agent
+        engine: codex
+        fallback: claude
+        agent: dev-code-reviewer
+        schema: scripts/operator/review.schema.json
+        thread: per-subject
+        pool: delivery-slot
+        access: read
+        placement: herdr
+        tabs: per-subject
+        timeout: 45m
+        retries: 4
+        retryDelay: 30m
+        prompt: >-
+          Run the git-review-pr skill for pull request {subject}, read-only, with the input file
+          {input}: its checkout is the location under judgement and its body the pull request body.
+          Post nothing; the complete report comment goes in "report". Answer only with the JSON your
+          output schema requires.
+        then: review-verdict
+      review-verdict: { kind: agent, engine: claude, fallback: codex, skill: operator-review, pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 30m, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
+
+      # Verification on the preview environment; the owner hears when it passes, asks or fails.
+      verify:    { kind: agent, engine: claude, fallback: codex, skill: operator-verify, pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 2h,  retries: 2, retryDelay: 30m, notify: [done, needs-input, failed], args: ['--permission-mode', auto] }
+      merge:     { kind: agent, engine: claude, fallback: codex, skill: operator-merge,  pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 30m, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
+
+  clarification:
+    timezone: Europe/Berlin
+    triggers:
+      - { every: 5m, run: discover }
+    operations:
+      discover: { kind: script, command: node scripts/operator/discover.mjs --flow clarification, timeout: 3m, exclusive: true }
+      clarify:  { kind: interactive, engine: claude, fallback: codex, skill: operator-clarify, pool: clarify-slot, placement: herdr, tabs: per-subject, timeout: 3h, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }

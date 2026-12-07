@@ -1,0 +1,183 @@
+# Manifest reference
+
+Every key `operator.yaml` accepts, with its type, default and limits. The README's
+[How it works](../README.md#how-it-works) explains the mechanisms behind them; this page is the
+lookup. `operator validate --manifest operator.yaml` reports every problem at once, each with its
+field path, and refuses a key this page does not list. Worked manifests are in
+[examples/](../examples/README.md).
+
+Conventions:
+
+- **Names** - projects, pools, workspace members, workflows, operations, `on` triggers and hosts -
+  are lower-case letters, digits and dashes, starting with a letter, at most 63 characters.
+- **Durations** are a number with a unit, `500ms`, `30s`, `5m`, `2h` or `1d`; a bare number is
+  seconds.
+- **Paths** resolve against the manifest's directory; a leading `~/` is the service user's home.
+
+## Top level
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `contract` | `1` | required | The run contract this manifest speaks. A runtime refuses any other value. |
+| `project` | name | required | The project's name: the systemd unit is `operator@<project>`, and the state namespace and state directory default from it. |
+| `envFile` | path | `OPERATOR_ENV_FILE` | A dotenv file the runtime and each run read for variables the environment lacks, such as `AINOFLOW_API_KEY`. Keep it outside version control. |
+| `envKeys` | list of variable names | `OPERATOR_ENV_KEYS`, else every variable | Only these are taken from `envFile`, so a shared project env file does not leak into every run. A missing file is fine when the environment already holds every one of them. |
+| `state` | mapping | | [State](#state). |
+| `runtime` | mapping | | [Runtime](#runtime). |
+| `herdr` | mapping | | [herdr](#herdr). |
+| `pools` | mapping of name to pool | `{}` | [Pools](#pools). |
+| `workflows` | mapping of name to workflow | required, at least one | [Workflows](#workflows). |
+
+## State
+
+Where the runtime keeps jobs, waits, leases and claims.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `state.provider` | `ainoflow` or `file` | `ainoflow` | `ainoflow` needs `AINOFLOW_API_KEY`. `file` is for tests and dry runs only: it shares nothing between hosts. |
+| `state.namespace` | name | `op-<project>` | The namespace in the state backend. Hosts that run the same project share it. |
+| `state.dir` | path | `<runtime.stateDir>/file-state` | The `file` provider's directory; required with `provider: file`. |
+| `state.baseUrl` | URL | `https://api.ainoflow.io` | The Ainoflow API address. |
+| `state.require` | mapping of limit name to number | `{}` | Extra minimums checked against the account's plan at start, added to the built-in `shieldLocksMonthly: 5000` and, with any limit pool, `guardChecksMonthly: 5000`. `0` skips a check. |
+
+## Runtime
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `runtime.stateDir` | path | `$XDG_STATE_HOME/operator/<project>` (`~/.local/state/...`) | Run directories, logs and the leader file of this host. |
+| `runtime.tick` | duration | `5s` | How often the daemon fires due timers and starts queued jobs. |
+| `runtime.poll` | duration | `10s` | How often it checks running jobs, herdr panes and finished results. |
+| `runtime.leaseTtl` | duration | `2m` | Lifetime of the leader, run and workspace leases between renewals. |
+| `runtime.idleNudge` | duration or `off` | `20m` | An interactive session idle this long without a result is asked to write it or say what it waits for; after two nudges the owner is notified once. |
+| `runtime.retention` | mapping | | How long job records are kept, by final status: the four rows below. |
+| `runtime.retention.done` | duration | `14d` | How long a finished job's record is kept. A `next` request with the same key maps to the kept job instead of running again. |
+| `runtime.retention.noop` | duration | `1d` | The same for a `noop` job. |
+| `runtime.retention.failed` | duration | `30d` | The same for a failed job. |
+| `runtime.retention.waiting` | duration | `30d` | How long an unanswered wait is kept. |
+
+## herdr
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `herdr.workspace` | string | none | The herdr workspace for a `placement: herdr` run that holds no workspace pool member. A member's own `herdr` wins. |
+
+## Pools
+
+A pool is either a **limit pool**, a counted semaphore (Ainoflow Guard), or a **workspaces pool**,
+named working directories handed out one run at a time (Ainoflow Shield leases). Set exactly one of
+`limit` or `workspaces`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `limit` | integer >= 1 | | How many runs hold the pool at once. |
+| `slotTtl` | duration, at most `24h` | `4h` | A slot's lease. A Guard slot cannot be renewed, so every operation holding the pool needs a `timeout` no longer than this. |
+| `shared` | boolean | `false` | Count the limit across every project on the Ainoflow account, for example one provider account several projects use. |
+| `perHost` | boolean | `false` | Count the limit on each host separately. At most one of `shared` and `perHost`. |
+| `workspaces` | list of member names, or mapping of member to spec | | The pool's members. A list gives each member the manifest's directory. |
+
+A workspace member spec:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `cwd` | path | the manifest's directory | The member's working directory. Make each one a locked git worktree of the project's main checkout. |
+| `herdr` | string | the member's name | The herdr workspace its runs open tabs in. |
+| `host` | name | every host | The one host whose daemon runs this member. Once any member names a host, each host runs its own daemon and places only its own members ([Several hosts](../README.md#several-hosts)). |
+| `count` | integer >= 1 | none | Make the key a prefix: `d: { count: 3 }` declares `d1`, `d2` and `d3`, and `{name}` in `cwd` and `herdr` stands for each member's name. |
+
+```yaml
+pools:
+  dev-slot:
+    workspaces:
+      w: { count: 3, cwd: '../acme-{name}', herdr: 'acme-{name}' }   # w1, w2, w3
+  codex-review: { limit: 2, perHost: true }
+```
+
+## Workflows
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | `true` | A disabled workflow fires no timer and starts no job. Its dangling references are warnings, not errors, so it can be a sketch. |
+| `timezone` | IANA time zone | `UTC` | The zone its `cron` triggers read. |
+| `triggers` | list | `[]` | [Triggers](#triggers). |
+| `operations` | mapping of name to operation | `{}` | [Operations](#operations). |
+
+## Triggers
+
+Each trigger sets exactly one of `every`, `cron` or `on`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `every` | duration | | Start `run` at this interval. |
+| `cron` | five-field cron expression | | Start `run` on this schedule, in the workflow's `timezone`. |
+| `on` | name | | Start `run` when `operator trigger <workflow> <name>` delivers this name, or resume a wait that names it. |
+| `run` | operation name | required | The operation to start. |
+| `subject` | string | `''` | The job's subject. For `on`, a default `operator trigger --subject` overrides. |
+| `input` | mapping | `{}` | Passed to the run's input file. For `on`, a default `--input` overrides. |
+
+## Operations
+
+What runs, where, and how its end is proven.
+
+### What runs
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `kind` | `script`, `agent` or `interactive` | required | `script`: a deterministic command. `agent`: an agent CLI that answers and exits (`claude -p`, `codex exec`). `interactive`: a session a person can attend in a herdr tab, ended by the runtime once its result file is written. |
+| `engine` | `claude`, `codex` or `command` | `command` for a script, otherwise required | There is no default agent engine. A script runs only `command`. An interactive operation runs `claude` or a command, never `codex`. |
+| `command` | shell command | required with `engine: command` | Run with `/bin/sh -c` in the run's working directory. |
+| `skill` | string | none | The skill a `claude` run is told to run. A `claude` operation needs `skill` or `prompt`. |
+| `agent` | string | none | A `codex` run acts as the agent defined in `.codex/agents/<agent>.toml` of its working directory, taking its model, reasoning effort and instructions. A `codex` operation needs `agent` or `prompt`. With `fallback: claude`, the Claude run reads `.claude/agents/<agent>.md` instead. |
+| `prompt` | string | built in | Replaces the default prompt. Placeholders: `{input}`, `{result}`, `{subject}`, `{operation}`, `{workflow}`, `{skill}`, `{agent}`, `{agentFile}`, and `{output}` for a run that answers with a schema. |
+| `model` | string | the CLI's, or the Codex agent's | Passed as `--model` (Claude) or `-m` (Codex). |
+| `args` | list of strings | `[]` | Extra CLI arguments. A `claude` agent run streams `--output-format stream-json --verbose` unless `args` sets an output format. |
+| `env` | mapping of string to string | `{}` | Extra environment for the run. |
+| `fallback` | `codex` or `claude` | none | Opt-in: while the operation's own provider is in a usage-limit cooldown, a task that has not started runs on the other one. `codex` only on a `claude` operation, and only when every Claude argument translates (`--permission-mode auto`, `default` or `acceptEdits`, `plan` with `access: read`, the output-format flags). `claude` only on a `codex` `agent` operation with a `schema`. Without it, the task waits for its provider. |
+
+The default prompts:
+
+- Claude: `Run the {skill} skill for subject {subject}. The operation input file is {input}. Write the operation result (contract 1) to {result}.`
+- Codex: `Act as the {agent} agent defined in {agentFile} for subject {subject}. The operation input file is {input}. Answer only with the requested output.`
+
+### Codex answers
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `schema` | path to a JSON Schema | none | `codex` only. The run answers with JSON that matches it, written to the run's `output.json`. A Codex run cannot write a result file, so its result is that answer. |
+| `then` | operation name | none | `codex` with `schema` only. The operation that runs next with the answer as its input, usually a `claude` operation that acts on it. Every other operation requests its follow-ons in its own result's `next`. |
+| `thread` | `per-subject` or `none` | `none` | `codex` only. `per-subject` resumes the subject's Codex thread for the next run of this operation, so a re-review keeps its context. |
+
+### Where it runs
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `pool` | pool name | none | The pool the run holds: a member of a workspaces pool (the run's working directory) or a slot of a limit pool. Without one the run uses the manifest's directory. |
+| `limit` | limit pool name | none | A limit pool held alongside `pool`, for example an engine's concurrency while the run sits in a workspace. |
+| `access` | `write` or `read` | `write` | `read` places the run in the member its request names without holding it, so read-only runs, such as a review, share a workspace with each other and with the work they judge. Needs `pool` to name a workspaces pool. |
+| `placement` | `headless` or `herdr` | `headless` | `herdr` opens a tab so a person sees the run; without a reachable herdr it degrades to headless and the job record says so. `interactive` needs `herdr`. |
+| `tabs` | `per-job` or `per-subject` | `per-job` | `per-subject` keeps one herdr tab, and one Claude session, per subject, operation and member until a result names the subject in `endSubjects`; each later run continues that session. Needs `placement: herdr`. |
+| `keepTab` | duration | `0` | How long a `per-job` herdr tab stays open after its result, so a person can read it or keep talking to the session. Not with `headless` or `per-subject`. |
+
+### How long, how often
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `timeout` | duration | `15m` for a script, `4h` for an agent or interactive run | The run is stopped after this long. Must not exceed the `slotTtl` of a limit pool it holds. |
+| `retries` | integer >= 0 | `0` | How many times a retryable failure runs again: a timeout, an engine that exited non-zero, or a result whose `failure.retryable` is true. A run whose wrapper died is re-run without spending one, until its third interruption fails the job; a task held by a provider usage limit spends none either. |
+| `retryDelay` | duration | `1m` | The wait before a retry. |
+| `exclusive` | boolean | `false` | At most one run of this operation at a time in its workflow, across every host: typically discovery, so a timer and a manual trigger never take the same work. |
+| `notify` | list of result statuses | `[needs-input, failed]` for agent and interactive, `[]` for a script | Final statuses that raise an owner notification. Statuses: `done`, `noop`, `waiting`, `needs-input`, `failed`. A scheduled retry is not final. |
+
+## Rules `validate` enforces across keys
+
+- A `claude` operation has `skill` or `prompt`; a `codex` operation has `agent` or `prompt`; a
+  `command` operation has `command`.
+- `schema` and `thread` only on `codex`; `then` only on `codex` with `schema`, naming an operation
+  of the same workflow.
+- `fallback: codex` only on `claude`; `fallback: claude` only on a `codex` agent with `schema`.
+- `interactive` never runs `codex`, and needs `placement: herdr`.
+- `tabs: per-subject` and `keepTab` need `placement: herdr`, and never together.
+- `access: read` needs `pool` to name a workspaces pool; `limit` names a limit pool.
+- A `timeout` fits within the `slotTtl` of every limit pool the operation holds.
+- `pool`, `limit`, `then` and a trigger's `run` name something that exists.
+- `validate --describe` also resolves each operation's skill, Codex agent definition, schema file and
+  workspace directory on this host, and checks the state backend's plan.
