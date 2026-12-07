@@ -11,6 +11,8 @@ return a small versioned result and may request the next operation. Where the li
 runtime, the installable skill packs and a project's own workflow runs is [docs/project-boundaries.md](docs/project-boundaries.md).
 [Fast start](#fast-start) holds the prompts that install the runtime and make a repository a
 managed project, and [docs/patterns/](docs/patterns/README.md) holds the SDLC patterns they recommend from.
+Every `operator.yaml` key, with its default and limits, is in [docs/manifest.md](docs/manifest.md), and
+[examples/](examples/README.md) holds a minimal manifest and a mid-size team's pipeline to start from.
 
 ## Fast start
 
@@ -108,7 +110,7 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
                        next operations / a wait ◀── result file (contract 1)
 ```
 
-- **Manifest** (`operator.yaml`, next to the project's sources) names workflows, their triggers
+- **Manifest** (`operator.yaml`, next to the project's sources; every key in [docs/manifest.md](docs/manifest.md)) names workflows, their triggers
   (`every`, `cron`, `on`), operations and pools. A trigger's `subject` and `input` go to the job it
   starts; for an `on` trigger they are defaults that `operator trigger --subject` and `--input` override.
 - **Contract 1.** Every run gets an input file (`$OPERATOR_INPUT`) and writes one result file

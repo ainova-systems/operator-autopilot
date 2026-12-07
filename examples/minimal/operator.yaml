@@ -1,0 +1,36 @@
+# The smallest useful manifest: every Markdown file in tasks/ is a task, and a Claude run in one of
+# two checkouts does it and opens a pull request. One host, one engine, no terminal tabs.
+# Keys: docs/manifest.md. Copy to the repository root, then run `operator validate --describe`.
+contract: 1
+project: acme-tasks
+# AINOFLOW_API_KEY, the state backend's key, from a file only the service user can read.
+envFile: ~/.config/operator/acme-tasks.env
+envKeys: [AINOFLOW_API_KEY]
+pools:
+  # Two working directories, w1 and w2: locked git worktrees of the main checkout
+  # (git worktree add --lock ../acme-w1). A run holds one for as long as it runs.
+  slot:
+    workspaces:
+      w: { count: 2, cwd: '../acme-{name}' }
+workflows:
+  tasks:
+    triggers:
+      - { every: 10m, run: discover }
+      - { on: poke, run: discover }       # operator trigger tasks poke: look now
+    operations:
+      # Finds the work and asks for it; never does it. One pass at a time.
+      discover: { kind: script, command: node operator/discover.mjs, timeout: 2m, exclusive: true }
+      work:
+        kind: agent
+        engine: claude
+        pool: slot
+        timeout: 2h
+        retries: 1
+        retryDelay: 15m
+        args: ['--permission-mode', auto]
+        prompt: >-
+          The operation input file {input} names a task file under "input.task", relative to the
+          repository root. Do what it asks in this working directory on a new branch from the
+          freshly fetched main branch, delete the task file in the same change, push, and open a
+          pull request. Then write the operation result (contract 1) to {result}: status done with
+          the pull request's URL in evidence, or failed with failure.reason and failure.retryable.

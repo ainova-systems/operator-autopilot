@@ -43,3 +43,7 @@ a repository that needs different behaviour overrides it with its own rule or co
 moves to 2a for that part.
 
 After either setup the workflow is the project's own code and changes through its normal review.
+
+The agent writes the manifest from [manifest.md](manifest.md), the reference of every key, and may
+start from [examples/](../examples/README.md): `minimal` for a first try, `team` for a mid-size
+team's pull-request pipeline.
