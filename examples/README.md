@@ -22,22 +22,27 @@ The README's [Fast start](../README.md#fast-start) prompt 1 sets these up:
 
 ## minimal
 
-`operator.yaml` and `operator/discover.mjs` go to the repository root. Each `tasks/<name>.md` becomes
-one `work` job; editing the file asks for it again. Try it without a state account by setting
-`state: { provider: file, dir: .operator-state }`, then `operator run --dry-run` lists the requests
-discovery would make.
+`operator.yaml` and `operator/discover.mjs` go to the repository root. Each `tasks/<name>.md` on the
+main branch becomes one `work` job; editing the file asks for it again. Discovery reads the checkout
+the manifest is in, so keep that checkout current (a `git pull` before discovery, or in it). To see
+the requests without a state account or agents, drop `envFile` and `envKeys` and run
+`operator run --dry-run`: it runs the scripts on a local file store and only logs the agent runs.
 
 ## team
 
-The phase operations follow the development pack of
-[operator-packs](https://github.com/ainova-systems/operator-packs): install it through intelligence,
-which also brings `operator.example.yaml` and `runtime-manifest.md`, the source for each phase's
-model, effort and retries. The project supplies the rest:
+Each phase is one operation naming the skill that does it. The skill names are the development pack's
+of [operator-packs](https://github.com/ainova-systems/operator-packs), one ready-made set; a team with
+skills of its own puts their names in `skill:` (or a `prompt`) and keeps the rest. The project
+supplies:
 
-- `scripts/operator/discover.mjs`, the discovery, built on the pack's `discovery-contract` helpers;
-- `scripts/operator/review.schema.json`, the review's findings schema the pack defines;
-- the profile keys and operator configuration the pack's README lists (milestones, labels, slots,
-  QA admission, quotas, the issue queue).
+- one skill per phase, its own or the pack's, each writing the contract-1 result;
+- `scripts/operator/discover.mjs`, the discovery that decides the next phase for each pull request
+  (with the pack, built on its `discovery-contract` helpers);
+- `scripts/operator/review.schema.json`, the schema of the review's answer.
+
+With the pack installed, its own reference manifest (`operator.example.yaml`, explained in
+`runtime-manifest.md`) is tuned to its skills - model, effort and retries per phase - and may differ
+from this one.
 
 [docs/patterns/](../docs/patterns/README.md) explains each choice this pipeline makes, and
 [reference-pr-pipeline.md](../docs/patterns/reference-pr-pipeline.md) the whole flow.

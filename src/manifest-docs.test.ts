@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parseResult } from './contract.ts';
 import { parseManifest } from './manifest.ts';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -13,6 +14,8 @@ const read = (path: string): string => readFileSync(join(ROOT, path), 'utf8');
 function acceptedKeys(): string[] {
   const source = read('src/manifest.ts');
   const lists = [...source.matchAll(/unknownKeys\([^,]+, \[([^\]]*)\]/g)].map((match) => match[1] ?? '');
+  // One list per manifest section: top level, state, runtime, retention, herdr, pool, member, workflow, trigger, operation.
+  assert.equal(lists.length, 10, 'the parser\'s unknownKeys lists changed; update this test and docs/manifest.md');
   const keys = lists.flatMap((list) => [...list.matchAll(/'([^']+)'/g)].map((match) => match[1] ?? ''));
   return [...new Set(keys)].sort();
 }
@@ -25,14 +28,12 @@ function documentedKeys(): Set<string> {
 
 test('docs/manifest.md documents every key the manifest parser accepts', () => {
   const keys = acceptedKeys();
-  assert.ok(keys.length > 50, `found only ${keys.length} keys; the unknownKeys pattern no longer matches the parser`);
   const documented = documentedKeys();
   assert.deepEqual(keys.filter((key) => !documented.has(key)), []);
 });
 
 test('docs/manifest.md documents no key the parser refuses', () => {
   const accepted = new Set(acceptedKeys());
-  // Table rows that name a value or a section, not a key.
   assert.deepEqual([...documentedKeys()].filter((key) => !accepted.has(key)), []);
 });
 
@@ -46,8 +47,9 @@ test('every example manifest parses', () => {
   }
 });
 
-test('the minimal example discovery asks for one job per task file, keyed by its last change', () => {
+test('the minimal example discovery asks for one job per task file, keyed by its text', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'operator-minimal-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'tasks'));
   writeFileSync(join(dir, 'tasks', 'fix-login.md'), 'Fix the login redirect.');
   writeFileSync(join(dir, 'tasks', 'notes.txt'), 'not a task');
@@ -57,7 +59,8 @@ test('the minimal example discovery asks for one job per task file, keyed by its
   assert.deepEqual(JSON.parse(execFileSync('node', [script, '--describe'], { encoding: 'utf8' })), { contract: 1 });
   execFileSync('node', [script], { env });
   const result = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'));
+  assert.equal(parseResult(result, 'discover').ok, true);
   assert.equal(result.status, 'done');
   assert.deepEqual(result.next.map((request: { operation: string; subject: string; input: unknown }) => [request.operation, request.subject, request.input]), [['work', 'fix-login', { task: 'tasks/fix-login.md' }]]);
-  assert.match(result.next[0].key, /^tasks\/fix-login\.md@\d/);
+  assert.match(result.next[0].key, /^[0-9a-f]{16}$/);
 });

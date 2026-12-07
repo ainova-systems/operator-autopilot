@@ -4,22 +4,16 @@
 # each, sessions a person can attend in terminal tabs, and each engine standing in for the other at
 # its usage limit.
 #
-# The phases and their skills come from the operator packs' development pack, installed through
-# intelligence; its reference manifest (packs/development/skills/operator-contract/references/
-# operator.example.yaml) and runtime-manifest.md are the source for each phase's model, effort and
-# retries. This file shows the runtime keys a team at this scale adds on top. Keys: docs/manifest.md.
+# Each phase is one operation that names the skill doing it. The skill names below are those of the
+# operator packs' development pack, one ready-made set; a team with skills of its own names those
+# instead, and the runtime keys stay as they are. The pack keeps its own reference manifest
+# (operator.example.yaml), tuned to its skills; the two may differ. Keys: docs/manifest.md.
 contract: 1
 project: acme-web
 # Each host's service reads AINOFLOW_API_KEY from its own private file; OPERATOR_HOST names the host.
 envFile: ~/.config/operator/acme-web.env
 envKeys: [AINOFLOW_API_KEY]
-state:
-  provider: ainoflow
-  namespace: op-acme-web            # shared by both hosts: one job queue, one set of waits
-runtime:
-  poll: 10s
-  idleNudge: 20m                    # an attended session idle without a result is asked what it waits for
-  retention: { noop: 1d, done: 14d, failed: 30d }
+# The state namespace defaults to op-acme-web, shared by both hosts: one job queue, one set of waits.
 pools:
   # Six delivery slots, b1-b3 and c1-c3: a pull request keeps its slot from intake to merge. Each is a
   # locked git worktree of that host's main checkout, shown in its own herdr workspace.
