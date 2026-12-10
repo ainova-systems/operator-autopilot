@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.11.14] - 2026-12-10
+
+- A run whose provider binary dies of `SIGILL` - the host's processor lacks an instruction the build needs - starts that provider's four-hour cooldown on the host without spending a retry, so a Codex operation with `fallback: claude` runs on Claude. Every retry died the same way, and a Codex review never reached its Claude fallback.
+
 ## [0.11.13] - 2026-12-10
 
 - An interactive session that goes idle after writing a result the contract rejects - a missing or misspelled `status`, for example - is told at once in the session what is wrong, once per distinct set of problems, and one that ignores it is nudged once more and reported to the owner. It believed its result handed over while nothing read it, and with its idle nudges already spent earlier in the run it held its slot until the operation timed out.

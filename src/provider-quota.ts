@@ -20,6 +20,18 @@ export interface QuotaWait {
   clearedBy?: string;
 }
 
+/**
+ * A provider whose binary this host's processor cannot execute (it died of SIGILL, as a build for a
+ * newer instruction set does on an older virtual CPU) is unavailable here like one at its usage
+ * limit: a cooldown of the default length lets the operation's fallback take the work, and the
+ * provider is tried again once it ends, after the host's next tool update.
+ */
+export function unrunnableProvider(provider: Provider, signal: string | null, now = Date.now()): QuotaWait | undefined {
+  if (signal !== 'SIGILL') return undefined;
+  const detectedAt = new Date(now).toISOString();
+  return { id: `unrunnable-${provider}-${now}`, provider, detectedAt, until: new Date(now + DEFAULT_QUOTA_WAIT_MS).toISOString(), reason: `${provider} cannot run on this host (SIGILL)`, explicitReset: false };
+}
+
 export interface QuotaResume {
   id: string;
   state: 'pending' | 'sent';

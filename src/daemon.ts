@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { collectRun, readExit } from './collect.ts';
 import type { OperationResult } from './contract.ts';
 import { codexFallback, onProvider } from './engines.ts';
-import { cooldownKey, coolingProvider, PROVIDER_COOLDOWNS, quotaFromLines, readEventTail, rememberQuota, type Provider, type QuotaResume, type QuotaWait } from './provider-quota.ts';
+import { cooldownKey, coolingProvider, PROVIDER_COOLDOWNS, quotaFromLines, readEventTail, rememberQuota, unrunnableProvider, type Provider, type QuotaResume, type QuotaWait } from './provider-quota.ts';
 import { OperatorError } from './errors.ts';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { addHistory, enqueue, JobStore, stableId, type JobRecord, type JobRun, type SlotHold } from './jobs.ts';
@@ -1223,7 +1223,7 @@ export class Daemon {
       current.attempt += 1;
       // A job any host may run waits only for this host's reset; another host's accounts may be free.
       if (!anyHost && !switchable) current.notBefore = quota.until;
-      current.waitingFor = `${evidence.provider} usage limit until ${quota.until}`;
+      current.waitingFor = `${evidence.id.startsWith('unrunnable-') ? evidence.reason : `${evidence.provider} usage limit`} until ${quota.until}`;
       current.quotaWait = quota;
       delete current.run;
       addHistory(current, 'quota wait', `${evidence.provider} until ${quota.until}; ${switchable ? 'the next start chooses the provider' : 'same provider resumes'}`);
@@ -1265,7 +1265,8 @@ export class Daemon {
         const resumed = recorded ? await readJsonFile<QuotaResume>(runPath(run.runDir, 'quotaResume')) : undefined;
         const evidence = recorded
           ? resumed?.id === recorded.id && resumed.state === 'sent' ? undefined : recorded
-          : quotaFromLines((await readEventTail(runPath(run.runDir, 'output'))).text, provider, Date.now(), op.env['TZ'] ?? process.env['TZ']);
+          : quotaFromLines((await readEventTail(runPath(run.runDir, 'output'))).text, provider, Date.now(), op.env['TZ'] ?? process.env['TZ'])
+            ?? unrunnableProvider(provider, exit.signal);
         if (evidence) { await this.requeueQuota(job, run, evidence); return; }
       }
     }

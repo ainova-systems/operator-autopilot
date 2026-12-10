@@ -45,6 +45,7 @@ const done = () => {
   else writeFileSync(process.env.OPERATOR_RESULT, JSON.stringify(result));
   process.exit(0);
 };
+if (setting.mode === 'sigill') process.kill(process.pid, 'SIGILL');
 if (setting.mode === 'done' || setting.mode === 'retryable') await done();
 if (setting.mode === 'hold') await new Promise(() => { const timer = setInterval(() => { if (existsSync(join(data, 'continue-' + input.subject))) { clearInterval(timer); done(); } }, 25); });
 if (setting.mode === 'auth') { process.stderr.write('Authentication failed\\n'); process.exit(1); }
@@ -512,6 +513,26 @@ test('a started Codex review that hits the usage limit runs on Claude at its nex
     assert.deepEqual((await f.calls()).map((call) => call.provider), ['codex', 'claude']);
     const cooldowns = Object.fromEntries((await f.p.backend.docs.list<QuotaWait>(PROVIDER_COOLDOWNS)).map((item) => [item.key, item.value]));
     assert.equal(cooldowns['codex']?.until, new Date(reset).toISOString());
+  } finally { await f.cleanup(); }
+});
+
+test('a Codex review whose binary dies of SIGILL runs on Claude at its next start, without spending a retry', async () => {
+  const f = await fixture({ review: 'headless' });
+  try {
+    await f.modes({ mode: 'done' }, { mode: 'sigill' });
+    const daemon = f.p.daemon(); await daemon.acquireLeader();
+    const before = Date.now();
+    const id = await review(daemon, 'pr-12');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(id))?.status === 'done', 10_000);
+    const job = (await daemon.jobs.get(id))!;
+    assert.equal(job.provider, 'claude');
+    assert.equal(job.attempt, 2);
+    assert.equal(job.retryCount, 0);
+    assert.deepEqual((await f.calls()).map((call) => call.provider), ['codex', 'claude']);
+    const cooldown = (await f.p.backend.docs.list<QuotaWait>(PROVIDER_COOLDOWNS)).find((item) => item.key === 'codex')?.value;
+    assert.match(cooldown?.reason ?? '', /SIGILL/);
+    assert.ok(job.history.some((item) => item.event === 'quota wait' && item.detail?.startsWith('codex until')));
+    assert.ok(Date.parse(cooldown!.until) >= before + DEFAULT_QUOTA_WAIT_MS);
   } finally { await f.cleanup(); }
 });
 

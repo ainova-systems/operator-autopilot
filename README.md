@@ -280,6 +280,13 @@ for the same window do not keep extending it. Cooldowns persist in the state bac
 this project's namespace and provider, and to the host when the manifest names hosts (below); use
 separate namespaces for independent provider accounts.
 
+A provider whose binary the host's processor cannot execute - its run dies of `SIGILL`, as a build
+for a newer instruction set does on an older virtual CPU - is unavailable on that host in the same
+way: the run starts the default four-hour cooldown without spending a retry, so a Codex operation
+with `fallback: claude` runs on Claude at its next start, and the provider is tried again once the
+cooldown ends. Like a usage-limit wait, a task that cannot switch - no fallback, or a started Claude
+task - waits for the cooldown to end.
+
 An attended Claude task keeps its **same process, conversation and workspace** while waiting.
 Its active execution timeout pauses, and idle nudges stop. At reset the daemon continues an idle
 or done pane once; a working client is allowed to resume itself. Blocked, unknown and unreachable
