@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A Codex run that crashes (SIGILL, SIGSEGV or another signal a broken executable raises) in an operation with `fallback: claude` runs on Claude at once, and Codex gets a 30-minute cooldown on that host; it was retried on the same broken Codex until its retries ran out.
+
 ## [0.11.13] - 2026-12-10
 
 - An interactive session that goes idle after writing a result the contract rejects - a missing or misspelled `status`, for example - is told at once in the session what is wrong, once per distinct set of problems, and one that ignores it is nudged once more and reported to the owner. It believed its result handed over while nothing read it, and with its idle nudges already spent earlier in the run it held its slot until the operation timed out.

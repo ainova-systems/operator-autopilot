@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { enqueue } from './jobs.ts';
 import { CLAUDE_FALLBACK_DENIES, CLAUDE_FALLBACK_READS } from './engines.ts';
 import type { Herdr } from './herdr.ts';
-import { DEFAULT_QUOTA_WAIT_MS, PROVIDER_COOLDOWNS, clearCooldown, quotaFromEvent, rememberQuota, type QuotaWait } from './provider-quota.ts';
+import { CRASH_COOLDOWN_MS, DEFAULT_QUOTA_WAIT_MS, PROVIDER_COOLDOWNS, clearCooldown, quotaFromEvent, rememberQuota, type QuotaWait } from './provider-quota.ts';
 import { processAlive, readJsonFile, runPath, type CommandInfo } from './runfiles.ts';
 import { createTestProject, pollUntil, type TestProject } from './test-support/project.ts';
 import { PROVIDER_AFFINITIES, SUBJECT_TABS_COLLECTION, type Daemon } from './daemon.ts';
@@ -47,6 +47,7 @@ const done = () => {
 };
 if (setting.mode === 'done' || setting.mode === 'retryable') await done();
 if (setting.mode === 'hold') await new Promise(() => { const timer = setInterval(() => { if (existsSync(join(data, 'continue-' + input.subject))) { clearInterval(timer); done(); } }, 25); });
+if (setting.mode === 'crash') { process.kill(process.pid, 'SIGILL'); await new Promise(() => {}); }
 if (setting.mode === 'auth') { process.stderr.write('Authentication failed\\n'); process.exit(1); }
 const event = provider === 'claude'
   ? { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', ...(setting.reset ? { resetsAt: setting.reset / 1000 } : {}) } }
@@ -512,6 +513,39 @@ test('a started Codex review that hits the usage limit runs on Claude at its nex
     assert.deepEqual((await f.calls()).map((call) => call.provider), ['codex', 'claude']);
     const cooldowns = Object.fromEntries((await f.p.backend.docs.list<QuotaWait>(PROVIDER_COOLDOWNS)).map((item) => [item.key, item.value]));
     assert.equal(cooldowns['codex']?.until, new Date(reset).toISOString());
+  } finally { await f.cleanup(); }
+});
+
+test('a Codex review whose engine crashes runs on Claude at its next start, and so does the next one', async () => {
+  const f = await fixture({ review: 'headless' });
+  try {
+    await f.modes({ mode: 'done' }, { mode: 'crash' });
+    const daemon = f.p.daemon(); await daemon.acquireLeader();
+    const id = await review(daemon, 'pr-20');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(id))?.status === 'done', 10_000);
+    const job = (await daemon.jobs.get(id))!;
+    assert.equal(job.provider, 'claude');
+    assert.equal(job.attempt, 2);
+    assert.equal(job.retryCount, 0);
+    const other = await review(daemon, 'pr-21');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(other))?.status === 'done', 10_000);
+    assert.deepEqual((await f.calls()).map((call) => `${call.subject} ${call.provider}`), ['pr-20 codex', 'pr-20 claude', 'pr-21 claude']);
+    const cooldown = (await f.p.backend.docs.get<QuotaWait>(PROVIDER_COOLDOWNS, 'codex'))!.value;
+    assert.equal(cooldown.reason, 'codex crashed (SIGILL)');
+    assert.equal(Date.parse(cooldown.until) - Date.parse(cooldown.detectedAt), CRASH_COOLDOWN_MS);
+  } finally { await f.cleanup(); }
+});
+
+test('a crashed Codex fails as before, and starts no cooldown, for an operation without a Claude fallback', async () => {
+  const f = await fixture({ review: 'headless' });
+  try {
+    delete f.p.manifest.workflows.get('demo')!.operations.get('review')!.fallback;
+    await f.modes({ mode: 'done' }, { mode: 'crash' });
+    const daemon = f.p.daemon(); await daemon.acquireLeader();
+    const id = await review(daemon, 'pr-22');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(id))?.status === 'failed', 10_000);
+    assert.equal((await daemon.jobs.get(id))?.outcome?.failure?.reason, 'codex exited SIGILL');
+    assert.deepEqual(await f.p.backend.docs.list(PROVIDER_COOLDOWNS), []);
   } finally { await f.cleanup(); }
 });
 

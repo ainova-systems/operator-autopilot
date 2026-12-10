@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_QUOTA_WAIT_MS, clearCooldown, coolingProvider, quotaFromEvent, quotaFromLines, rememberQuota } from './provider-quota.ts';
+import { CRASH_COOLDOWN_MS, DEFAULT_QUOTA_WAIT_MS, clearCooldown, coolingProvider, crashCooldown, quotaFromEvent, quotaFromLines, rememberQuota } from './provider-quota.ts';
 import { createFileBackend } from './state/file.ts';
 
 const now = Date.parse('2026-11-04T12:00:00Z');
@@ -187,5 +187,27 @@ test('a clear never erases a limit observed after it began, read first or writte
     assert.deepEqual(await clearCooldown(docs, 'codex', 'owner@host', cleared), { standing: newer });
     assert.equal(raced, true);
     assert.equal((await coolingProvider(racing.docs, 'codex', cleared))?.until, newer.until);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('only a crash signal, named or as a shell exit status, cools an engine down', async () => {
+  const now = Date.parse('2030-01-01T00:00:00Z');
+  for (const exit of [{ exitCode: null, signal: 'SIGILL' }, { exitCode: 132, signal: null }]) {
+    const crash = crashCooldown('codex', exit, now)!;
+    assert.equal(crash.reason, 'codex crashed (SIGILL)');
+    assert.equal(Date.parse(crash.until), now + CRASH_COOLDOWN_MS);
+  }
+  for (const exit of [{ exitCode: 1, signal: null }, { exitCode: 127, signal: null }, { exitCode: 137, signal: null }, { exitCode: 143, signal: null }, { exitCode: null, signal: 'SIGTERM' }, { exitCode: null, signal: 'SIGKILL' }]) {
+    assert.equal(crashCooldown('codex', exit, now), undefined, JSON.stringify(exit));
+  }
+});
+
+test('a crash never shortens a usage-limit cooldown already known', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'operator-crash-'));
+  try {
+    const backend = createFileBackend(root, 'test');
+    const now = Date.now();
+    const limit = await rememberQuota(backend.docs, quotaFromEvent({ type: 'error', code: 'usage_limit_reached', resets_at: (now + 6 * 3_600_000) / 1000 }, 'codex', now)!);
+    assert.deepEqual(await rememberQuota(backend.docs, crashCooldown('codex', { exitCode: null, signal: 'SIGSEGV' }, now + 1_000)!), limit);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

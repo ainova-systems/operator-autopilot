@@ -131,7 +131,7 @@ What runs, where, and how its end is proven.
 | `model` | string | the CLI's, or the Codex agent's | Passed as `--model` (Claude) or `-m` (Codex). Not passed to a fallback run on the other engine. |
 | `args` | list of strings | `[]` | Extra CLI arguments. A `claude` agent run streams `--output-format stream-json --verbose` unless `args` sets an output format. A fallback run on the other engine gets only what translates (see `fallback`). |
 | `env` | mapping of string to string | `{}` | Extra environment for the run. |
-| `fallback` | `codex` or `claude` | none | Opt-in: while the operation's own provider is in a usage-limit cooldown, a task that has not started runs on the other one. `codex` only on a `claude` operation, and only when every Claude argument translates (`--permission-mode auto`, `default` or `acceptEdits`, `plan` with `access: read`, the output-format flags). `claude` only on a `codex` `agent` operation with a `schema`. Without it, the task waits for its provider. |
+| `fallback` | `codex` or `claude` | none | Opt-in: while the operation's own provider is in a usage-limit cooldown, a task that has not started runs on the other one. With `claude`, a Codex run that crashes starts a cooldown too. `codex` only on a `claude` operation, and only when every Claude argument translates (`--permission-mode auto`, `default` or `acceptEdits`, `plan` with `access: read`, the output-format flags). `claude` only on a `codex` `agent` operation with a `schema`. Without it, the task waits for its provider. |
 
 The default prompts:
 

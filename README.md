@@ -381,6 +381,12 @@ for the earlier reset. Only a Codex review the subject tab is still running hold
 Codex. A subject whose older Codex job is only queued, for example waiting for the quota reset,
 counts as idle.
 
+A Codex run of such an operation that crashes - it dies of SIGILL, SIGSEGV, SIGABRT or another
+signal a broken executable raises, as a release built for another processor does - starts a
+30-minute Codex cooldown on that host, so the same task runs on Claude at its next start without
+spending a retry, and the following ones do too. `operator cooldown clear codex` ends it once Codex
+is repaired.
+
 `operator job <id>` / `operator jobs --json` show `provider`, `quotaWait.until`, and the reason for
 waiting; `operator state get provider-cooldowns claude` reads the cached provider deadline. These
 runtime-owned collections are read-only through the state CLI. This behavior applies to wrappers

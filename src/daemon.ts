@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { collectRun, readExit } from './collect.ts';
 import type { OperationResult } from './contract.ts';
 import { codexFallback, onProvider } from './engines.ts';
-import { cooldownKey, coolingProvider, PROVIDER_COOLDOWNS, quotaFromLines, readEventTail, rememberQuota, type Provider, type QuotaResume, type QuotaWait } from './provider-quota.ts';
+import { cooldownKey, coolingProvider, crashCooldown, PROVIDER_COOLDOWNS, quotaFromLines, readEventTail, rememberQuota, type Provider, type QuotaResume, type QuotaWait } from './provider-quota.ts';
 import { OperatorError } from './errors.ts';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { addHistory, enqueue, JobStore, stableId, type JobRecord, type JobRun, type SlotHold } from './jobs.ts';
@@ -1223,7 +1223,7 @@ export class Daemon {
       current.attempt += 1;
       // A job any host may run waits only for this host's reset; another host's accounts may be free.
       if (!anyHost && !switchable) current.notBefore = quota.until;
-      current.waitingFor = `${evidence.provider} usage limit until ${quota.until}`;
+      current.waitingFor = `${quota.reason} until ${quota.until}`;
       current.quotaWait = quota;
       delete current.run;
       addHistory(current, 'quota wait', `${evidence.provider} until ${quota.until}; ${switchable ? 'the next start chooses the provider' : 'same provider resumes'}`);
@@ -1232,7 +1232,7 @@ export class Daemon {
     this.renewedAt.delete(job.id);
     this.notified.delete(job.id);
     this.idle.delete(job.id);
-    this.log.info('quota-limited task queued without spending a retry', { job: job.id, provider: evidence.provider, until: quota.until });
+    this.log.info('quota-limited task queued without spending a retry', { job: job.id, provider: evidence.provider, reason: evidence.reason, until: quota.until });
   }
 
   private async finish(job: JobRecord, run: JobRun, exit: ExitInfo): Promise<void> {
@@ -1267,6 +1267,9 @@ export class Daemon {
           ? resumed?.id === recorded.id && resumed.state === 'sent' ? undefined : recorded
           : quotaFromLines((await readEventTail(runPath(run.runDir, 'output'))).text, provider, Date.now(), op.env['TZ'] ?? process.env['TZ']);
         if (evidence) { await this.requeueQuota(job, run, evidence); return; }
+        // A crashed Codex answers no retry either: its declared Claude fallback takes the task now.
+        const crash = configured?.fallback === 'claude' && provider === 'codex' && !exit.timedOut ? crashCooldown(provider, exit) : undefined;
+        if (crash) { await this.requeueQuota(job, run, crash); return; }
       }
     }
     const workflow = this.manifest.workflows.get(job.workflow);

@@ -6,6 +6,8 @@ import type { DocStore } from './state/types.ts';
 export type Provider = 'claude' | 'codex';
 export const DEFAULT_QUOTA_WAIT_MS = 4 * 60 * 60_000;
 export const PROVIDER_COOLDOWNS = 'provider-cooldowns';
+/** How long a host leaves a crashed engine alone before a new run tries it again. */
+export const CRASH_COOLDOWN_MS = 30 * 60_000;
 const TAIL_BYTES = 256 * 1024;
 
 export interface QuotaWait {
@@ -139,6 +141,21 @@ export async function readEventTail(path: string, since = 0): Promise<{ text: st
     return { text, size, completeText: read.subarray(first, Math.max(first, end)).toString('utf8'), completeSize: end > 0 ? start + end : start };
 
   } finally { await file.close(); }
+}
+
+// The signals a broken executable dies of; SIGTERM, SIGKILL and SIGINT are somebody ending the run.
+const CRASH_SIGNALS: Readonly<Record<string, number>> = { SIGILL: 4, SIGTRAP: 5, SIGABRT: 6, SIGBUS: 7, SIGFPE: 8, SIGSEGV: 11, SIGSYS: 31 };
+
+/**
+ * A cooldown for an engine whose command crashed, such as a release built for another processor:
+ * asking it again at once meets the same crash. A shell reports a child's signal as exit 128 + n.
+ * It never counts as an explicit reset, so a usage-limit reset already known outlives it.
+ */
+export function crashCooldown(provider: Provider, exit: { exitCode: number | null; signal: string | null }, now = Date.now()): QuotaWait | undefined {
+  const signal = Object.keys(CRASH_SIGNALS).find((name) => exit.signal === name || exit.exitCode === 128 + CRASH_SIGNALS[name]!);
+  if (!signal) return undefined;
+  const id = createHash('sha256').update(`${provider}:crash:${now}`).digest('hex').slice(0, 24);
+  return { id, provider, detectedAt: new Date(now).toISOString(), until: new Date(now + CRASH_COOLDOWN_MS).toISOString(), reason: `${provider} crashed (${signal})`, explicitReset: false };
 }
 
 export function quotaFromLines(text: string, provider: Provider, now = Date.now(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone): QuotaWait | undefined {
