@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.14] - 2026-12-10
+
 - A Codex run that crashes (SIGILL, SIGSEGV or another signal a broken executable raises) in an operation with `fallback: claude` runs on Claude at once, and Codex gets a 30-minute cooldown on that host; it was retried on the same broken Codex until its retries ran out.
 
 ## [0.11.13] - 2026-12-10
