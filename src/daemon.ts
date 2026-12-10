@@ -10,7 +10,7 @@ import { cooldownKey, coolingProvider, PROVIDER_COOLDOWNS, quotaFromLines, readE
 import { OperatorError } from './errors.ts';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { addHistory, enqueue, JobStore, stableId, type JobRecord, type JobRun, type SlotHold } from './jobs.ts';
-import { resultWritten, signalCommand } from './job-exec.ts';
+import { resultProblems, resultWritten, signalCommand } from './job-exec.ts';
 import { jobTitle, openHerdrTab, prepareRun, runDirFor, startHeadless, startInHerdr } from './launch.ts';
 import { END_MS, EndingLocks, endOwnedLock, RETAKE_WITHIN_MS, retakeLock } from './locks.ts';
 import { errorText, type Logger } from './log.ts';
@@ -62,6 +62,10 @@ const IDLE_NUDGES = 2;
 /** What an idle session is asked; it is typed into the session as the operator's next message. */
 export function idleNudgeText(minutes: number): string {
   return `operator: this run has been idle for ${minutes} min without a result. If the work is finished, write your result now. If you are waiting on a subagent or a background task, reply in one line with what you wait for and keep waiting.`;
+}
+/** What an idle session that wrote a result the contract rejects is told, so it rewrites it. */
+export function invalidResultNudgeText(problems: string[]): string {
+  return `operator: your result file ($OPERATOR_RESULT) breaks the result contract, so nothing reads it: ${problems.slice(0, 5).join('; ')}${problems.length > 5 ? `; and ${problems.length - 5} more` : ''}. Rewrite it per operator-contract now; the run ends only when it is valid.`;
 }
 /** Herdr tabs a finished run could not close; a tab never expires by itself. */
 export const TABS_COLLECTION = 'tabs';
@@ -163,7 +167,7 @@ export class Daemon {
   private localRunsScanned = false;
   private readonly notified = new Set<string>();
   /** Interactive sessions seen idle without a result: since when, and how often they were nudged. */
-  private readonly idle = new Map<string, { since?: number; nudges: number; warned: boolean }>();
+  private readonly idle = new Map<string, { since?: number; nudges: number; warned: boolean; invalid?: string }>();
   private tabsPending = true;
   private readonly tabsWarned = new Set<string>();
   /** Tabs whose close or reuse waits because someone works in them, since when, and whether the owner was told. */
@@ -1096,6 +1100,22 @@ export class Daemon {
     const state = this.idle.get(job.id) ?? { nudges: 0, warned: false };
     this.idle.set(job.id, state);
     if (status !== 'done' && status !== 'idle') { delete state.since; return; }
+    // A result the contract rejects is told at once, once per distinct set of problems, whatever the
+    // idle nudges already spent: the session believes it is done, and only its rewrite ends the run.
+    // One it ignores falls back to the idle nudges and the owner's notification below.
+    const problems = await resultProblems(runPath(runDir, 'result'), job.subject);
+    if (problems && state.invalid !== problems.join('; ')) {
+      const key = problems.join('; ');
+      state.invalid = key;
+      state.since = Date.now();
+      if (state.nudges >= IDLE_NUDGES) state.nudges = IDLE_NUDGES - 1;
+      state.warned = false;
+      this.log.warn('an idle session wrote a result the contract rejects; asked it to rewrite it', { job: job.id, pane: paneId, problems: key });
+      await this.herdr.runInPane(paneId, invalidResultNudgeText(problems)).catch((error: unknown) => {
+        this.log.warn('could not nudge an idle session', { job: job.id, pane: paneId, error: errorText(error) });
+      });
+      return;
+    }
     const now = Date.now();
     if (state.since === undefined) { state.since = now; return; }
     if (now - state.since < limit) return;

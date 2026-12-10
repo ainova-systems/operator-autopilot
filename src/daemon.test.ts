@@ -1007,6 +1007,37 @@ test('an idle interactive session without a result is nudged twice, then the own
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
 });
 
+test('an idle session whose result breaks the contract is told what to fix, then nudged and reported if it ignores it, and its rewrite ends the run', async () => {
+  const p = await project({ extraOperations: '      idle:     { kind: interactive, engine: command, command: node scripts/idle-invalid.mjs, placement: herdr, timeout: 5m }' });
+  await writeFile(join(p.root, 'scripts', 'idle-invalid.mjs'), [
+    "import { existsSync } from 'node:fs';",
+    "import { join } from 'node:path';",
+    "import { dataDir, describeIfAsked, writeResult } from './lib.mjs';",
+    'describeIfAsked();',
+    "writeResult({ outcome: 'needs-input', summary: 'asked the owner' });",
+    "const release = join(dataDir(), 'release');",
+    "const timer = setInterval(() => { if (existsSync(release)) { writeResult({ status: 'done', message: 'rewritten' }); clearInterval(timer); } }, 100);",
+  ].join('\n'));
+  p.manifest.runtime.idleNudgeMs = 300;
+  const typed: string[] = [];
+  const notes: string[] = [];
+  const base = hostingHerdr(notes);
+  const daemon = p.daemon({ herdr: {
+    ...base,
+    agentStatus: async () => 'done',
+    runInPane: async (pane, command) => { if (command.startsWith('operator:')) typed.push(command); else await base.runInPane(pane, command); },
+  } });
+  await daemon.acquireLeader();
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: 'idle-invalid', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => notes.some((note) => note.includes('is idle')), 30_000);
+  assert.match(typed[0] ?? '', /breaks the result contract.*status: expected one of/);
+  assert.equal(typed.filter((line) => line.includes('breaks the result contract')).length, 1);
+  assert.ok(typed.slice(1).every((line) => /idle for \d+ min without a result/.test(line)) && typed.length > 1);
+  assert.ok(p.lines.some((line) => line.includes('an idle session wrote a result the contract rejects')));
+  await writeFile(join(p.data, 'release'), '1');
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
+});
+
 test('a working session is never nudged, and idleNudge off turns nudging off', async () => {
   for (const [status, nudgeMs] of [['working', 300], ['done', 0]] as const) {
     const p = await idleSessionProject();
