@@ -220,7 +220,10 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   answered by the runtime. An interactive session whose pane reads `done` or `idle` for
   `runtime.idleNudge` (default 20m, `off` to disable) without a result is asked, in the session, to
   write its result or say what it waits for; after two such nudges the owner is notified once. A
-  session waiting on its own background work answers and keeps waiting. Without herdr the run
+  session waiting on its own background work answers and keeps waiting. A session that goes idle
+  after writing a result the contract rejects is told at once what is wrong, once per distinct set of
+  problems, whatever nudges were already spent, since nothing reads that file; one it ignores is
+  nudged once more and then reported to the owner. Without herdr the run
   degrades to headless and the job record says so.
   A tab herdr cannot close when its run ends is closed on a later poll; one closed by hand counts
   as closed.

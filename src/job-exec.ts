@@ -5,6 +5,7 @@ import { hostname } from 'node:os';
 import { claudeSessionExists, claudeSessionPath } from './claude-session.ts';
 import { loadEnvFile } from './env.ts';
 import { quotaFromLines, readEventTail, type QuotaResume, type QuotaWait } from './provider-quota.ts';
+import { parseResult } from './contract.ts';
 import { OperatorError } from './errors.ts';
 import { processIdentity, readJsonFile, runPath, writeJsonAtomic, type CommandInfo, type ExitInfo, type LaunchSpec, type WrapperInfo } from './runfiles.ts';
 
@@ -42,6 +43,29 @@ export function signalCommand(command: CommandInfo, signal: NodeJS.Signals): voi
 /** True once the result file holds a complete JSON object with a status; a half-written file is not yet. */
 export async function resultWritten(path: string): Promise<boolean> {
   return (await resultStatus(path)) !== null;
+}
+
+/**
+ * Why a complete result file breaks the result contract, or null when it keeps it, is absent or is
+ * still being written. A session that wrote such a file believes it handed its result over, while
+ * nothing reads one without a valid status.
+ */
+export async function resultProblems(path: string, subject: string): Promise<string[] | null> {
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const parsed = parseResult(raw, subject);
+  return parsed.ok ? null : parsed.errors;
 }
 
 /** The status of a complete result file, or null while there is none. */

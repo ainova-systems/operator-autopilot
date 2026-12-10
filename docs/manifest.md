@@ -48,7 +48,7 @@ Where the runtime keeps jobs, waits, leases and claims.
 | `runtime.tick` | duration | `5s` | How often the daemon fires due timers and starts queued jobs. |
 | `runtime.poll` | duration | `10s` | How often it checks running jobs, herdr panes and finished results. |
 | `runtime.leaseTtl` | duration | `2m` | Lifetime of the leader, run and workspace leases between renewals. |
-| `runtime.idleNudge` | duration or `off` | `20m` | An interactive session idle this long without a result is asked to write it or say what it waits for; after two nudges the owner is notified once. The same interval (30m when `off`) decides when a tab still in use, which the runtime wants to close, becomes a warning and an owner notification. |
+| `runtime.idleNudge` | duration or `off` | `20m` | An interactive session idle this long without a result is asked to write it or say what it waits for; after two nudges the owner is notified once. An idle session whose result file breaks the contract is told what to fix as soon as it goes idle, then nudged once more and reported like any other; `off` turns this off too. The same interval (30m when `off`) decides when a tab still in use, which the runtime wants to close, becomes a warning and an owner notification. |
 | `runtime.retention` | mapping | | How long job records are kept, by final status: the four rows below. |
 | `runtime.retention.done` | duration | `14d` | How long a finished job's record is kept. A `next` request with the same key maps to the kept job instead of running again. |
 | `runtime.retention.noop` | duration | `1d` | The same for a `noop` job. |
