@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.13] - 2026-12-10
+
 - An interactive session that goes idle after writing a result the contract rejects - a missing or misspelled `status`, for example - is told at once in the session what is wrong, once per distinct set of problems, and one that ignores it is nudged once more and reported to the owner. It believed its result handed over while nothing read it, and with its idle nudges already spent earlier in the run it held its slot until the operation timed out.
 - `docs/manifest.md` documents every `operator.yaml` key with its type, default and limits, and a test keeps it in step with the parser. `examples/` adds a minimal manifest with its discovery script and a mid-size team's pull-request pipeline.
 
