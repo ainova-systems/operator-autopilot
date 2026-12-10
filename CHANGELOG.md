@@ -4,7 +4,7 @@
 
 ## [0.11.14] - 2026-12-10
 
-- A run whose provider binary dies of `SIGILL` - the host's processor lacks an instruction the build needs - starts that provider's four-hour cooldown on the host without spending a retry, so an operation with a `fallback` runs on the other provider. Every retry died the same way, and a Codex review never reached its Claude fallback.
+- A run whose provider binary dies of `SIGILL` - the host's processor lacks an instruction the build needs - starts that provider's four-hour cooldown on the host without spending a retry, so a Codex operation with `fallback: claude` runs on Claude. Every retry died the same way, and a Codex review never reached its Claude fallback.
 
 ## [0.11.13] - 2026-12-10
 

@@ -531,6 +531,7 @@ test('a Codex review whose binary dies of SIGILL runs on Claude at its next star
     assert.deepEqual((await f.calls()).map((call) => call.provider), ['codex', 'claude']);
     const cooldown = (await f.p.backend.docs.list<QuotaWait>(PROVIDER_COOLDOWNS)).find((item) => item.key === 'codex')?.value;
     assert.match(cooldown?.reason ?? '', /SIGILL/);
+    assert.ok(job.history.some((item) => item.event === 'quota wait' && item.detail?.startsWith('codex until')));
     assert.ok(Date.parse(cooldown!.until) >= before + DEFAULT_QUOTA_WAIT_MS);
   } finally { await f.cleanup(); }
 });

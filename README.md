@@ -282,8 +282,10 @@ separate namespaces for independent provider accounts.
 
 A provider whose binary the host's processor cannot execute - its run dies of `SIGILL`, as a build
 for a newer instruction set does on an older virtual CPU - is unavailable on that host in the same
-way: the run starts the default four-hour cooldown without spending a retry, so an operation with a
-`fallback` runs on the other provider, and the provider is tried again once the cooldown ends.
+way: the run starts the default four-hour cooldown without spending a retry, so a Codex operation
+with `fallback: claude` runs on Claude at its next start, and the provider is tried again once the
+cooldown ends. Like a usage-limit wait, a task that cannot switch - no fallback, or a started Claude
+task - waits for the cooldown to end.
 
 An attended Claude task keeps its **same process, conversation and workspace** while waiting.
 Its active execution timeout pauses, and idle nudges stop. At reset the daemon continues an idle

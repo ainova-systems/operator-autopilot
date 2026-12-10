@@ -1223,7 +1223,7 @@ export class Daemon {
       current.attempt += 1;
       // A job any host may run waits only for this host's reset; another host's accounts may be free.
       if (!anyHost && !switchable) current.notBefore = quota.until;
-      current.waitingFor = `${evidence.provider} usage limit until ${quota.until}`;
+      current.waitingFor = `${evidence.id.startsWith('unrunnable-') ? evidence.reason : `${evidence.provider} usage limit`} until ${quota.until}`;
       current.quotaWait = quota;
       delete current.run;
       addHistory(current, 'quota wait', `${evidence.provider} until ${quota.until}; ${switchable ? 'the next start chooses the provider' : 'same provider resumes'}`);
