@@ -615,7 +615,7 @@ export class Daemon {
         await this.jobs.update(job.id, (current) => {
           if (current.status !== 'queued') return undefined;
           current.notBefore = cooldown.until;
-          current.waitingFor = `${pinned ?? 'available provider'} usage limit until ${cooldown.until}`;
+          current.waitingFor = `${cooldown.reason.endsWith('usage limit') ? `${pinned ?? 'available provider'} usage limit` : cooldown.reason} until ${cooldown.until}`;
           current.quotaWait = cooldown;
           if (pinned) current.provider = pinned;
           if (job.waitingFor !== current.waitingFor) addHistory(current, 'quota wait', current.waitingFor);
@@ -1226,7 +1226,7 @@ export class Daemon {
       current.waitingFor = `${quota.reason} until ${quota.until}`;
       current.quotaWait = quota;
       delete current.run;
-      addHistory(current, 'quota wait', `${evidence.provider} until ${quota.until}; ${switchable ? 'the next start chooses the provider' : 'same provider resumes'}`);
+      addHistory(current, 'quota wait', `${evidence.provider} until ${quota.until}; ${evidence.reason}; ${switchable ? 'the next start chooses the provider' : 'same provider resumes'}`);
       return current;
     });
     this.renewedAt.delete(job.id);

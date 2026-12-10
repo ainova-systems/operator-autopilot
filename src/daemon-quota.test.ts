@@ -527,6 +527,7 @@ test('a Codex review whose engine crashes runs on Claude at its next start, and 
     assert.equal(job.provider, 'claude');
     assert.equal(job.attempt, 2);
     assert.equal(job.retryCount, 0);
+    assert.ok(job.history.some((item) => item.event === 'quota wait' && item.detail?.includes('codex crashed (SIGILL)')));
     const other = await review(daemon, 'pr-21');
     await pollUntil(daemon, async () => (await daemon.jobs.get(other))?.status === 'done', 10_000);
     assert.deepEqual((await f.calls()).map((call) => `${call.subject} ${call.provider}`), ['pr-20 codex', 'pr-20 claude', 'pr-21 claude']);

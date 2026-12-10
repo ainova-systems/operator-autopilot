@@ -384,7 +384,8 @@ counts as idle.
 A Codex run of such an operation that crashes - it dies of SIGILL, SIGSEGV, SIGABRT or another
 signal a broken executable raises, as a release built for another processor does - starts a
 30-minute Codex cooldown on that host, so the same task runs on Claude at its next start without
-spending a retry, and the following ones do too. `operator cooldown clear codex` ends it once Codex
+spending a retry, and the following ones do too. While Claude is in a usage-limit cooldown as well, the
+task tries Codex again every 30 minutes until either answers. `operator cooldown clear codex` ends it once Codex
 is repaired.
 
 `operator job <id>` / `operator jobs --json` show `provider`, `quotaWait.until`, and the reason for
