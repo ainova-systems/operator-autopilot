@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A per-subject tab blocked on a finished run's session that herdr resumed after a host restart - at Claude's resume dialog, say - is replaced once it has been in use past `runtime.idleNudge`, and the next run continues the session in a new tab instead of waiting for it forever.
+
 ## [0.11.14] - 2026-12-10
 
 - A run whose provider binary dies of `SIGILL` - the host's processor lacks an instruction the build needs - starts that provider's four-hour cooldown on the host without spending a retry, so a Codex operation with `fallback: claude` runs on Claude. Every retry died the same way, and a Codex review never reached its Claude fallback.
