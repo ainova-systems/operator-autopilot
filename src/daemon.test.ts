@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
-import { processAlive, readJsonFile, runPath, type CommandInfo, type WrapperInfo } from './runfiles.ts';
+import { processAlive, processIdentity, readJsonFile, runPath, type CommandInfo, type WrapperInfo } from './runfiles.ts';
 import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 import { fireTrigger } from './triggers.ts';
 import { parseManifest } from './manifest.ts';
@@ -1298,6 +1298,62 @@ test('a per-subject tab holding an agent session no run started is replaced, and
     assert.deepEqual(call2?.slice(call2.indexOf('--resume'), call2.indexOf('--resume') + 2), ['--resume', id]);
     assert.ok(p.lines.some((line) => line.includes('holds an agent session no run started')));
     await endAll(daemon);
+  } finally {
+    claude.restore();
+  }
+});
+
+test('a kept tab blocked on a finished run\'s session is replaced only when its wrapper was recorded before a host restart, and only after the in-use warning time', async () => {
+  const p = await project({ extraOperations: CODE_OPERATION });
+  const claude = await fakeClaude(p);
+  try {
+    p.manifest.runtime.idleNudgeMs = 300;
+    const { herdr, created, closed } = tabHerdr();
+    // The finished run's session in its pane, stopped at a dialog: a person's prompt, or herdr's resume after a restart.
+    let blocked: string | undefined;
+    const open = (paneId: string) => paneId === 'wT:p1' && !closed.includes('wT:t1');
+    const atDialog: Herdr = {
+      ...herdr,
+      agentStatus: async (paneId) => (blocked && open(paneId) ? 'blocked' : herdr.agentStatus(paneId)),
+      agentSession: async (paneId) => (open(paneId) ? blocked : undefined),
+    };
+    const before = p.daemon({ herdr: atDialog });
+    await before.acquireLeader();
+    const first = await runOnce(before, 'code', 'pr-5', 'code-1');
+    assert.equal(first?.status, 'done');
+    const id = first?.claudeSessionId;
+    assert.ok(id);
+    const runDir = first?.run?.runDir ?? '';
+    const recorded = (await readJsonFile<WrapperInfo>(runPath(runDir, 'wrapper')))!;
+    const record = (identity?: { boot: string; ticks: number }) => writeFile(runPath(runDir, 'wrapper'), JSON.stringify({ ...recorded, identity }));
+    const waitsPastWarning = async (daemon: ReturnType<TestProject["daemon"]>) => {
+      await pollUntil(daemon, async () => (await jobsBy(daemon, 'code', 'pr-5')).some((job) => job.waitingFor === 'per-subject tab wT:t1 is in use'));
+      await sleep(400);
+      await daemon.poll();
+      await daemon.poll();
+      assert.deepEqual(closed, []);
+    };
+    // An interactive run keeps its session after its result, under a wrapper of this boot: someone may be answering it.
+    blocked = id;
+    await record({ boot: processIdentity(process.pid)!.boot, ticks: 1 });
+    await enqueue(before.jobs, { project: 'demo', workflow: 'demo', operation: 'code', subject: 'pr-5', input: {}, trigger: { id: 'code-2', name: 'test', kind: 'manual' } });
+    await waitsPastWarning(before);
+    // A daemon restart alone changes nothing, nor does a wrapper recorded without its identity.
+    await (before as unknown as { releaseLeader(): Promise<void> }).releaseLeader();
+    const after = p.daemon({ herdr: atDialog });
+    await after.acquireLeader();
+    await waitsPastWarning(after);
+    await record(undefined);
+    await waitsPastWarning(after);
+    // A wrapper of an earlier boot: herdr resumed the session after a host restart. The tab is replaced and the session continues.
+    await record({ boot: 'an-earlier-boot', ticks: 1 });
+    await pollUntil(after, async () => (await jobsBy(after, 'code', 'pr-5')).filter((job) => job.status === 'done').length === 2);
+    assert.deepEqual(closed, ['wT:t1']);
+    assert.deepEqual(created, ['wT:t1', 'wT:t2']);
+    assert.ok(p.lines.some((line) => line.includes('from before the host restarted')));
+    const [, call2] = await claude.calls();
+    assert.deepEqual(call2?.slice(call2.indexOf('--resume'), call2.indexOf('--resume') + 2), ['--resume', id]);
+    await endAll(after);
   } finally {
     claude.restore();
   }

@@ -18,7 +18,7 @@ import { hostname } from 'node:os';
 import { isLocal, namesHosts, thisHost, type Manifest, type OperationSpec } from './manifest.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
 import { Pools } from './pools.ts';
-import { ageMs, processAlive, sameProcess, readJsonFile, runPath, writeJsonAtomic, type CommandInfo, type ExitInfo, type WrapperInfo } from './runfiles.ts';
+import { ageMs, processAlive, processIdentity, sameProcess, readJsonFile, runPath, writeJsonAtomic, type CommandInfo, type ExitInfo, type WrapperInfo } from './runfiles.ts';
 import type { Acquired, StateBackend } from './state/types.ts';
 import { dueFirings } from './triggers.ts';
 import { WaitStore } from './waits.ts';
@@ -861,6 +861,7 @@ export class Daemon {
     // next step waits rather than ending that work.
     const use = await this.tabUse(kept.tabId, kept.paneId, job.id);
     if (use === 'in-use' && (await this.holdsInterruptedSession(job, kept))) return this.replaceTab(job, key, kept, "holds the session of this job's interrupted run");
+    if (use === 'in-use' && (await this.holdsRestoredSession(job, kept))) return this.replaceTab(job, key, kept, 'holds a session herdr resumed from before the host restarted, stopped at a dialog');
     if (use === 'gone') {
       await this.backend.docs.delete(SUBJECT_TABS_COLLECTION, key);
       this.log.info('the per-subject tab is gone; opening a new one with a new session', { job: job.id, tab: kept.tabId });
@@ -892,6 +893,32 @@ export class Daemon {
     const status = await this.herdr.agentStatus(kept.paneId).catch(() => undefined);
     if (status !== 'working' && status !== 'blocked') return false;
     return (await this.herdr.agentSession(kept.paneId).catch(() => undefined)) === session;
+  }
+
+  /**
+   * Whether the blocked pane of a kept tab runs the session of an earlier, finished run of the subject
+   * from before the host restarted: its wrapper was recorded under an earlier boot, so herdr resumed
+   * the session bare, where it typically stops at a dialog (Claude asks how to resume a long session)
+   * that nobody answers, and the next run would wait for it forever. It continues the session in a new
+   * tab once the pane has been in use for as long as the in-use warning allows (`runtime.idleNudge`):
+   * a person who resumed it and stands at a prompt is not cut off at once, though closing the tab
+   * ends that turn - the conversation itself continues in the new tab. A wrapper of this boot, one
+   * recorded without its identity or on another host, or an earlier run whose record is gone, keeps the
+   * next run waiting.
+   */
+  private async holdsRestoredSession(job: JobRecord, kept: SubjectTab): Promise<boolean> {
+    if (kept.jobId === job.id || !kept.sessionId) return false;
+    const episode = this.inUse.get(kept.tabId);
+    const limit = this.manifest.runtime.idleNudgeMs > 0 ? this.manifest.runtime.idleNudgeMs : IN_USE_WARN_MS;
+    if (!episode || Date.now() - episode.since < limit) return false;
+    const earlier = await this.jobs.get(kept.jobId);
+    if (!earlier || earlier.status === 'running' || earlier.status === 'queued') return false;
+    const wrapper = await readJsonFile<WrapperInfo>(runPath(kept.runDir, 'wrapper'));
+    if (!wrapper?.identity || !this.mine(wrapper.host, kept.runDir)) return false;
+    const boot = processIdentity(process.pid)?.boot;
+    if (!boot || boot === wrapper.identity.boot) return false;
+    if ((await this.herdr.agentStatus(kept.paneId).catch(() => undefined)) !== 'blocked') return false;
+    return (await this.herdr.agentSession(kept.paneId).catch(() => undefined)) === kept.sessionId;
   }
 
   /** Closes a kept tab no run can use, so the run opens a new one that continues the subject's session. */

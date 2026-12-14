@@ -204,7 +204,13 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   and the next run opens a new one that continues the subject's session. The retry of an
   interrupted run does the same even while the pane reports `working` or `blocked`, when herdr
   names the session there as that run's own: its wrapper is gone, and herdr resumed the session,
-  often stopped at a prompt or a dialog. Any other session there keeps the retry waiting. An episode of use is logged once, and past `runtime.idleNudge` (30m when off) it is a
+  often stopped at a prompt or a dialog. Any other session there keeps the retry waiting. A new run
+  does the same when the pane is `blocked` on the session of the subject's earlier, finished run whose
+  wrapper was recorded before the host restarted - herdr resumed it, typically at a dialog nobody
+  answers - once the pane has been in use past `runtime.idleNudge`; closing the tab ends the turn at
+  that prompt, and the conversation continues in the new tab. A wrapper of the current boot, or one
+  recorded without its identity, keeps the run waiting.
+  An episode of use is logged once, and past `runtime.idleNudge` (30m when off) it is a
   warning and one owner notification, sent again on later polls until herdr delivers it. Timing: an
   ended subject's tab closes in the poll that ends it when its pane reads idle, done or gone, and on
   the next poll when it reads `unknown`; a tab still in use is asked again every minute, so it closes
