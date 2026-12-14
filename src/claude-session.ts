@@ -3,10 +3,15 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
 /** Longest project directory name claude writes before it shortens it and appends a hash. */
-const PROJECT_DIR_LIMIT = 200;
+export const PROJECT_DIR_LIMIT = 200;
+
+/** The project directory name claude gives a cwd before shortening: every character other than a letter or a digit as `-`. */
+export function claudeProjectName(cwd: string): string {
+  return cwd.replace(/[^a-zA-Z0-9]/g, '-');
+}
 
 function transcriptIn(projects: string, cwd: string, file: string): string | undefined {
-  const name = cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  const name = claudeProjectName(cwd);
   if (name.length <= PROJECT_DIR_LIMIT) { const path = join(projects, name, file); return existsSync(path) ? path : undefined; }
   const prefix = `${name.slice(0, PROJECT_DIR_LIMIT)}-`;
   let dirs: string[];

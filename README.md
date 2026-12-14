@@ -415,6 +415,7 @@ operator run --manifest operator.yaml          # the daemon; one active daemon p
 operator run --dry-run                          # scripts run, agents are only logged, local state
 operator trigger <workflow> <name> --subject pr-7 --key q-1 --input '{"answer":"yes"}'
 operator jobs [--status queued]  |  operator job <id>  |  operator waits  |  operator tabs [--json]
+operator activity [dir] [--json]                 # what works in a directory on this host: panes, sessions, last message
 operator state get|put|list|delete <collection> [key]   # project state for scripts and skills
 operator claim take|renew|release <subject> --run <id> [--ttl 1h]  |  operator claim show [subject]
 operator queue add --title t --body-file spec.md  |  queue list|get|take|update   # private work queue
@@ -446,6 +447,29 @@ it. An existing env file is kept as it is. Without linger the service stops when
 (`loginctl enable-linger`). `uninstall` stops and disables it, keeps the env file, and removes the unit
 once no other project uses it; running jobs are detached and finish on their own, so `operator pause
 --wait` first lets them end. Elsewhere, run `operator run` under the host's own service manager.
+
+**Activity in a directory.** `operator activity [dir]` (default: the current directory) reads, on
+the host it runs on, what works in a directory - a slot, typically: the herdr panes whose working
+directory is in it or below it, with their agent, status and session; the newest Claude sessions
+started there or below, with when each last wrote - its sub-agents' writes beside it included; and the text of the newest one's last reply
+(`lastMessage`, cut to its last 3000 characters, with `lastMessageAt`), leaving out sub-agents' replies
+and the API errors claude records in a reply's place. Sessions are found in `projects`, the
+`<CLAUDE_CONFIG_DIR or ~/.claude>/projects` directory read: claude names a project after the session's
+directory - its real path or the name it was given - in a lossy way, so a candidate counts when its
+transcript says it ran inside, and also when the transcript says nothing readable about where it ran.
+`live` is true while a pane there reads `working`, false when none does, and null when herdr did not
+answer: then only `lastActivityAt` tells anything, and a session herdr does not track - a terminal
+outside it - is never seen. A pane at a dialog reads `blocked`: it waits for a person and is not live. So `live: false` does
+not mean nobody is there - an `idle` or `blocked` agent in `panes` may be answered any time - and a
+session is quiet in its transcript during a long tool call or while a person types. A session started
+in a directory above this one and moved into it is not found.
+`lastActivityAt` and `lastMessage` count every session there, the runtime's own runs included. What
+cannot be read is an error, never an empty reading: a directory that is not there, a relative
+`CLAUDE_CONFIG_DIR`, a projects directory or transcript that cannot be read, a herdr answer without its
+list of panes; only a projects directory claude never made reads as no sessions. It reads only: no
+manifest, no state, and no tab is touched. The last message is whatever the session wrote, private text
+included; a consumer that publishes it decides how much. A script that must not mistake a person's
+work for an abandoned one - a stale claim, say - runs it in that directory, on that directory's host.
 
 **Claims and the work queue.** `operator claim` is a lease on an opaque subject. The state
 backend's atomic lock (Shield on Ainoflow) decides who holds it, so two runs never both hold one:
