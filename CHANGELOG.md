@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-15
+
 - `operator activity [dir]` reports what works in a directory on this host: the herdr panes there with their agent, status and session, the newest Claude sessions started there with when each last wrote, and the last message of the newest. A script can tell a slot where a person still talks to a session from one nobody has touched for hours.
 
 ## [0.11.15] - 2026-12-14
