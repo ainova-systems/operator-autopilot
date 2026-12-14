@@ -28,7 +28,10 @@ export interface HerdrPane {
 export async function listHerdrPanes(exec: HerdrExec = defaultHerdrExec): Promise<HerdrPane[] | undefined> {
   let stdout: string;
   try { stdout = await exec(['pane', 'list']); } catch { return undefined; }
-  const panes = (result(stdout, 'pane list')['panes'] ?? []) as Record<string, unknown>[];
+  const listed = result(stdout, 'pane list')['panes'];
+  // An answer without its list is not "no panes": nobody could tell who works where from it.
+  if (!Array.isArray(listed)) throw new OperatorError('HERDR_PROTOCOL', 'herdr pane list answered without a list of panes');
+  const panes = listed as Record<string, unknown>[];
   const text = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
   return panes.filter((pane) => text(pane['pane_id'])).map((pane) => {
     const session = (pane['agent_session'] as { value?: unknown } | undefined)?.value;

@@ -124,6 +124,9 @@ test('a long last message keeps its end, a huge last entry widens the read, and 
     assert.ok(message.startsWith('…') && message.endsWith('the question?') && message.length === 3001);
     const huge = transcript(f.projects, f.work, 'huge', assistant('m', [{ type: 'text', text: 'Asked first?' }]) + user('y'.repeat(700 * 1024)));
     assert.equal(lastAssistantMessage(huge), 'Asked first?');
+    // More than every bounded read without a reply: the whole file is read.
+    const vast = transcript(f.projects, f.work, 'vast', assistant('m', [{ type: 'text', text: 'Asked long ago?' }]) + user('z'.repeat(9 * 1024 * 1024)));
+    assert.equal(lastAssistantMessage(vast), 'Asked long ago?');
     const silent = transcript(f.projects, f.work, 'silent', user('hello') + assistant('m', [{ type: 'tool_use', id: 't', name: 'Read', input: {} }]));
     assert.equal(lastAssistantMessage(silent), undefined);
   } finally {
@@ -150,6 +153,56 @@ test("a directory path longer than claude's project name limit is found by its p
   } finally {
     f.done();
   }
+});
+
+test('what cannot be told about a session errs toward busy, and a lossy name is told apart by the transcript', async () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.work, 'sub'));
+    // A first entry of megabytes of pasted text still names where the session ran.
+    transcript(f.projects, join(f.work, 'sub'), 'pasted', user('p'.repeat(3 * 1024 * 1024), join(f.work, 'sub')) + assistant('m', [{ type: 'text', text: 'Read it?' }], { timestamp: '2026-01-10T10:00:00Z' }), new Date('2026-01-10T10:00:00Z'));
+    // A transcript that never says where it ran counts as this directory's.
+    transcript(f.projects, join(f.work, 'sub'), 'nameless', assistant('m', [{ type: 'text', text: 'Older.' }]), new Date('2026-01-09T10:00:00Z'));
+    // <dir>-b and <dir>/b share a project name; the transcript tells them apart.
+    mkdirSync(`${f.work}-b`);
+    transcript(f.projects, `${f.work}-b`, 'sibling', user('Go.', `${f.work}-b`) + assistant('m', [{ type: 'text', text: 'Elsewhere.' }]), new Date('2026-01-11T10:00:00Z'));
+    const activity = await readActivity(f.work, { panes: async () => [], env: f.env });
+    assert.deepEqual(activity.sessions.map((s) => s.session), ['pasted', 'nameless']);
+    assert.equal(activity.lastMessage, 'Read it?');
+    assert.equal(activity.lastMessageAt, '2026-01-10T10:00:00.000Z');
+    assert.equal(activity.projects, f.projects);
+  } finally {
+    f.done();
+  }
+});
+
+test('a project named after the symlink a session was started through is found', async () => {
+  const f = fixture();
+  try {
+    const link = join(f.root, 'link');
+    symlinkSync(f.work, link);
+    transcript(f.projects, link, 'via-link', user('Go.', link) + assistant('m', [{ type: 'text', text: 'Via the link.' }]));
+    const activity = await readActivity(link, { panes: async () => [], env: f.env });
+    assert.equal(activity.lastMessage, 'Via the link.');
+  } finally {
+    f.done();
+  }
+});
+
+test('a projects directory that cannot be read is an error; one claude never made is no sessions', async () => {
+  const f = fixture();
+  try {
+    const none = await readActivity(f.work, { panes: async () => [], env: { CLAUDE_CONFIG_DIR: join(f.root, 'never') } });
+    assert.deepEqual([none.sessions, none.projects], [[], join(f.root, 'never', 'projects')]);
+    writeFileSync(join(f.root, 'file'), '');
+    await assert.rejects(readActivity(f.work, { panes: async () => [], env: { CLAUDE_CONFIG_DIR: join(f.root, 'file') } }), /ENOTDIR/);
+  } finally {
+    f.done();
+  }
+});
+
+test('a herdr answer without its list of panes is an error, not an empty slot', async () => {
+  await assert.rejects(listHerdrPanes(async () => JSON.stringify({ result: { type: 'pane_list' } })), /without a list of panes/);
 });
 
 test('herdr pane list is read into panes, and an unreachable herdr reads as none', async () => {

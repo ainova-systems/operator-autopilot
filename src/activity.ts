@@ -5,10 +5,11 @@ import { claudeProjectName, PROJECT_DIR_LIMIT } from './claude-session.ts';
 import { OperatorError } from './errors.ts';
 import type { HerdrPane } from './herdr.ts';
 
-/** How much of a transcript's end is read for its last message, and how far a read widens. */
-const TAIL_BYTES = [512 * 1024, 8 * 1024 * 1024];
-/** How much of a transcript's start is read for the directory its session ran in. */
-const HEAD_BYTES = 64 * 1024;
+/** How much of a transcript's end is read for its last message, widening up to the whole file. */
+const TAIL_BYTES = [512 * 1024, 8 * 1024 * 1024, Infinity];
+/** How much of a transcript's start is read, at most, for the directory its session ran in. */
+const HEAD_BYTES = 16 * 1024 * 1024;
+const HEAD_STEP = 256 * 1024;
 /** The last message is cut to its end: a question closes a turn. */
 const MESSAGE_LIMIT = 3000;
 /** How many of a directory's newest sessions are listed. */
@@ -36,7 +37,9 @@ export interface SessionActivity {
  * wrote. `live` is true while a pane there reads `working`, false when none does, and null when herdr
  * did not answer: then nobody can tell, and `lastActivityAt` is the only evidence. A pane at a dialog
  * reads `blocked`, which waits for a person and is not live. `lastActivityAt` counts every session
- * there, a runtime run's own included.
+ * there, a runtime run's own included, and so may `lastMessage`; `lastMessageAt` is when it was written.
+ * `projects` is the Claude projects directory read. A session whose directory cannot be told from its
+ * transcript counts as the directory's: what cannot be read errs toward busy.
  */
 export interface Activity {
   dir: string;
@@ -47,6 +50,8 @@ export interface Activity {
   lastActivityAt?: string;
   live: boolean | null;
   lastMessage?: string;
+  lastMessageAt?: string;
+  projects: string;
 }
 
 export interface ActivityOptions {
@@ -74,15 +79,41 @@ function readRange(path: string, start: number, length: number): string {
   return buffer.subarray(0, read).toString('utf8');
 }
 
-/** The directory a transcript's session ran in, from the first entry near its start that names one. */
+const missing = (error: unknown): boolean => (error as { code?: unknown } | undefined)?.code === 'ENOENT';
+
+/**
+ * The directory a transcript's session ran in, from the first entry that names one, read line by line
+ * from the start - a first entry can be megabytes of pasted text. Undefined when none is found within
+ * `HEAD_BYTES`.
+ */
 function transcriptCwd(path: string): string | undefined {
-  for (const line of readRange(path, 0, HEAD_BYTES).split('\n')) {
+  const cwdOf = (line: Buffer): string | undefined => {
     try {
-      const cwd = (JSON.parse(line) as { cwd?: unknown }).cwd;
-      if (typeof cwd === 'string' && cwd) return cwd;
-    } catch { /* a line cut by the read, or not JSON */ }
+      const cwd = (JSON.parse(line.toString('utf8')) as { cwd?: unknown }).cwd;
+      return typeof cwd === 'string' && cwd ? cwd : undefined;
+    } catch { return undefined; }
+  };
+  const fd = openSync(path, 'r');
+  try {
+    let pending = Buffer.alloc(0);
+    for (let offset = 0; offset < HEAD_BYTES;) {
+      const chunk = Buffer.alloc(HEAD_STEP);
+      const read = readSync(fd, chunk, 0, HEAD_STEP, offset);
+      if (read === 0) break;
+      offset += read;
+      // Lines are split on raw bytes, so a character cut by the read is never decoded on its own.
+      let data = Buffer.concat([pending, chunk.subarray(0, read)]);
+      for (let end = data.indexOf(10); end >= 0; end = data.indexOf(10)) {
+        const cwd = cwdOf(data.subarray(0, end));
+        if (cwd) return cwd;
+        data = data.subarray(end + 1);
+      }
+      pending = data;
+    }
+    return cwdOf(pending);
+  } finally {
+    closeSync(fd);
   }
-  return undefined;
 }
 
 interface Transcript { session: string; path: string; mtimeMs: number }
@@ -92,38 +123,57 @@ function transcriptsIn(project: string): Transcript[] {
     .filter((file) => file.endsWith('.jsonl'))
     .flatMap((file) => {
       const path = join(project, file);
-      try { return [{ session: file.slice(0, -'.jsonl'.length), path, mtimeMs: statSync(path).mtimeMs }]; } catch { return []; }
+      try {
+        return [{ session: file.slice(0, -'.jsonl'.length), path, mtimeMs: statSync(path).mtimeMs }];
+      } catch (error) {
+        if (missing(error)) return []; // removed while listed
+        throw error;
+      }
     });
+}
+
+/** Where claude keeps its projects for this environment: `<CLAUDE_CONFIG_DIR or ~/.claude>/projects`. */
+function projectsDir(env: Record<string, string | undefined>): string {
+  const configured = env['CLAUDE_CONFIG_DIR'];
+  if (configured && !isAbsolute(configured)) throw new OperatorError('ACTIVITY_UNKNOWN', `CLAUDE_CONFIG_DIR is relative (${configured}); where claude keeps its sessions is not documented then`);
+  return join(configured || env['HOME'] || homedir(), ...(configured ? [] : ['.claude']), 'projects');
 }
 
 /**
  * The Claude transcripts of sessions started in `dir` or below it, newest first. claude names a
- * project directory after the session's cwd (`claudeProjectName`), so a name beginning with the
- * directory's own and a `-` may be a subdirectory - or a sibling such as `<dir>-other`; a candidate
- * counts only when its transcripts say they ran inside `dir`.
+ * project directory after the session's cwd (`claudeProjectName`): its real path, or the name it was
+ * given (`names`). Every directory whose name is one of those, or begins with one and a `-`, is a
+ * candidate - the naming is lossy, so `<dir>-other` and `<dir>/other` share it - and a transcript
+ * counts when it says it ran inside `dir`, or says nothing readable about where it ran.
  */
-function transcriptsFor(dir: string, env: Record<string, string | undefined>): Transcript[] {
-  const configured = env['CLAUDE_CONFIG_DIR'];
-  if (configured && !isAbsolute(configured)) throw new OperatorError('ACTIVITY_UNKNOWN', `CLAUDE_CONFIG_DIR is relative (${configured}); where claude keeps its sessions is not documented then`);
-  const projects = join(configured || env['HOME'] || homedir(), ...(configured ? [] : ['.claude']), 'projects');
-  let names: string[];
-  try { names = readdirSync(projects); } catch { return []; }
-  const own = claudeProjectName(dir);
+function transcriptsFor(dir: string, names: string[], projects: string): Transcript[] {
+  let entries: string[];
+  try {
+    entries = readdirSync(projects);
+  } catch (error) {
+    if (missing(error)) return []; // claude never ran in this environment
+    throw error;
+  }
+  const prefixes = [...new Set(names.map((name) => claudeProjectName(name).slice(0, PROJECT_DIR_LIMIT)))];
   const found: Transcript[] = [];
-  for (const name of names) {
-    const exact = name === own || (own.length > PROJECT_DIR_LIMIT && name.startsWith(`${own.slice(0, PROJECT_DIR_LIMIT)}-`));
-    const below = !exact && name.startsWith(`${own.slice(0, PROJECT_DIR_LIMIT)}-`);
-    if (!exact && !below) continue;
+  for (const entry of entries) {
+    if (!prefixes.some((prefix) => entry === prefix || entry.startsWith(`${prefix}-`))) continue;
     let transcripts: Transcript[];
-    try { transcripts = transcriptsIn(join(projects, name)); } catch { continue; }
-    // A shortened name, or a longer one, is the same prefix for many directories: the transcript decides.
-    const verify = below || own.length > PROJECT_DIR_LIMIT;
-    found.push(...(verify ? transcripts.filter((t) => inside(transcriptCwd(t.path), dir)) : transcripts));
+    try {
+      transcripts = transcriptsIn(join(projects, entry));
+    } catch (error) {
+      if (missing(error)) continue;
+      throw error;
+    }
+    found.push(...transcripts.filter((t) => {
+      const cwd = transcriptCwd(t.path);
+      return cwd === undefined || inside(cwd, dir);
+    }));
   }
   return found.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
-interface TranscriptEntry { type?: string; isSidechain?: boolean; isApiErrorMessage?: boolean; message?: { id?: string; content?: unknown } }
+interface TranscriptEntry { type?: string; timestamp?: unknown; isSidechain?: boolean; isApiErrorMessage?: boolean; message?: { id?: string; content?: unknown } }
 
 function textOf(entry: TranscriptEntry): string {
   const content = entry.message?.content;
@@ -142,9 +192,14 @@ const said = (entry: TranscriptEntry): boolean => entry.type === 'assistant' && 
  * The text of the last assistant message in a Claude transcript, cut to its last `MESSAGE_LIMIT`
  * characters, or undefined when it holds none. claude writes one message as several entries sharing
  * its id, so the entries of that message are joined. The end of the file is read first, and more of
- * it when that holds no message - a single huge entry can fill the first read.
+ * it, up to all of it, when that holds no message - a single huge entry can fill the first read.
  */
 export function lastAssistantMessage(path: string): string | undefined {
+  return lastAssistantEntry(path)?.text;
+}
+
+/** The last assistant message of a transcript with when it was written, when the entry says. */
+function lastAssistantEntry(path: string): { text: string; at?: string } | undefined {
   const size = statSync(path).size;
   for (const bytes of TAIL_BYTES) {
     const start = Math.max(0, size - bytes);
@@ -162,7 +217,9 @@ export function lastAssistantMessage(path: string): string | undefined {
       let first = last;
       while (id && first > 0 && entries[first - 1]!.type === 'assistant' && entries[first - 1]!.message?.id === id) first -= 1;
       const message = entries.slice(first, last + 1).filter(said).map(textOf).join('\n').trim();
-      return message.length > MESSAGE_LIMIT ? `…${message.slice(-MESSAGE_LIMIT)}` : message;
+      const stamp = entries[last]!.timestamp;
+      const at = typeof stamp === 'string' && !Number.isNaN(Date.parse(stamp)) ? new Date(stamp).toISOString() : undefined;
+      return { text: message.length > MESSAGE_LIMIT ? `…${message.slice(-MESSAGE_LIMIT)}` : message, ...(at ? { at } : {}) };
     }
     if (start === 0) return undefined;
   }
@@ -192,9 +249,10 @@ export async function readActivity(dirGiven: string, options: ActivityOptions): 
       ...(pane.session ? { session: pane.session } : {}),
       ...(pane.title ? { title: pane.title } : {}),
     }));
-  const sessions = transcriptsFor(dir, options.env);
+  const projects = projectsDir(options.env);
+  const sessions = transcriptsFor(dir, [dir, absolute], projects);
   const newest = sessions[0];
-  const lastMessage = newest ? lastAssistantMessage(newest.path) : undefined;
+  const last = newest ? lastAssistantEntry(newest.path) : undefined;
   return {
     dir,
     at: now.toISOString(),
@@ -203,6 +261,8 @@ export async function readActivity(dirGiven: string, options: ActivityOptions): 
     sessions: sessions.slice(0, SESSION_LIMIT).map((s) => ({ agent: 'claude', session: s.session, updatedAt: new Date(s.mtimeMs).toISOString() })),
     ...(newest ? { lastActivityAt: new Date(newest.mtimeMs).toISOString() } : {}),
     live: listed === undefined ? null : panes.some((pane) => pane.status === 'working'),
-    ...(lastMessage ? { lastMessage } : {}),
+    ...(last?.text ? { lastMessage: last.text } : {}),
+    ...(last?.text && last.at ? { lastMessageAt: last.at } : {}),
+    projects,
   };
 }

@@ -451,16 +451,20 @@ once no other project uses it; running jobs are detached and finish on their own
 **Activity in a directory.** `operator activity [dir]` (default: the current directory) reads, on
 the host it runs on, what works in a directory - a slot, typically: the herdr panes whose working
 directory is in it or below it, with their agent, status and session; the newest Claude sessions
-started there or below (`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/...`; a project directory whose
-name only begins like the directory's counts when its transcript says it ran inside) with when each
-last wrote; and the text of the newest one's last reply, cut to its last 3000 characters, leaving out
-sub-agents' replies and the API errors claude records in a reply's place. `live` is true while a
-pane there reads `working`, false when none does, and null when herdr did not answer: then only
-`lastActivityAt` tells anything, and a session herdr does not track - a terminal outside it - is never
-seen. A pane at a dialog reads `blocked`: it waits for a person and is not live. `lastActivityAt`
-counts every session there, the runtime's own runs included. A directory that is not there, or a
-relative `CLAUDE_CONFIG_DIR`, is an error rather than an empty reading. It reads only: no manifest,
-no state, and no tab is touched. The last message is whatever the session wrote, private text
+started there or below, with when each last wrote; and the text of the newest one's last reply
+(`lastMessage`, cut to its last 3000 characters, with `lastMessageAt`), leaving out sub-agents' replies
+and the API errors claude records in a reply's place. Sessions are found in `projects`, the
+`<CLAUDE_CONFIG_DIR or ~/.claude>/projects` directory read: claude names a project after the session's
+directory - its real path or the name it was given - in a lossy way, so a candidate counts when its
+transcript says it ran inside, and also when the transcript says nothing readable about where it ran.
+`live` is true while a pane there reads `working`, false when none does, and null when herdr did not
+answer: then only `lastActivityAt` tells anything, and a session herdr does not track - a terminal
+outside it - is never seen. A pane at a dialog reads `blocked`: it waits for a person and is not live.
+`lastActivityAt` and `lastMessage` count every session there, the runtime's own runs included. What
+cannot be read is an error, never an empty reading: a directory that is not there, a relative
+`CLAUDE_CONFIG_DIR`, a projects directory or transcript that cannot be read, a herdr answer without its
+list of panes; only a projects directory claude never made reads as no sessions. It reads only: no
+manifest, no state, and no tab is touched. The last message is whatever the session wrote, private text
 included; a consumer that publishes it decides how much. A script that must not mistake a person's
 work for an abandoned one - a stale claim, say - runs it in that directory, on that directory's host.
 
