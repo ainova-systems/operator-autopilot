@@ -34,6 +34,28 @@ export function claudeSessionPath(cwd: string, sessionId: string, env: Record<st
   return transcriptIn(projects, real, file) ?? (real !== cwd ? transcriptIn(projects, cwd, file) : undefined);
 }
 
+/**
+ * The project directories under `projects` where claude keeps the transcripts of sessions started in
+ * `cwd` (its real path, and the name it was given when that differs), by the naming rule above.
+ */
+export function claudeProjectDirs(projects: string, cwd: string): string[] {
+  let real = cwd;
+  try { real = realpathSync(cwd); } catch { /* a cwd that cannot be resolved is checked as given */ }
+  const found = new Set<string>();
+  for (const path of real === cwd ? [cwd] : [real, cwd]) {
+    const name = path.replace(/[^a-zA-Z0-9]/g, '-');
+    if (name.length <= PROJECT_DIR_LIMIT) {
+      if (existsSync(join(projects, name))) found.add(join(projects, name));
+      continue;
+    }
+    const prefix = `${name.slice(0, PROJECT_DIR_LIMIT)}-`;
+    let dirs: string[];
+    try { dirs = readdirSync(projects); } catch { continue; }
+    for (const dir of dirs) if (dir.startsWith(prefix)) found.add(join(projects, dir));
+  }
+  return [...found];
+}
+
 export function claudeSessionExists(cwd: string, sessionId: string, env: Record<string, string | undefined>): boolean | undefined {
   if (env['CLAUDE_CONFIG_DIR'] && !isAbsolute(env['CLAUDE_CONFIG_DIR'])) return undefined;
   return claudeSessionPath(cwd, sessionId, env) !== undefined;

@@ -415,6 +415,7 @@ operator run --manifest operator.yaml          # the daemon; one active daemon p
 operator run --dry-run                          # scripts run, agents are only logged, local state
 operator trigger <workflow> <name> --subject pr-7 --key q-1 --input '{"answer":"yes"}'
 operator jobs [--status queued]  |  operator job <id>  |  operator waits  |  operator tabs [--json]
+operator activity [dir] [--json]                 # what works in a directory on this host: panes, sessions, last message
 operator state get|put|list|delete <collection> [key]   # project state for scripts and skills
 operator claim take|renew|release <subject> --run <id> [--ttl 1h]  |  operator claim show [subject]
 operator queue add --title t --body-file spec.md  |  queue list|get|take|update   # private work queue
@@ -446,6 +447,15 @@ it. An existing env file is kept as it is. Without linger the service stops when
 (`loginctl enable-linger`). `uninstall` stops and disables it, keeps the env file, and removes the unit
 once no other project uses it; running jobs are detached and finish on their own, so `operator pause
 --wait` first lets them end. Elsewhere, run `operator run` under the host's own service manager.
+
+**Activity in a directory.** `operator activity [dir]` (default: the current directory) reads, on
+the host it runs on, what works in a directory - a slot, typically: the herdr panes whose working
+directory is in it with their agent, status and session, the newest Claude sessions started there
+(`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/...`) with when each last wrote, and the text of the
+newest one's last message, cut to its last 3000 characters. `live` is true while a pane there reads
+`working`; a pane at a dialog reads `blocked`, which waits for a person and is not live. It reads
+only: no manifest, no state, and no tab is touched. A script that must not mistake a person's work
+for an abandoned one - a stale claim, say - runs it in that directory, on that directory's host.
 
 **Claims and the work queue.** `operator claim` is a lease on an opaque subject. The state
 backend's atomic lock (Shield on Ainoflow) decides who holds it, so two runs never both hold one:

@@ -8,6 +8,44 @@ export type HerdrExec = (args: string[]) => Promise<string>;
 
 export interface HerdrTab { tabId: string; paneId: string; workspaceId: string }
 
+/** One pane as `herdr pane list` reports it, any tab's. */
+export interface HerdrPane {
+  paneId: string;
+  tabId?: string;
+  workspaceId?: string;
+  cwd?: string;
+  foregroundCwd?: string;
+  agent?: string;
+  status?: string;
+  session?: string;
+  title?: string;
+}
+
+/**
+ * Every pane herdr shows on this host, or undefined when herdr does not answer. Read-only: the
+ * runtime changes only the tabs it created itself.
+ */
+export async function listHerdrPanes(exec: HerdrExec = defaultHerdrExec): Promise<HerdrPane[] | undefined> {
+  let stdout: string;
+  try { stdout = await exec(['pane', 'list']); } catch { return undefined; }
+  const panes = (result(stdout, 'pane list')['panes'] ?? []) as Record<string, unknown>[];
+  const text = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
+  return panes.filter((pane) => text(pane['pane_id'])).map((pane) => {
+    const session = (pane['agent_session'] as { value?: unknown } | undefined)?.value;
+    const fields: Record<string, string | undefined> = {
+      tabId: text(pane['tab_id']),
+      workspaceId: text(pane['workspace_id']),
+      cwd: text(pane['cwd']),
+      foregroundCwd: text(pane['foreground_cwd']),
+      agent: text(pane['agent']) ?? text((pane['agent_session'] as { agent?: unknown } | undefined)?.agent),
+      status: text(pane['agent_status']),
+      session: text(session),
+      title: text(pane['title']) ?? text(pane['terminal_title_stripped']),
+    };
+    return { paneId: pane['pane_id'] as string, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) };
+  });
+}
+
 /** The few herdr CLI calls the runtime makes. It only ever touches tabs it created itself. */
 export interface Herdr {
   available(): Promise<boolean>;

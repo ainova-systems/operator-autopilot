@@ -10,7 +10,8 @@ import { Daemon, leaderKey, SUBJECT_TABS_COLLECTION, type SubjectTab } from './d
 import { parseDuration } from './duration.ts';
 import { loadEnvFile } from './env.ts';
 import { OperatorError } from './errors.ts';
-import { createHerdr } from './herdr.ts';
+import { readActivity } from './activity.ts';
+import { createHerdr, listHerdrPanes } from './herdr.ts';
 import { runJobExec } from './job-exec.ts';
 import { enqueue, JobStore, type JobStatus } from './jobs.ts';
 import { createLogger, errorText, type LogLevel } from './log.ts';
@@ -44,6 +45,8 @@ Commands:
   job <id>                         Show one job record
   waits                            List open waits
   tabs                             List per-subject herdr tabs: subject, operation, member, tab and session
+  activity [dir]                   What works in a directory on this host (default: the current one): its herdr
+                                   panes and their status, its newest Claude sessions and the last message
   pause                            Start no new job while running ones finish; --wait until none runs.
                                    The service resumes by itself when it starts again
   resume                           End a pause
@@ -284,6 +287,17 @@ async function commandWaits(values: Values): Promise<number> {
 }
 
 /** Lists the per-subject herdr tabs the runtime keeps, with their sessions. */
+/** What works in a directory on this host: no manifest, no state - read where the directory is. */
+async function commandActivity(values: Values, rest: string[]): Promise<number> {
+  const activity = await readActivity(rest[0] ?? process.cwd(), { panes: () => listHerdrPanes(), env: process.env });
+  print(values, activity, () => [
+    `${activity.dir}: ${activity.live ? 'live' : 'not live'}${activity.lastActivityAt ? `, last session write ${activity.lastActivityAt}` : ', no Claude session'}${activity.herdr ? '' : ', herdr not reachable'}`,
+    ...activity.panes.map((p) => `pane ${p.pane}  ${p.agent ?? '-'}  ${p.status ?? '-'}  session ${p.session ?? '-'}  ${p.title ?? ''}`.trimEnd()),
+    ...(activity.lastMessage ? ['last message:', activity.lastMessage] : []),
+  ].join('\n'));
+  return 0;
+}
+
 async function commandTabs(values: Values): Promise<number> {
   const manifest = load(values);
   const tabs = (await openForCommand(manifest).docs.list<SubjectTab>(SUBJECT_TABS_COLLECTION)).map((item) => item.value).sort((a, b) => a.since.localeCompare(b.since));
@@ -573,6 +587,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'job': return await commandJobs(values, rest, true);
       case 'waits': return await commandWaits(values);
       case 'tabs': return await commandTabs(values);
+      case 'activity': return await commandActivity(values, rest);
       case 'pause': return await commandPause(values);
       case 'resume': return await commandResume(values);
       case 'cooldown': return await commandCooldown(values, rest);
