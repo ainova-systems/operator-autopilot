@@ -1,26 +1,29 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { lastAssistantMessage, readActivity } from './activity.ts';
 import { listHerdrPanes, type HerdrPane } from './herdr.ts';
+import { CLI_ENTRY } from './launch.ts';
 
-function fixture(): { root: string; slot: string; projects: string; env: Record<string, string>; done: () => void } {
+function fixture(): { root: string; work: string; projects: string; env: Record<string, string>; done: () => void } {
   const root = mkdtempSync(join(tmpdir(), 'operator-activity-'));
-  const slot = join(root, 'work', 'slot-a2');
-  mkdirSync(slot, { recursive: true });
+  const work = join(root, 'work', 'member-1');
+  mkdirSync(work, { recursive: true });
   const config = join(root, 'claude');
   const projects = join(config, 'projects');
   mkdirSync(projects, { recursive: true });
-  return { root, slot, projects, env: { CLAUDE_CONFIG_DIR: config }, done: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, work, projects, env: { CLAUDE_CONFIG_DIR: config }, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 const line = (entry: unknown): string => `${JSON.stringify(entry)}\n`;
-const assistant = (id: string, content: unknown) => line({ type: 'assistant', message: { id, role: 'assistant', content } });
-const user = (text: string) => line({ type: 'user', message: { role: 'user', content: text } });
+const assistant = (id: string, content: unknown, extra: Record<string, unknown> = {}) => line({ type: 'assistant', ...extra, message: { id, role: 'assistant', content } });
+const user = (text: string, cwd?: string) => line({ type: 'user', ...(cwd ? { cwd } : {}), message: { role: 'user', content: text } });
 
-function transcript(projects: string, cwd: string, session: string, body: string, mtime: Date): string {
+function transcript(projects: string, cwd: string, session: string, body: string, mtime = new Date()): string {
   const dir = join(projects, cwd.replace(/[^a-zA-Z0-9]/g, '-'));
   mkdirSync(dir, { recursive: true });
   const path = join(dir, `${session}.jsonl`);
@@ -29,47 +32,63 @@ function transcript(projects: string, cwd: string, session: string, body: string
   return path;
 }
 
-test('the panes working in a directory decide whether it is live, and a pane at a dialog is not', async () => {
+test('the panes working in a directory decide whether it is live; a pane at a dialog is not, and without herdr nobody can tell', async () => {
   const f = fixture();
   try {
     const panes: HerdrPane[] = [
-      { paneId: 'w4:p1A', tabId: 'w4:t1A', cwd: f.slot, agent: 'claude', status: 'idle', session: 's-1' },
-      { paneId: 'w4:p1B', cwd: join(f.slot, 'Source'), agent: 'claude', status: 'blocked' },
-      { paneId: 'w5:p1', cwd: `${f.slot}-other`, agent: 'claude', status: 'working' },
-      { paneId: 'w4:p2', cwd: f.root, foregroundCwd: f.slot, status: 'unknown' },
+      { paneId: 'p1', tabId: 't1', cwd: f.work, agent: 'claude', status: 'idle', session: 's-1' },
+      { paneId: 'p2', cwd: join(f.work, 'sub'), agent: 'claude', status: 'blocked' },
+      { paneId: 'p3', cwd: `${f.work}-other`, agent: 'claude', status: 'working' },
+      { paneId: 'p4', cwd: f.root, foregroundCwd: f.work, status: 'unknown' },
     ];
-    const quiet = await readActivity(f.slot, { panes: async () => panes, env: f.env });
-    assert.deepEqual(quiet.panes.map((p) => p.pane), ['w4:p1A', 'w4:p1B', 'w4:p2'], 'a sibling directory sharing the prefix is not inside');
+    const quiet = await readActivity(f.work, { panes: async () => panes, env: f.env });
+    assert.deepEqual(quiet.panes.map((p) => p.pane), ['p1', 'p2', 'p4'], 'a sibling directory sharing the prefix is not inside');
     assert.equal(quiet.live, false, 'idle, blocked and unknown are not live');
     assert.equal(quiet.herdr, true);
-    const busy = await readActivity(f.slot, { panes: async () => [...panes, { paneId: 'w4:p1C', cwd: f.slot, status: 'working' }], env: f.env });
+    const busy = await readActivity(f.work, { panes: async () => [...panes, { paneId: 'p5', cwd: f.work, status: 'working' }], env: f.env });
     assert.equal(busy.live, true);
-    const none = await readActivity(f.slot, { panes: async () => undefined, env: f.env });
-    assert.deepEqual([none.herdr, none.panes, none.live], [false, [], false]);
+    const unknown = await readActivity(f.work, { panes: async () => undefined, env: f.env });
+    assert.deepEqual([unknown.herdr, unknown.panes, unknown.live], [false, [], null]);
   } finally {
     f.done();
   }
 });
 
-test('the newest session started in the directory gives the last activity and its last message', async () => {
+test('a directory reached through a symlink matches the panes that name its real path', async () => {
   const f = fixture();
   try {
-    transcript(f.projects, f.slot, 'older', assistant('m0', [{ type: 'text', text: 'Earlier session.' }]), new Date('2026-12-10T18:00:00Z'));
-    transcript(f.projects, `${f.slot}-other`, 'elsewhere', assistant('m9', [{ type: 'text', text: 'Not this slot.' }]), new Date('2026-12-12T00:00:00Z'));
-    transcript(f.projects, f.slot, 'newest', [
-      user('db migration not critical but n8n is'),
-      assistant('m1', [{ type: 'text', text: 'Agreed, stopped.' }]),
+    const link = join(f.root, 'link');
+    symlinkSync(f.work, link);
+    const activity = await readActivity(link, { panes: async () => [{ paneId: 'p1', cwd: f.work, status: 'working' }], env: f.env });
+    assert.equal(activity.dir, f.work);
+    assert.equal(activity.live, true);
+  } finally {
+    f.done();
+  }
+});
+
+test('the newest session in the directory or below it gives the last activity and its last message; a sibling does not count', async () => {
+  const f = fixture();
+  try {
+    transcript(f.projects, f.work, 'older', user('Start.', f.work) + assistant('m0', [{ type: 'text', text: 'Earlier reply.' }]), new Date('2026-01-10T08:00:00Z'));
+    transcript(f.projects, `${f.work}-other`, 'sibling', user('Start.', `${f.work}-other`) + assistant('m9', [{ type: 'text', text: 'Not this directory.' }]), new Date('2026-01-12T00:00:00Z'));
+    mkdirSync(join(f.work, 'sub'));
+    transcript(f.projects, join(f.work, 'sub'), 'below', [
+      user('Change the retry.', join(f.work, 'sub')),
+      assistant('m1', [{ type: 'text', text: 'Stopped.' }]),
       assistant('m1', [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }]),
       line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } }),
-      assistant('m2', [{ type: 'text', text: 'Retry in the backend instead:' }]),
-      assistant('m2', [{ type: 'text', text: 'Do it this way: 3 days, once a day?' }]),
+      assistant('m2', [{ type: 'text', text: 'Two options:' }]),
+      assistant('m2', [{ type: 'text', text: 'Which one?' }]),
+      assistant('sub-1', [{ type: 'text', text: 'A sub-agent reply.' }], { isSidechain: true }),
+      assistant('err', [{ type: 'text', text: 'API Error: overloaded' }], { isApiErrorMessage: true }),
       '{"type":"assistant","message":{"id":"m3"', // a line still being written
-    ].join(''), new Date('2026-12-10T20:50:00Z'));
-    const activity = await readActivity(f.slot, { panes: async () => [], env: f.env, now: new Date('2026-12-14T21:00:00Z') });
-    assert.deepEqual(activity.sessions.map((s) => s.session), ['newest', 'older']);
-    assert.equal(activity.lastActivityAt, '2026-12-10T20:50:00.000Z');
-    assert.equal(activity.lastMessage, 'Retry in the backend instead:\nDo it this way: 3 days, once a day?');
-    assert.equal(activity.at, '2026-12-14T21:00:00.000Z');
+    ].join(''), new Date('2026-01-10T10:00:00Z'));
+    const activity = await readActivity(f.work, { panes: async () => [], env: f.env, now: new Date('2026-01-14T00:00:00Z') });
+    assert.deepEqual(activity.sessions.map((s) => s.session), ['below', 'older']);
+    assert.equal(activity.lastActivityAt, '2026-01-10T10:00:00.000Z');
+    assert.equal(activity.lastMessage, 'Two options:\nWhich one?');
+    assert.equal(activity.at, '2026-01-14T00:00:00.000Z');
   } finally {
     f.done();
   }
@@ -78,7 +97,7 @@ test('the newest session started in the directory gives the last activity and it
 test('a directory without sessions reports no activity time and no message', async () => {
   const f = fixture();
   try {
-    const activity = await readActivity(f.slot, { panes: async () => [], env: f.env });
+    const activity = await readActivity(f.work, { panes: async () => [], env: f.env });
     assert.equal(activity.lastActivityAt, undefined);
     assert.equal(activity.lastMessage, undefined);
     assert.deepEqual(activity.sessions, []);
@@ -87,29 +106,46 @@ test('a directory without sessions reports no activity time and no message', asy
   }
 });
 
-test('a long last message keeps its end, and a transcript with no assistant text has no message', () => {
+test('what cannot be read is an error, not an empty answer', async () => {
   const f = fixture();
   try {
-    const long = transcript(f.projects, f.slot, 'long', assistant('m', `${'x'.repeat(5000)} the question?`), new Date());
+    await assert.rejects(readActivity(join(f.root, 'missing'), { panes: async () => [], env: f.env }), /does not exist on this host/);
+    await assert.rejects(readActivity(f.work, { panes: async () => [], env: { CLAUDE_CONFIG_DIR: 'relative/claude' } }), /CLAUDE_CONFIG_DIR is relative/);
+  } finally {
+    f.done();
+  }
+});
+
+test('a long last message keeps its end, a huge last entry widens the read, and no reply means no message', () => {
+  const f = fixture();
+  try {
+    const long = transcript(f.projects, f.work, 'long', assistant('m', `${'x'.repeat(5000)} the question?`));
     const message = lastAssistantMessage(long)!;
     assert.ok(message.startsWith('…') && message.endsWith('the question?') && message.length === 3001);
-    const silent = transcript(f.projects, f.slot, 'silent', user('hello') + assistant('m', [{ type: 'tool_use', id: 't', name: 'Read', input: {} }]), new Date());
+    const huge = transcript(f.projects, f.work, 'huge', assistant('m', [{ type: 'text', text: 'Asked first?' }]) + user('y'.repeat(700 * 1024)));
+    assert.equal(lastAssistantMessage(huge), 'Asked first?');
+    const silent = transcript(f.projects, f.work, 'silent', user('hello') + assistant('m', [{ type: 'tool_use', id: 't', name: 'Read', input: {} }]));
     assert.equal(lastAssistantMessage(silent), undefined);
   } finally {
     f.done();
   }
 });
 
-test('a slot path longer than claude\'s project name limit is found by its prefix', async () => {
+test("a directory path longer than claude's project name limit is found by its prefix and its transcripts' cwd", async () => {
   const f = fixture();
   try {
-    const deep = join(f.slot, 'd'.repeat(220));
+    const deep = join(f.work, 'd'.repeat(220));
     mkdirSync(deep, { recursive: true });
     const name = deep.replace(/[^a-zA-Z0-9]/g, '-');
-    const dir = join(f.projects, `${name.slice(0, 200)}-abc123`);
-    mkdirSync(dir);
-    writeFileSync(join(dir, 'deep.jsonl'), assistant('m', [{ type: 'text', text: 'Deep.' }]));
+    const own = join(f.projects, `${name.slice(0, 200)}-abc123`);
+    mkdirSync(own);
+    writeFileSync(join(own, 'deep.jsonl'), user('Go.', deep) + assistant('m', [{ type: 'text', text: 'Deep.' }]));
+    const other = join(f.projects, `${name.slice(0, 200)}-def456`);
+    mkdirSync(other);
+    writeFileSync(join(other, 'other.jsonl'), user('Go.', `${deep}x`) + assistant('m', [{ type: 'text', text: 'Another directory.' }]));
+    utimesSync(join(other, 'other.jsonl'), new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
     const activity = await readActivity(deep, { panes: async () => [], env: f.env });
+    assert.deepEqual(activity.sessions.map((s) => s.session), ['deep']);
     assert.equal(activity.lastMessage, 'Deep.');
   } finally {
     f.done();
@@ -118,14 +154,31 @@ test('a slot path longer than claude\'s project name limit is found by its prefi
 
 test('herdr pane list is read into panes, and an unreachable herdr reads as none', async () => {
   const listed = JSON.stringify({ id: 'cli:pane:list', result: { type: 'pane_list', panes: [
-    { pane_id: 'w4:p1A', tab_id: 'w4:t1A', workspace_id: 'w4', cwd: '/w/a2', foreground_cwd: '/w/a2', agent: 'claude', agent_status: 'idle', agent_session: { agent: 'claude', value: 's-1' }, terminal_title_stripped: 'Operator-implement' },
+    { pane_id: 'w1:p2', tab_id: 'w1:t2', workspace_id: 'w1', cwd: '/w/m1', foreground_cwd: '/w/m1', agent: 'claude', agent_status: 'idle', agent_session: { agent: 'claude', value: 's-1' }, terminal_title_stripped: 'A task' },
     { pane_id: 'w1:p1', cwd: '/w', agent_status: 'unknown', terminal_title_stripped: '' },
     { tab_id: 'no-pane' },
   ] } });
   const panes = await listHerdrPanes(async (args) => { assert.deepEqual(args, ['pane', 'list']); return listed; });
   assert.deepEqual(panes, [
-    { paneId: 'w4:p1A', tabId: 'w4:t1A', workspaceId: 'w4', cwd: '/w/a2', foregroundCwd: '/w/a2', agent: 'claude', status: 'idle', session: 's-1', title: 'Operator-implement' },
+    { paneId: 'w1:p2', tabId: 'w1:t2', workspaceId: 'w1', cwd: '/w/m1', foregroundCwd: '/w/m1', agent: 'claude', status: 'idle', session: 's-1', title: 'A task' },
     { paneId: 'w1:p1', cwd: '/w', status: 'unknown' },
   ]);
   assert.equal(await listHerdrPanes(async () => { throw new Error('no socket'); }), undefined);
+});
+
+test('operator activity prints the reading as JSON, and fails on a directory that is not there', async () => {
+  const f = fixture();
+  const run = promisify(execFile);
+  const env = { ...process.env, ...f.env, HERDR_SOCKET_PATH: join(f.root, 'no-herdr.sock') };
+  try {
+    transcript(f.projects, f.work, 's', user('Go.', f.work) + assistant('m', [{ type: 'text', text: 'Done?' }]));
+    const { stdout } = await run(process.execPath, [CLI_ENTRY, 'activity', f.work, '--json'], { env });
+    const activity = JSON.parse(stdout) as { dir: string; lastMessage: string; sessions: unknown[] };
+    assert.equal(activity.dir, f.work);
+    assert.equal(activity.lastMessage, 'Done?');
+    assert.equal(activity.sessions.length, 1);
+    await assert.rejects(run(process.execPath, [CLI_ENTRY, 'activity', join(f.root, 'missing')], { env }), (error: { code?: number; stderr?: string }) => error.code === 1 && /does not exist on this host/.test(error.stderr ?? ''));
+  } finally {
+    f.done();
+  }
 });

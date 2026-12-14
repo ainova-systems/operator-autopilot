@@ -286,18 +286,18 @@ async function commandWaits(values: Values): Promise<number> {
   return 0;
 }
 
-/** Lists the per-subject herdr tabs the runtime keeps, with their sessions. */
 /** What works in a directory on this host: no manifest, no state - read where the directory is. */
 async function commandActivity(values: Values, rest: string[]): Promise<number> {
   const activity = await readActivity(rest[0] ?? process.cwd(), { panes: () => listHerdrPanes(), env: process.env });
   print(values, activity, () => [
-    `${activity.dir}: ${activity.live ? 'live' : 'not live'}${activity.lastActivityAt ? `, last session write ${activity.lastActivityAt}` : ', no Claude session'}${activity.herdr ? '' : ', herdr not reachable'}`,
+    `${activity.dir}: ${activity.live === null ? 'live unknown (herdr not reachable)' : activity.live ? 'live' : 'not live'}${activity.lastActivityAt ? `, last session write ${activity.lastActivityAt}` : ', no Claude session'}`,
     ...activity.panes.map((p) => `pane ${p.pane}  ${p.agent ?? '-'}  ${p.status ?? '-'}  session ${p.session ?? '-'}  ${p.title ?? ''}`.trimEnd()),
     ...(activity.lastMessage ? ['last message:', activity.lastMessage] : []),
   ].join('\n'));
   return 0;
 }
 
+/** Lists the per-subject herdr tabs the runtime keeps, with their sessions. */
 async function commandTabs(values: Values): Promise<number> {
   const manifest = load(values);
   const tabs = (await openForCommand(manifest).docs.list<SubjectTab>(SUBJECT_TABS_COLLECTION)).map((item) => item.value).sort((a, b) => a.since.localeCompare(b.since));

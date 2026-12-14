@@ -450,12 +450,19 @@ once no other project uses it; running jobs are detached and finish on their own
 
 **Activity in a directory.** `operator activity [dir]` (default: the current directory) reads, on
 the host it runs on, what works in a directory - a slot, typically: the herdr panes whose working
-directory is in it with their agent, status and session, the newest Claude sessions started there
-(`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/...`) with when each last wrote, and the text of the
-newest one's last message, cut to its last 3000 characters. `live` is true while a pane there reads
-`working`; a pane at a dialog reads `blocked`, which waits for a person and is not live. It reads
-only: no manifest, no state, and no tab is touched. A script that must not mistake a person's work
-for an abandoned one - a stale claim, say - runs it in that directory, on that directory's host.
+directory is in it or below it, with their agent, status and session; the newest Claude sessions
+started there or below (`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/...`; a project directory whose
+name only begins like the directory's counts when its transcript says it ran inside) with when each
+last wrote; and the text of the newest one's last reply, cut to its last 3000 characters, leaving out
+sub-agents' replies and the API errors claude records in a reply's place. `live` is true while a
+pane there reads `working`, false when none does, and null when herdr did not answer: then only
+`lastActivityAt` tells anything, and a session herdr does not track - a terminal outside it - is never
+seen. A pane at a dialog reads `blocked`: it waits for a person and is not live. `lastActivityAt`
+counts every session there, the runtime's own runs included. A directory that is not there, or a
+relative `CLAUDE_CONFIG_DIR`, is an error rather than an empty reading. It reads only: no manifest,
+no state, and no tab is touched. The last message is whatever the session wrote, private text
+included; a consumer that publishes it decides how much. A script that must not mistake a person's
+work for an abandoned one - a stale claim, say - runs it in that directory, on that directory's host.
 
 **Claims and the work queue.** `operator claim` is a lease on an opaque subject. The state
 backend's atomic lock (Shield on Ainoflow) decides who holds it, so two runs never both hold one:
