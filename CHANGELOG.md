@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.15] - 2026-12-14
+
 - A per-subject tab blocked on a finished run's session that herdr resumed after a host restart - at Claude's resume dialog, say - is replaced once it has been in use past `runtime.idleNudge`, and the next run continues the session in a new tab instead of waiting for it forever.
 
 ## [0.11.14] - 2026-12-10
