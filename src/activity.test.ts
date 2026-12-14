@@ -201,6 +201,24 @@ test('a projects directory that cannot be read is an error; one claude never mad
   }
 });
 
+test('a sub-agent writing under its session keeps the session active, and odd lines neither crash nor count', async () => {
+  const f = fixture();
+  try {
+    transcript(f.projects, f.work, 'parent', user('Go.', f.work) + assistant('m', [{ type: 'text', text: 'Delegating.' }]) + 'null\n42\n[1]\n"x"\n', new Date('2026-01-10T08:00:00Z'));
+    const below = join(f.projects, f.work.replace(/[^a-zA-Z0-9]/g, '-'), 'parent', 'subagents');
+    mkdirSync(below, { recursive: true });
+    writeFileSync(join(below, 'agent-1.jsonl'), user('Work.'));
+    utimesSync(join(below, 'agent-1.jsonl'), new Date('2026-01-10T09:30:00Z'), new Date('2026-01-10T09:30:00Z'));
+    utimesSync(below, new Date('2026-01-10T08:00:00Z'), new Date('2026-01-10T08:00:00Z'));
+    utimesSync(join(below, '..'), new Date('2026-01-10T08:00:00Z'), new Date('2026-01-10T08:00:00Z'));
+    const activity = await readActivity(f.work, { panes: async () => [], env: f.env });
+    assert.equal(activity.lastActivityAt, '2026-01-10T09:30:00.000Z');
+    assert.equal(activity.lastMessage, 'Delegating.');
+  } finally {
+    f.done();
+  }
+});
+
 test('a herdr answer without its list of panes is an error, not an empty slot', async () => {
   await assert.rejects(listHerdrPanes(async () => JSON.stringify({ result: { type: 'pane_list' } })), /without a list of panes/);
 });

@@ -118,13 +118,39 @@ function transcriptCwd(path: string): string | undefined {
 
 interface Transcript { session: string; path: string; mtimeMs: number }
 
+/** The newest mtime of a session's own directory and the files in it, one level of subdirectories deep; 0 when it has none. */
+function newestBelow(dir: string): number {
+  let newest = 0;
+  const visit = (path: string, depth: number): void => {
+    let entries: import('node:fs').Dirent[];
+    try {
+      newest = Math.max(newest, statSync(path).mtimeMs);
+      entries = readdirSync(path, { withFileTypes: true });
+    } catch (error) {
+      if (missing(error) || (error as { code?: unknown }).code === 'ENOTDIR') return;
+      throw error;
+    }
+    for (const entry of entries) {
+      const child = join(path, entry.name);
+      if (entry.isDirectory() && depth > 0) visit(child, depth - 1);
+      else if (entry.isFile()) {
+        try { newest = Math.max(newest, statSync(child).mtimeMs); } catch (error) { if (!missing(error)) throw error; }
+      }
+    }
+  };
+  visit(dir, 1);
+  return newest;
+}
+
 function transcriptsIn(project: string): Transcript[] {
   return readdirSync(project)
     .filter((file) => file.endsWith('.jsonl'))
     .flatMap((file) => {
       const path = join(project, file);
       try {
-        return [{ session: file.slice(0, -'.jsonl'.length), path, mtimeMs: statSync(path).mtimeMs }];
+        const session = file.slice(0, -'.jsonl'.length);
+        // A session's sub-agents write beside it, under <session>/, while its own transcript stays still.
+        return [{ session, path, mtimeMs: Math.max(statSync(path).mtimeMs, newestBelow(join(project, session))) }];
       } catch (error) {
         if (missing(error)) return []; // removed while listed
         throw error;
@@ -166,7 +192,13 @@ function transcriptsFor(dir: string, names: string[], projects: string): Transcr
       throw error;
     }
     found.push(...transcripts.filter((t) => {
-      const cwd = transcriptCwd(t.path);
+      let cwd: string | undefined;
+      try {
+        cwd = transcriptCwd(t.path);
+      } catch (error) {
+        if (missing(error)) return false; // removed since it was listed
+        throw error;
+      }
       return cwd === undefined || inside(cwd, dir);
     }));
   }
@@ -200,7 +232,13 @@ export function lastAssistantMessage(path: string): string | undefined {
 
 /** The last assistant message of a transcript with when it was written, when the entry says. */
 function lastAssistantEntry(path: string): { text: string; at?: string } | undefined {
-  const size = statSync(path).size;
+  let size: number;
+  try {
+    size = statSync(path).size;
+  } catch (error) {
+    if (missing(error)) return undefined; // removed since it was listed
+    throw error;
+  }
   for (const bytes of TAIL_BYTES) {
     const start = Math.max(0, size - bytes);
     const text = readRange(path, start, size - start);
@@ -209,7 +247,10 @@ function lastAssistantEntry(path: string): { text: string; at?: string } | undef
     const entries: TranscriptEntry[] = [];
     for (const line of lines) {
       if (!line.trim()) continue;
-      try { entries.push(JSON.parse(line) as TranscriptEntry); } catch { /* a line still being written */ }
+      try {
+        const parsed: unknown = JSON.parse(line);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) entries.push(parsed as TranscriptEntry);
+      } catch { /* a line still being written */ }
     }
     const last = entries.findLastIndex(said);
     if (last >= 0) {
@@ -233,7 +274,7 @@ export async function readActivity(dirGiven: string, options: ActivityOptions): 
     if (!statSync(absolute).isDirectory()) throw new OperatorError('ACTIVITY_NO_DIRECTORY', `${absolute} is not a directory`);
   } catch (error) {
     if (error instanceof OperatorError) throw error;
-    throw new OperatorError('ACTIVITY_NO_DIRECTORY', `${absolute} does not exist on this host`, { cause: error });
+    throw new OperatorError('ACTIVITY_NO_DIRECTORY', missing(error) ? `${absolute} does not exist on this host` : `${absolute} cannot be read on this host: ${(error as Error).message}`, { cause: error });
   }
   const dir = real(absolute);
   const now = options.now ?? new Date();
