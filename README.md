@@ -13,6 +13,8 @@ runtime, the installable skill packs and a project's own workflow runs is [docs/
 managed project, and [docs/patterns/](docs/patterns/README.md) holds the SDLC patterns they recommend from.
 Every `operator.yaml` key, with its default and limits, is in [docs/manifest.md](docs/manifest.md), and
 [examples/](examples/README.md) holds a minimal manifest and a mid-size team's pipeline to start from.
+Where the runtime is going - a root session per project, on-demand slots, `operator init` - is
+[ROADMAP.md](ROADMAP.md), with its design in [docs/root-sessions.md](docs/root-sessions.md).
 
 ## Fast start
 

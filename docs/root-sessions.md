@@ -1,0 +1,135 @@
+# Design: a project with a root session
+
+Status: accepted, 2026-12-15. Not built yet; the build order is [ROADMAP.md](../ROADMAP.md).
+
+Today the runtime is a scheduler with no session of its own. A project's discovery decides the next
+operation, its phase skills run in named slots, and the person reaches the workflow only through the
+code host: questions in pull request comments, state in labels. Watching the runtime, fixing what
+breaks, checking quality and adding capacity are left to whoever looks.
+
+This design gives every project a root: one place where the person talks to the project, and where
+the project watches itself. It keeps what already works - a deterministic runtime and discovery that
+cost no model tokens per cycle - and adds the root on top, not in their place.
+
+## The model
+
+```text
+person ◀── chat ──▶ ROOT (the checkout holding operator.yaml)
+                     ├─ communication session: the person's commands and questions
+                     └─ monitor session: events, fixes, quality checks
+                              │ tasks, wait answers, directives, extra slots
+                              ▼
+          runtime (deterministic): discovery, jobs, waits, leases, slots
+                              │
+                              ▼
+          slots: worktrees of the root checkout, on the primary and on worker hosts
+```
+
+| Concept | What it is |
+|---|---|
+| **Root** | The checkout that holds `operator.yaml`: the main checkout, on the integration branch, never a worktree. It needs no declaration; the manifest's directory is the root. |
+| **Root sessions** | Agent sessions in the root, one herdr tab each, with a role. Two to start: **communication** and **monitor**. |
+| **Runtime** | Unchanged in kind: timers, triggers, jobs, dedupe, waits, leases, crash recovery. No model runs in it. |
+| **Discovery** | Still the default router: it reads the live state and requests the next operation per subject. |
+| **Slot** | A locked git worktree of the root checkout in which one task runs. Permanent or on demand. |
+| **Primary host** | The one host that runs the root sessions and every exclusive operation. Others are workers. |
+
+## Who decides what
+
+Discovery routes ordinary work; the root acts on events and on the person's requests. Neither
+silently overrides the other:
+
+- **Discovery** requests the next operation for every subject, every cycle, deterministically.
+- **The root** adds work (`operator enqueue`, a new task in the queue), answers waits, sets a
+  directive on a subject (`hold`, `priority`, `route`) that discovery reads, pauses or resumes the
+  runtime, and asks for an extra slot. Every such act is a job, a wait answer or a recorded
+  directive with who set it and when - never a change only a chat remembers.
+- **The person** speaks to the communication session in plain words - "add this task", "this one
+  first", "leave that pull request alone", "run this in a slot of its own now" - and the root turns
+  each into one of the acts above.
+
+A root that is down stops none of the ordinary work: discovery and the slots keep going, and events
+wait for the monitor.
+
+## Root sessions
+
+| Session | Role | Lifetime |
+|---|---|---|
+| communication | The person's chat: their commands, and the project's questions to them, one at a time | persistent: the conversation's context matters |
+| monitor | Events from the runtime: failures, interrupted runs, no progress, subjects ready for a quality check; fixes what is the runtime's or the workflow's to fix | a fresh session per event, so its context never fills with logs |
+
+Rules that keep them from colliding:
+
+1. **Only one session writes, and never in the root checkout.** A fix is made in a detached
+   worktree and lands through the repository's normal change process. The root checkout stays clean
+   on the integration branch.
+2. **Sessions exchange nothing directly.** A question the monitor needs answered is a wait; the
+   communication session asks it and answers it with `operator trigger`. Nothing is lost when a tab
+   restarts.
+3. **A running task is never steered by typing into it.** The root answers its waits, holds its
+   subject or stops its job. A change to rules or configuration reaches tasks started after it.
+
+A project may add a session later - a separate quality reviewer, for example - with the same rules.
+
+## Slots
+
+- A workspace group's `count` is the number of **permanent** slots. The runtime creates each one's
+  worktree when it is first needed and resets it whenever its task changes: detached at the remote
+  integration branch, temporary files removed.
+- An **on-demand** slot is added when the person asks for one, for a single task or direct request.
+  It is disposed of once that task ended and every tab of it closed. A pool may therefore briefly
+  run more slots than `count`.
+- Discovery never fills an on-demand slot with other work.
+
+## Several hosts
+
+- `primary: <host>` names the host that runs the root sessions and every exclusive operation,
+  discovery included. Other hosts are **workers**: they run only their own slots, and their main
+  checkout is just the base of those worktrees.
+- Work reaches a worker through the shared state, as it does today: a job for a worker's slot is
+  that host's daemon to start, and its result, waits and status come back the same way. The code
+  host is never the channel between hosts.
+- Each daemon records a short snapshot of its running jobs - pane status, the session's last
+  message, when it last moved - so the root sees a worker's runs as it sees its own.
+- While the primary is down, workers finish what they run and nothing new is routed. Fail-over is
+  left out until a project needs it.
+
+## Discovery and the task queue
+
+Every project gets discovery from the packs, not from scratch. The end state is one generic
+discovery in the operator packs and, where a project has needs no pack covers, a small project module
+beside it - its queue reader, its QA status, its feedback tickets. A project with no such needs
+writes nothing.
+
+- The first generic discovery is **file-based**: each task is a file - a todo, a spec or a hand-off.
+  Where the files live is chosen per repository at setup: the folder the project already keeps
+  tasks in, a new one for an empty repository, or an untracked folder when the repository is public
+  and its queue must stay private. That works because discovery runs on the primary only.
+- "Add a task" in the communication session writes such a file. Discovery picks it up in its normal
+  order, or, when the person asks, the root hands it straight to a free slot or an on-demand slot.
+- A project whose own discovery predates the generic one keeps it until the packs cover what it
+  does; it then moves its project-specific parts into the module, and nothing else changes for it.
+
+## Setting up a project
+
+`operator init`, at the root of a repository, is deterministic and safe to run again:
+
+1. **Prerequisites.** Node, herdr, the code host's CLI and the agent CLIs signed in, the state
+   backend's key present (checked, never printed). Whatever is missing is named with how to install
+   it, and init stops; a rerun continues from there. It installs nothing that needs elevated rights
+   and never asks for a secret to be pasted.
+2. **Scaffold.** A minimal `operator.yaml` - this host as primary, the root sessions, one
+   development pool, the packs' file-based discovery - and the packs installed through intelligence.
+3. **Root.** The monitor and communication sessions start, and the communication session receives
+   the setup prompt as its first task: learn the repository, propose where tasks are queued and how
+   discovery reads them, settle the workflow with the person one question at a time, run a dry run,
+   and install the service only on their go.
+
+## Invariants
+
+- No model runs in the runtime, and none is needed for ordinary routing.
+- One root per project, on the primary host; the root checkout is never a slot.
+- Everything the root changes is recorded in project state or in the repository - never only in a
+  conversation.
+- Secrets stay out of the repository, out of `operator.yaml` and out of every report.
+- A change to the workflow reaches only tasks started after it.
