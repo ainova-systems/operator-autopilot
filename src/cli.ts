@@ -27,12 +27,12 @@ import { fireTrigger } from './triggers.ts';
 import { validateProject } from './validate.ts';
 import { manifestName, preflight, scaffold, trustAdvice } from './init.ts';
 import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
-import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotKey, listExtraSlots, SLOT_DIRS_COLLECTION, SLOT_SUBJECTS_COLLECTION } from './slots.ts';
+import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION } from './slots.ts';
 import { WaitStore } from './waits.ts';
 
 const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
-  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, SLOT_DIRS_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION]);
+  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION]);
 const PAUSE_POLL_MS = 5_000;
 const DEFAULT_CLAIM_TTL = '1h';
 
@@ -67,7 +67,7 @@ Commands:
   state <get|put|list|delete> <collection> [key]
                                    Project state for scripts and skills (reserved: jobs, waits, threads, deliveries,
                                    tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue,
-                                   extra-slots, slot-subjects, slot-dirs, root-sessions, root-inbox, root-events, host-activity)
+                                   extra-slots, slot-subjects, root-sessions, root-inbox, root-events, host-activity)
   claim <take|renew|release|show> [subject] --run <id> [--ttl 1h]
                                    A compare-and-set lease on an opaque subject; show without a subject lists live claims
   queue <add|list|get|take|update> [id]

@@ -19,7 +19,7 @@ import { isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type Opera
 import { lastAssistantMessage } from './activity.ts';
 import { claudeSessionPath } from './claude-session.ts';
 import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent } from './root.ts';
-import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_DIRS_COLLECTION, slotDirKey, SLOT_SUBJECTS_COLLECTION, type ExtraSlot, type SlotDir } from './slots.ts';
+import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, type ExtraSlot } from './slots.ts';
 import { ensureWorktree, removeWorktree, resetWorktree } from './worktrees.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
 import { Pools } from './pools.ts';
@@ -564,6 +564,35 @@ export class Daemon {
     this.pools.setExtras(byPool);
   }
 
+  /**
+   * Takes an on-demand slot of this host into use before its first run, unless its directory - as this
+   * host resolves it - is already a member's or an adopted slot's. This daemon prepares its host's
+   * slots one at a time, so two slots added at once can never both get one directory. A refused slot
+   * never made its directory, so only its record goes. Undefined when the member may run.
+   */
+  private async adoptExtraSlot(pool: string, member: WorkspaceMember): Promise<string | undefined> {
+    const extra = this.extraSlots.find((slot) => slot.pool === pool && slot.name === member.name);
+    if (!extra || extra.adoptedAt) return undefined;
+    const declared = [...this.manifest.pools.values()].flatMap((other) => other.kind === 'workspaces'
+      ? other.members.filter((candidate) => candidate.cwd === member.cwd && isLocal(candidate, this.host)).map((candidate) => `${other.name}/${candidate.name}`)
+      : []);
+    const adopted = this.extraSlots.filter((slot) => slot !== extra && slot.adoptedAt && this.slotHere(slot) && extraDir(this.manifest, slot) === member.cwd).map((slot) => `${slot.pool}/${slot.name}`);
+    const holder = [...declared, ...adopted][0];
+    const key = extraSlotKey(pool, member.name);
+    if (holder) {
+      await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, key);
+      await this.readExtraSlots();
+      this.log.error('refused an on-demand slot: its directory is another slot\'s', { pool, member: member.name, cwd: member.cwd, holder });
+      return `on-demand slot ${member.name} was refused: its directory ${member.cwd} is ${holder}'s`;
+    }
+    const stored = await this.backend.docs.get<ExtraSlot>(EXTRA_SLOTS_COLLECTION, key);
+    if (!stored) return `on-demand slot ${member.name} is gone`;
+    const adoptedAt = new Date().toISOString();
+    if ((await this.backend.docs.replace(EXTRA_SLOTS_COLLECTION, key, { ...stored.value, adoptedAt }, { etag: stored.etag, missingIsConflict: true })) === 'conflict') return `on-demand slot ${member.name} changed meanwhile`;
+    extra.adoptedAt = adoptedAt;
+    return undefined;
+  }
+
   /** The host an on-demand slot lives on: its own, or the primary's when it names none. */
   private slotHere(slot: ExtraSlot): boolean {
     if (slot.host !== undefined) return slot.host === this.host;
@@ -575,6 +604,8 @@ export class Daemon {
    * starts from the current base with no other task's files. Answers why the run waits, if it must.
    */
   private async prepareSlot(pool: string, member: WorkspaceMember, job: JobRecord): Promise<string | undefined> {
+    const refused = await this.adoptExtraSlot(pool, member);
+    if (refused) return refused;
     try {
       if ((await ensureWorktree(this.manifest.root, member.cwd)) === 'created') this.log.info('created the slot\'s worktree', { pool, member: member.name, cwd: member.cwd });
     } catch (error) {
@@ -601,11 +632,6 @@ export class Daemon {
    */
   private async slotPass(now: Date): Promise<void> {
     await this.recordActivity(now).catch((error: unknown) => this.log.debug('recording this host\'s activity failed', { error: errorText(error) }));
-    // A directory taken by a slot add that stopped before recording its slot is given back.
-    for (const item of await this.backend.docs.list<SlotDir>(SLOT_DIRS_COLLECTION)) {
-      const orphan = !this.extraSlots.some((slot) => slot.pool === item.value.pool && slot.name === item.value.name);
-      if (orphan && now.getTime() - Date.parse(item.value.at) >= EXTRA_GRACE_MS) await this.backend.docs.delete(SLOT_DIRS_COLLECTION, item.key);
-    }
     const mine = this.extraSlots.filter((slot) => this.slotHere(slot) && (slot.dispose || now.getTime() - Date.parse(slot.createdAt) >= EXTRA_GRACE_MS));
     if (mine.length === 0) return;
     const active = [...(await this.jobs.list('queued')), ...(await this.jobs.list('running'))];
@@ -622,7 +648,6 @@ export class Daemon {
       const key = extraSlotKey(slot.pool, slot.name);
       if (outcome.removed) {
         await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, key);
-        await this.backend.docs.delete(SLOT_DIRS_COLLECTION, slotDirKey(this.manifest, slot));
         await this.backend.docs.delete(SLOT_SUBJECTS_COLLECTION, key).catch(() => false);
         this.log.info('removed an on-demand slot: its task is over', { pool: slot.pool, member: slot.name, subject: slot.subject });
         continue;

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { OperatorError } from './errors.ts';
 import { expandHome, namesHosts, type Manifest, type WorkspaceMember } from './manifest.ts';
@@ -8,10 +7,7 @@ import type { DocStore } from './state/types.ts';
 export const EXTRA_SLOTS_COLLECTION = 'extra-slots';
 /** The subject each managed worktree last worked on, so a new task finds it reset. */
 export const SLOT_SUBJECTS_COLLECTION = 'slot-subjects';
-/** The directory each on-demand slot holds, keyed by that directory on its host, taken before the slot is recorded. */
-export const SLOT_DIRS_COLLECTION = 'slot-dirs';
 
-export interface SlotDir { pool: string; name: string; host?: string; dir: string; at: string }
 
 export interface ExtraSlot {
   pool: string;
@@ -29,20 +25,18 @@ export interface ExtraSlot {
   dispose?: boolean;
   /** Why the last attempt to remove it stopped: it would have lost work. */
   blocked?: string;
+  /**
+   * When its host's daemon took it into use. That daemon alone prepares the slots of its host, one at
+   * a time, so it is where two slots are kept out of one directory: one whose directory a member or an
+   * adopted slot already holds is never adopted.
+   */
+  adoptedAt?: string;
 }
 
 export function extraSlotKey(pool: string, name: string): string {
   return `${pool}.${name}`;
 }
 
-/**
- * The key of the directory an on-demand slot holds: the directory resolved as its daemon resolves it,
- * on its host. Taken create-only, like the slot's own pool-and-name record, so two slots added at the
- * same moment never share a name in one pool, nor a directory in any.
- */
-export function slotDirKey(manifest: Manifest, slot: ExtraSlot): string {
-  return `d${createHash('sha256').update(`${slot.host ?? ''}\u0000${extraDir(manifest, slot)}`).digest('hex').slice(0, 24)}`;
-}
 
 const MAX_CANDIDATES = 1000;
 
@@ -59,7 +53,7 @@ export function extraMember(manifest: Manifest, slot: ExtraSlot): WorkspaceMembe
  * The next on-demand slot of a pool on a host: named after the first managed group that runs there,
  * `<prefix>x<n>`, with the smallest `n` neither a member nor another extra slot holds.
  */
-export function allocateExtraSlot(manifest: Manifest, existing: ExtraSlot[], poolName: string, subject: string, host: string, now = new Date(), reserved: SlotDir[] = []): ExtraSlot {
+export function allocateExtraSlot(manifest: Manifest, existing: ExtraSlot[], poolName: string, subject: string, host: string, now = new Date()): ExtraSlot {
   const pool = manifest.pools.get(poolName);
   if (pool?.kind !== 'workspaces') throw new OperatorError('UNKNOWN_POOL', `pool ${poolName} is not a workspaces pool`);
   const group = (pool.groups ?? []).find((candidate) => candidate.host === undefined || candidate.host === host);
@@ -69,11 +63,11 @@ export function allocateExtraSlot(manifest: Manifest, existing: ExtraSlot[], poo
   const slotHost = namesHosts(manifest) ? group.host ?? host : undefined;
   const near = (other?: string): boolean => slotHost === undefined || other === undefined || other === slotHost;
   const taken = new Set([...pool.members.map((member) => member.name), ...existing.filter((slot) => slot.pool === poolName).map((slot) => slot.name)]);
-  // A directory any slot on the same host already uses is never handed out again.
+  // A directory any slot on the same host already uses is not handed out again. This is the choice of a
+  // name; the slot's own daemon makes sure, since only it resolves the directory as that host does.
   const usedDirs = new Set([
     ...[...manifest.pools.values()].flatMap((other) => other.kind === 'workspaces' ? other.members.filter((member) => near(member.host)).map((member) => member.cwd) : []),
     ...existing.filter((slot) => near(slot.host)).map((slot) => extraDir(manifest, slot)),
-    ...reserved.filter((taken) => near(taken.host)).map((taken) => taken.dir),
   ]);
   const template = group.cwd;
   let index = 1;
@@ -102,13 +96,8 @@ export async function listExtraSlots(docs: DocStore): Promise<ExtraSlot[]> {
 /** Records a new on-demand slot; the daemon of its host creates its worktree when its first job starts. */
 export async function addExtraSlot(manifest: Manifest, docs: DocStore, poolName: string, subject: string, host: string, by?: string): Promise<ExtraSlot> {
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const reserved = (await docs.list<SlotDir>(SLOT_DIRS_COLLECTION)).map((item) => item.value);
-    const slot = { ...allocateExtraSlot(manifest, await listExtraSlots(docs), poolName, subject, host, new Date(), reserved), ...(by ? { by } : {}) };
-    const dirKey = slotDirKey(manifest, slot);
-    const dir: SlotDir = { pool: slot.pool, name: slot.name, ...(slot.host ? { host: slot.host } : {}), dir: extraDir(manifest, slot), at: slot.createdAt };
-    if ((await docs.create(SLOT_DIRS_COLLECTION, dirKey, dir)) === 'exists') continue;
+    const slot = { ...allocateExtraSlot(manifest, await listExtraSlots(docs), poolName, subject, host), ...(by ? { by } : {}) };
     if ((await docs.create(EXTRA_SLOTS_COLLECTION, extraSlotKey(slot.pool, slot.name), slot)) === 'created') return slot;
-    await docs.delete(SLOT_DIRS_COLLECTION, dirKey);
   }
   throw new OperatorError('SLOT_RACE', 'another writer kept taking the next slot name; try again');
 }

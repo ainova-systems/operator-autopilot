@@ -339,7 +339,8 @@ pools:
   after the pool's managed group (`wx1`, ...); `operator enqueue ... --member wx1` runs the task there.
   The slot's host removes it once no job is queued or running in it, no question waits on it and no
   tab of it is left (after ten minutes' grace, or at once after `operator slot remove`), keeping it
-  when that would lose work.
+  when that would lose work. The slot's host takes it into use before its first run, and refuses one
+  whose directory, as that host resolves it, another slot already holds.
 - **Directives.** The root steers discovery through the project state collection `directives`,
   keyed by subject: `{"hold": true}` and `{"priority": 10}` are what the starter discovery honours; a
   project's own discovery may honour more.
