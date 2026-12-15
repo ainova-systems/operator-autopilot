@@ -1025,13 +1025,28 @@ test('a run held in its pane, and one still idle after its nudges, are each repo
     agentStatus: async (pane) => (pane === 'wT:pR' ? 'working' : status),
     runInPane: async (pane, command) => { if (pane !== 'wT:pR' && !command.startsWith('operator:')) await base.runInPane(pane, command); },
   } });
+  // The state refuses the first notice; the next poll leaves it again.
+  const create = daemon.backend.docs.create.bind(daemon.backend.docs);
+  let refusals = 1;
+  daemon.backend.docs.create = (async (collection: string, key: string, ...rest: unknown[]) => {
+    if (collection === ROOT_INBOX_COLLECTION && key.startsWith('b:') && refusals > 0) { refusals -= 1; throw new Error('state unavailable'); }
+    return (create as (...args: unknown[]) => Promise<unknown>)(collection, key, ...rest);
+  }) as typeof daemon.backend.docs.create;
   await daemon.acquireLeader();
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: 'idle-1', name: 'test', kind: 'manual' } });
   const notices = async (prefix: string) => (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).filter((item) => item.key.startsWith(`${prefix}:`));
   await pollUntil(daemon, async () => (await notices('b')).length > 0, 30_000);
+  assert.equal(refusals, 0);
+  assert.ok(p.lines.some((line) => line.includes('could not leave a notice for the root; trying again')));
   for (let i = 0; i < 3; i += 1) { await daemon.poll(); await sleep(200); }
   assert.equal((await notices('b')).length, 1);
   assert.match((await notices('b'))[0]?.value.text ?? '', /^pr-9 op:idle is blocked in its session \(pane wT:p1\)/);
+  // A run that loses its wrapper runs again, and a block of the new attempt is reported again.
+  const first = (await jobsBy(daemon, 'idle', 'pr-9'))[0];
+  const wrapper = await readJsonFile<WrapperInfo>(runPath(first?.run?.runDir ?? '', 'wrapper'));
+  process.kill(wrapper?.pid ?? 0, 'SIGKILL');
+  await pollUntil(daemon, async () => (await notices('b')).length === 2, 30_000);
+  assert.deepEqual((await notices('b')).map((item) => item.key.split(':').at(-1)).sort(), ['1', '2']);
   status = 'done';
   await pollUntil(daemon, async () => (await notices('i')).length > 0, 30_000);
   assert.match((await notices('i'))[0]?.value.text ?? '', /^pr-9 op:idle is idle without a result after 2 nudges/);
