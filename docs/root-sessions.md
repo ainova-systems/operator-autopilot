@@ -1,6 +1,7 @@
 # Design: a project with a root session
 
-Status: accepted, 2026-12-15. Not built yet; the build order is [ROADMAP.md](../ROADMAP.md).
+Status: accepted, 2026-12-15; built in 0.13.0. How to use it: the README's
+[Root sessions](../README.md#root-sessions); its keys: [manifest reference](manifest.md#root-sessions).
 
 Today the runtime is a scheduler with no session of its own. A project's discovery decides the next
 operation, its phase skills run in named slots, and the person reaches the workflow only through the
@@ -32,7 +33,7 @@ person ◀── chat ──▶ ROOT (the checkout holding operator.yaml)
 | **Runtime** | Unchanged in kind: timers, triggers, jobs, dedupe, waits, leases, crash recovery. No model runs in it. |
 | **Discovery** | Still the default router: it reads the live state and requests the next operation per subject. |
 | **Slot** | A locked git worktree of the root checkout in which one task runs. Permanent or on demand. |
-| **Primary host** | The one host that runs the root sessions and every exclusive operation. Others are workers. |
+| **Primary host** | The one host that runs the root sessions and every job no host's workspace binds, discovery included. Others are workers. |
 
 ## Who decides what
 
@@ -41,7 +42,7 @@ silently overrides the other:
 
 - **Discovery** requests the next operation for every subject, every cycle, deterministically.
 - **The root** adds work (`operator enqueue`, a new task in the queue), answers waits, sets a
-  directive on a subject (`hold`, `priority`, `route`) that discovery reads, pauses or resumes the
+  directive on a subject (`hold`, `priority`, or one the project's discovery defines) that discovery reads, pauses or resumes the
   runtime, and asks for an extra slot. Every such act is a job, a wait answer or a recorded
   directive with who set it and when - never a change only a chat remembers.
 - **The person** speaks to the communication session in plain words - "add this task", "this one
@@ -56,7 +57,7 @@ wait for the monitor.
 | Session | Role | Lifetime |
 |---|---|---|
 | communication | The person's chat: their commands, and the project's questions to them, one at a time | persistent: the conversation's context matters |
-| monitor | Events from the runtime: failures, interrupted runs, no progress, subjects ready for a quality check; fixes what is the runtime's or the workflow's to fix | a fresh session per event, so its context never fills with logs |
+| monitor | Events from the runtime: a job failed after its retries (a run interrupted too often or past its timeout included), a job queued past `stuckAfter`, or an event a script or person raises; fixes what is the runtime's or the workflow's to fix | a fresh session per event, so its context never fills with logs |
 
 Rules that keep them from colliding:
 
@@ -74,8 +75,9 @@ A project may add a session later - a separate quality reviewer, for example - w
 ## Slots
 
 - A workspace group's `count` is the number of **permanent** slots. The runtime creates each one's
-  worktree when it is first needed and resets it whenever its task changes: detached at the remote
-  integration branch, temporary files removed.
+  worktree when it is first needed and resets it whenever its task changes: detached at the branch
+  the root holds (its remote copy when there is one), the declared `clean` paths removed. A slot
+  holding work it would lose is left as it is.
 - An **on-demand** slot is added when the person asks for one, for a single task or direct request.
   It is disposed of once that task ended and every tab of it closed. A pool may therefore briefly
   run more slots than `count`.
@@ -83,9 +85,10 @@ A project may add a session later - a separate quality reviewer, for example - w
 
 ## Several hosts
 
-- `primary: <host>` names the host that runs the root sessions and every exclusive operation,
-  discovery included. Other hosts are **workers**: they run only their own slots, and their main
-  checkout is just the base of those worktrees.
+- `primary: <host>` names the host that runs the root sessions and every job no workspace pool
+  binds, discovery and the monitor included. Other hosts are **workers**: they run only their own slots, and their main
+  checkout is just the base of those worktrees. With `primary` set and no host named, a daemon on any
+  other host stays idle.
 - Work reaches a worker through the shared state, as it does today: a job for a worker's slot is
   that host's daemon to start, and its result, waits and status come back the same way. The code
   host is never the channel between hosts.
@@ -105,8 +108,8 @@ them. What every project shares is the interface:
 - discovery is an operation, usually a `script`, that reads the live state of the project's own
   systems and answers with a contract-1 result whose `next` requests the operations to run, each
   with its subject and a dedupe `key`;
-- it reads the root's directives for a subject (`hold`, `priority`, `route`) from the project state
-  collection `directives` and honours them;
+- it reads the root's directives for a subject from the project state collection `directives` and
+  honours them: `hold` and `priority` at least, and whatever else the project defines;
 - it never does the work and never changes state elsewhere; the operations it requests do.
 
 Setting up a project writes its discovery. The runtime ships a **file-based starter** - each task a
@@ -131,15 +134,18 @@ none is shared at run time.
 
 `operator init`, at the root of a repository, is deterministic and safe to run again:
 
-1. **Prerequisites.** Node, herdr, the code host's CLI and the agent CLIs signed in, the state
-   backend's key present (checked, never printed). Whatever is missing is named with how to install
-   it, and init stops; a rerun continues from there. It installs nothing that needs elevated rights
-   and never asks for a secret to be pasted.
+1. **Prerequisites.** A git checkout, Node, herdr, Claude Code and the state backend's key (checked,
+   never printed); Codex and intelligence are reported but optional, and the code host's CLI is the
+   setup session's to check, since the forge differs per project. Whatever is missing is named with
+   how to install it, and init stops; a rerun continues from there. It installs nothing that needs elevated rights
+   and never asks for a secret to be pasted. It also names the root and slot folders Claude Code does
+   not trust yet, since a run there waits on Claude's trust question, and the one folder to trust for
+   all of them; it never answers that question itself.
 2. **Scaffold.** A minimal `operator.yaml` - this host as primary, the root sessions, one slot
    pool - and the file-based starter discovery with its queue folder. Skill packs are the setup
    session's choice, not init's.
-3. **Root.** The monitor and communication sessions start, and the communication session receives
-   the setup prompt as its first task: learn the repository, propose where tasks are queued and how
+3. **Root.** The communication session starts (the monitor starts per event once the service runs),
+   and receives the setup prompt as its first task: learn the repository, propose where tasks are queued and how
    discovery reads them, settle the workflow with the person one question at a time, run a dry run,
    and install the service only on their go.
 

@@ -63,7 +63,7 @@ export interface OperationInput {
   agent?: { engine: string; skill?: string; agent?: string; outputPath?: string };
 }
 
-export type TriggerKind = 'timer' | 'cli' | 'next' | 'resume' | 'manual';
+export type TriggerKind = 'timer' | 'cli' | 'next' | 'resume' | 'manual' | 'event';
 
 /** Workspace member names follow the manifest's name rule. */
 export function isMemberName(value: unknown): value is string {

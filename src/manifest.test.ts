@@ -235,3 +235,99 @@ workflows:
   assert.throws(() => parseManifest(text('{ kind: agent, engine: claude, prompt: Work, fallback: claude }'), 'm.yaml'), /only codex agent operations with a schema/);
   assert.throws(() => parseManifest(text('{ kind: agent, engine: codex, agent: code-reviewer, schema: review.json, fallback: gemini }'), 'm.yaml'), /review\.fallback: expected codex \(for a claude operation\) or claude \(for a codex schema operation\)/);
 });
+
+/** The manifest's problems, joined; fails when it parses. */
+function problemsOf(text: string): string {
+  try { parseManifest(text, 'm.yaml'); } catch (error) { if (error instanceof ManifestError) return error.problems.join('\n'); throw error; }
+  assert.fail('the manifest parsed');
+}
+
+test('root sessions add the reserved root workflow with its monitor, and need a herdr workspace', () => {
+  const text = (extra: string, herdr = 'herdr: { workspace: acme }'): string => `
+contract: 1
+project: acme
+${herdr}
+${extra}
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`;
+  const { manifest } = parseManifest(text("root: { instructions: operator/root.md, model: opus, monitor: { stuckAfter: 3h } }"), '/repo/operator.yaml');
+  assert.deepEqual(manifest.rootSessions, { args: [], model: 'opus', instructions: '/repo/operator/root.md', monitor: { stuckAfterMs: 3 * 3_600_000, timeoutMs: 3_600_000 } });
+  const monitor = manifest.workflows.get('root')?.operations.get('monitor');
+  assert.equal(monitor?.engine, 'claude');
+  assert.equal(monitor?.exclusive, true);
+  assert.match(monitor?.prompt ?? '', /templates\/root\/monitor\.md and this project's instructions in \/repo\/operator\/root\.md/);
+  assert.equal(parseManifest(text('root: { monitor: false }'), '/repo/operator.yaml').manifest.rootSessions?.monitor, undefined);
+  assert.equal(parseManifest(text(''), '/repo/operator.yaml').manifest.workflows.has('root'), false);
+  assert.match(problemsOf(text('root: {}', '')), /root: the root sessions open in herdr: set herdr\.workspace/);
+  const unknown = problemsOf(text('root: { colour: red, monitor: { every: 1m } }'));
+  assert.match(unknown, /root\.colour: unknown field/);
+  assert.match(unknown, /root\.monitor\.every: unknown field/);
+});
+
+test('primary names a declared host, and root sessions on several hosts need one', () => {
+  const text = (extra: string): string => `
+contract: 1
+project: acme
+herdr: { workspace: acme }
+${extra}
+pools:
+  slot: { workspaces: { w1: { cwd: ., host: host-a }, w2: { cwd: ., host: host-b } } }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`;
+  assert.equal(parseManifest(text('primary: host-a\nroot: {}'), 'm.yaml').manifest.primary, 'host-a');
+  assert.match(problemsOf(text('primary: host-c')), /primary: "host-c" is not a host any workspace names \(host-a, host-b\)/);
+  assert.match(problemsOf(text('root: {}')), /root: a manifest that names hosts names its primary/);
+});
+
+test('a managed worktree member needs a cwd, and clean paths need a managed worktree', () => {
+  const text = (member: string): string => `
+contract: 1
+project: acme
+pools:
+  slot: { workspaces: { ${member} } }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`;
+  const pool = parseManifest(text("w: { count: 2, cwd: '../acme-{name}', herdr: acme, worktree: true, clean: [Temp] }"), '/repo/operator.yaml').manifest.pools.get('slot');
+  assert.equal(pool?.kind, 'workspaces');
+  if (pool?.kind !== 'workspaces') return;
+  assert.deepEqual(pool.members.map((member) => [member.name, member.cwd, member.worktree]), [['w1', '/acme-w1', { clean: ['Temp'] }], ['w2', '/acme-w2', { clean: ['Temp'] }]]);
+  assert.deepEqual(pool.groups, [{ prefix: 'w', cwd: '../acme-{name}', herdr: 'acme', worktree: { clean: ['Temp'] } }]);
+  assert.match(problemsOf(text('w1: { worktree: true }')), /w1\.worktree: a managed worktree needs its own cwd/);
+  assert.match(problemsOf(text('w1: { cwd: ../x, clean: [Temp] }')), /w1\.clean: clean applies to a managed worktree/);
+  assert.match(problemsOf(text('w1: { cwd: ../x, worktree: true, clean: [../up, .git] }')), /w1\.clean: expected a list of paths inside the worktree/);
+});
+
+test('a clean path never names the worktree itself, and a managed worktree is never the main checkout', () => {
+  const text = (member: string): string => `
+contract: 1
+project: acme
+pools:
+  slot: { workspaces: { ${member} } }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`;
+  for (const clean of ['.', './', 'a/..', '']) assert.match(problemsOf(text(`w1: { cwd: ../x, worktree: true, clean: ['${clean}'] }`)), /w1\.clean: expected a list of paths inside the worktree/, clean);
+  assert.match(problemsOf(text('w1: { cwd: ., worktree: true }')), /w1\.cwd: a managed worktree is never the main checkout itself/);
+  assert.equal(parseManifest(text("w1: { cwd: ../x, worktree: true, clean: ['Temp/', 'build/cache'] }"), '/repo/operator.yaml').manifest.pools.size, 1);
+});
+
+test('each managed worktree has a directory of its own', () => {
+  const text = (members: string): string => `
+contract: 1
+project: acme
+pools:
+  slot: { workspaces: { ${members} } }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`;
+  // Without {name}, a group's on-demand slots would share its permanent slot's directory.
+  assert.match(problemsOf(text("w: { count: 1, cwd: ../slot, worktree: true }")), /w\.cwd: a group of managed worktrees needs \{name\} in its cwd/);
+  assert.match(problemsOf(text('a: { cwd: ../x, worktree: true }, b: { cwd: ../x, worktree: true }')), /managed worktree .* is shared with another member/);
+  assert.equal(parseManifest(text("w: { count: 2, cwd: '../slot-{name}', worktree: true }"), '/repo/operator.yaml').manifest.pools.size, 1);
+  assert.match(problemsOf(text("w: { count: 1, cwd: '../slots/{name}/..', worktree: true }")), /w\.cwd: a group of managed worktrees needs \{name\} in its cwd/, 'a {name} that resolves away is no name');
+  // The same path on two hosts is two directories.
+  assert.equal(parseManifest(text('a: { host: h1, cwd: ../x, worktree: true }, b: { host: h2, cwd: ../x, worktree: true }'), '/repo/operator.yaml').manifest.pools.size, 1);
+});

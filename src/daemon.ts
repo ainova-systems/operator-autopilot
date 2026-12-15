@@ -15,7 +15,12 @@ import { jobTitle, openHerdrTab, prepareRun, runDirFor, startHeadless, startInHe
 import { END_MS, EndingLocks, endOwnedLock, RETAKE_WITHIN_MS, retakeLock } from './locks.ts';
 import { errorText, type Logger } from './log.ts';
 import { hostname } from 'node:os';
-import { isLocal, namesHosts, thisHost, type Manifest, type OperationSpec } from './manifest.ts';
+import { isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type OperationSpec, type WorkspaceMember } from './manifest.ts';
+import { lastAssistantMessage } from './activity.ts';
+import { claudeSessionPath } from './claude-session.ts';
+import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent } from './root.ts';
+import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot, type ExtraSlot } from './slots.ts';
+import { ensureWorktree, removeWorktree, resetWorktree } from './worktrees.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
 import { Pools } from './pools.ts';
 import { ageMs, processAlive, processIdentity, sameProcess, readJsonFile, runPath, writeJsonAtomic, type CommandInfo, type ExitInfo, type WrapperInfo } from './runfiles.ts';
@@ -69,6 +74,15 @@ export function invalidResultNudgeText(problems: string[]): string {
 }
 /** Herdr tabs a finished run could not close; a tab never expires by itself. */
 export const TABS_COLLECTION = 'tabs';
+/** What each host's runs are doing, for the other hosts: one record per host, renewed every minute. */
+export const HOST_ACTIVITY_COLLECTION = 'host-activity';
+const ROOT_PASS_MS = 30_000;
+const STUCK_SWEEP_MS = 5 * 60_000;
+const SLOT_PASS_MS = 60_000;
+const EXTRAS_READ_MS = 30_000;
+/** How long a new on-demand slot is kept before its first job, so the request that made it can queue one. */
+const EXTRA_GRACE_MS = 10 * 60_000;
+const SLOT_RETRY_MS = 60_000;
 /** Per-subject herdr tabs, one per workflow, subject, operation and workspace member. */
 export const SUBJECT_TABS_COLLECTION = 'subject-tabs';
 const SUBJECT_TAB_TTL_MS = 30 * 86_400_000;
@@ -184,6 +198,16 @@ export class Daemon {
   private stopped = false;
   /** The pause in force at the last check; undefined while running normally. */
   private paused: PauseRecord | undefined;
+  private lastRootPass = 0;
+  private lastStuckSweep = 0;
+  private lastSlotPass = 0;
+  private lastExtrasRead = 0;
+  private rootWarned = false;
+  private offPrimaryWarned = false;
+  /** Since when the communication session has read idle, for notice delivery. */
+  private readonly rootQuiet: { idleSince?: number } = {};
+  /** The on-demand slots as the state last recorded them. */
+  private extraSlots: ExtraSlot[] = [];
 
   constructor(options: DaemonOptions) {
     this.manifest = options.manifest;
@@ -253,6 +277,14 @@ export class Daemon {
 
   /** One attempt at the leader lease, serialised against other daemons on this host. */
   async acquireLeader(): Promise<boolean> {
+    // Without named hosts one daemon runs everything; with a primary named, it is the primary's.
+    if (this.hostScope === undefined && !this.dryRun && this.manifest.primary !== undefined && this.manifest.primary !== this.host) {
+      if (!this.offPrimaryWarned) {
+        this.offPrimaryWarned = true;
+        this.log.warn('this host is not the primary, and the manifest names no other hosts: this daemon stays idle', { primary: this.manifest.primary, host: this.host });
+      }
+      return false;
+    }
     await mkdir(this.manifest.runtime.stateDir, { recursive: true });
     const lockPath = join(this.manifest.runtime.stateDir, 'leader.lock');
     let lock;
@@ -449,6 +481,10 @@ export class Daemon {
       try { await this.observe(job, now); } catch (error) { this.log.error('observing a running job failed', { job: job.id, error: errorText(error) }); }
     }
     await this.stopTakenOverRuns(running);
+    if (now.getTime() - this.lastExtrasRead >= EXTRAS_READ_MS) {
+      this.lastExtrasRead = now.getTime();
+      await this.readExtraSlots().catch((error: unknown) => this.log.warn('reading the on-demand slots failed; retrying later', { error: errorText(error) }));
+    }
     if (this.paused) await this.reportQuiet(this.paused, now);
     else {
       await this.noticeCooldowns();
@@ -467,6 +503,184 @@ export class Daemon {
     if ((this.tabsPending || this.hostScope !== undefined) && now.getTime() >= this.nextTabRetry) {
       await this.retryTabs(now);
     }
+    if (!this.dryRun && isRootHost(this.manifest, this.host) && now.getTime() - this.lastRootPass >= ROOT_PASS_MS) {
+      this.lastRootPass = now.getTime();
+      await this.rootPass(now).catch((error: unknown) => this.log.warn('the root pass failed; retrying later', { error: errorText(error) }));
+    }
+    if (!this.dryRun && now.getTime() - this.lastSlotPass >= SLOT_PASS_MS) {
+      this.lastSlotPass = now.getTime();
+      await this.slotPass(now).catch((error: unknown) => this.log.warn('the slot pass failed; retrying later', { error: errorText(error) }));
+    }
+  }
+
+  /** Keeps the communication session running, hands it the person's notices, and reports stuck jobs. */
+  private async rootPass(now: Date): Promise<void> {
+    const deps = { manifest: this.manifest, docs: this.backend.docs, herdr: this.herdr, host: this.host, log: this.log };
+    if (await this.herdr.available()) {
+      this.rootWarned = false;
+      await ensureCommunication(deps, { now });
+      await deliverInbox(deps, this.rootQuiet, now);
+    } else if (!this.rootWarned) {
+      this.log.warn('herdr is not reachable; the communication session waits for it');
+      this.rootWarned = true;
+    }
+    const monitor = this.manifest.rootSessions?.monitor;
+    if (!monitor || this.paused || now.getTime() - this.lastStuckSweep < STUCK_SWEEP_MS) return;
+    this.lastStuckSweep = now.getTime();
+    for (const job of await this.jobs.list('queued')) {
+      if (job.workflow === ROOT_WORKFLOW) continue;
+      if (job.notBefore && Date.parse(job.notBefore) > now.getTime()) continue;
+      if (job.stuckReported === job.attempt) continue;
+      const since = Date.parse(job.history.findLast((entry) => entry.event === 'queued' || entry.event === 'interrupted' || entry.event === 'retry scheduled')?.at ?? job.createdAt);
+      if (now.getTime() - since < monitor.stuckAfterMs) continue;
+      const raised = await raiseEvent(this.jobs, this.manifest, { name: 'stuck', id: `stuck:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, 'queued', job.waitingFor), queuedSince: new Date(since).toISOString() } });
+      // Recorded on the job, so the attempt is reported once however long it stays queued.
+      await this.jobs.update(job.id, (current) => {
+        if (current.status !== 'queued' || current.attempt !== job.attempt) return undefined;
+        current.stuckReported = current.attempt;
+        addHistory(current, 'reported stuck', raised?.id);
+        return current;
+      });
+      if (raised?.created) this.log.info('a job waits past root.monitor.stuckAfter; the monitor looks at it', { job: job.id, operation: job.operation, subject: job.subject, waitingFor: job.waitingFor });
+    }
+  }
+
+  /**
+   * What the root learns when a job ends: a failure goes to the monitor, a question and the monitor's
+   * own outcome to the person. Each is once-only by its key, so writing it again is harmless.
+   */
+  private async afterEnd(job: JobRecord, status: string, message: string | undefined): Promise<void> {
+    if (!this.manifest.rootSessions) return;
+    const own = job.workflow === ROOT_WORKFLOW;
+    if (status === 'failed' && !own) await raiseEvent(this.jobs, this.manifest, { name: 'failed', id: `failed:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, status, message) } });
+    if (status === 'needs-input') await postInbox(this.backend.docs, `q:${job.id}:${job.attempt}`, `${jobTitle(job)} asks the person: ${message ?? 'see the job'} (operator waits lists open questions; answer with operator trigger)`);
+    else if (own && status !== 'noop') await postInbox(this.backend.docs, `m:${job.id}:${job.attempt}`, `monitor ${status}${job.subject ? ` on ${job.subject}` : ''}: ${message ?? 'see the job'}`);
+  }
+
+  private async readExtraSlots(): Promise<void> {
+    this.extraSlots = await listExtraSlots(this.backend.docs);
+    const byPool = new Map<string, WorkspaceMember[]>();
+    for (const slot of this.extraSlots) byPool.set(slot.pool, [...(byPool.get(slot.pool) ?? []), extraMember(this.manifest, slot)]);
+    this.pools.setExtras(byPool);
+  }
+
+  /**
+   * Takes an on-demand slot of this host into use before its first run, unless its directory - as this
+   * host resolves it - is already a member's or an adopted slot's. This daemon prepares its host's
+   * slots one at a time, so two slots added at once can never both get one directory. A refused slot
+   * never made its directory, so only its record goes, and the job meant for it fails: no other slot
+   * is its to take. Undefined when the member may run; a string when it should wait a moment.
+   */
+  private async adoptExtraSlot(pool: string, member: WorkspaceMember, job: JobRecord): Promise<string | { fail: string } | undefined> {
+    const extra = this.extraSlots.find((slot) => slot.pool === pool && slot.name === member.name);
+    if (!extra || extra.adoptedAt) return undefined;
+    const declared = [...this.manifest.pools.values()].flatMap((other) => other.kind === 'workspaces'
+      ? other.members.filter((candidate) => candidate.cwd === member.cwd && isLocal(candidate, this.host)).map((candidate) => `${other.name}/${candidate.name}`)
+      : []);
+    const adopted = this.extraSlots.filter((slot) => slot !== extra && slot.adoptedAt && this.slotHere(slot) && extraDir(this.manifest, slot) === member.cwd).map((slot) => `${slot.pool}/${slot.name}`);
+    const holder = [...declared, ...adopted][0];
+    const key = extraSlotKey(pool, member.name);
+    if (holder) {
+      await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, key);
+      await this.readExtraSlots();
+      this.log.error('refused an on-demand slot: its directory is another slot\'s', { pool, member: member.name, cwd: member.cwd, holder });
+      const reason = `on-demand slot ${member.name} was refused: its directory ${member.cwd} is ${holder}'s; add another slot for this task`;
+      // Every other job waiting for it fails too: no slot is left that could serve them.
+      for (const other of await this.jobs.list('queued')) {
+        if (other.id !== job.id && other.member === member.name && this.manifest.workflows.get(other.workflow)?.operations.get(other.operation)?.pool === pool) await this.finishWithoutRun(other, 'failed', reason);
+      }
+      return { fail: reason };
+    }
+    const adoptedAt = new Date().toISOString();
+    if (!(await updateExtraSlot(this.backend.docs, pool, member.name, (current) => ({ ...current, adoptedAt })))) return { fail: `on-demand slot ${member.name} was removed before its task started` };
+    extra.adoptedAt = adoptedAt;
+    return undefined;
+  }
+
+  /** The host an on-demand slot lives on: its own, or the primary's when it names none. */
+  private slotHere(slot: ExtraSlot): boolean {
+    if (slot.host !== undefined) return slot.host === this.host;
+    return this.hostScope === undefined || this.manifest.primary === this.host;
+  }
+
+  /**
+   * A managed worktree is created before its first run and reset when its task changes, so each task
+   * starts from the current base with no other task's files. Answers why the run waits, if it must.
+   */
+  private async prepareSlot(pool: string, member: WorkspaceMember, job: JobRecord): Promise<string | { fail: string } | undefined> {
+    const adoption = await this.adoptExtraSlot(pool, member, job);
+    if (adoption) return adoption;
+    try {
+      if ((await ensureWorktree(this.manifest.root, member.cwd)) === 'created') this.log.info('created the slot\'s worktree', { pool, member: member.name, cwd: member.cwd });
+    } catch (error) {
+      this.log.error('could not create the slot\'s worktree', { pool, member: member.name, cwd: member.cwd, error: errorText(error) });
+      return `workspace ${member.name} could not be created: ${errorText(error)}`;
+    }
+    const key = extraSlotKey(pool, member.name);
+    const last = (await this.backend.docs.get<{ subject: string }>(SLOT_SUBJECTS_COLLECTION, key).catch(() => undefined))?.value;
+    if (last && last.subject === job.subject) return undefined;
+    if (last) {
+      const outcome = await resetWorktree(this.manifest.root, member.cwd, member.worktree?.clean ?? []).catch((error: unknown) => ({ reset: false, reason: errorText(error) }));
+      if (outcome.reset) this.log.info('reset the slot for its next task', { pool, member: member.name, from: last.subject, to: job.subject });
+      else this.log.warn('the slot keeps its previous task\'s state: resetting it would lose work', { pool, member: member.name, from: last.subject, to: job.subject, reason: outcome.reason });
+    }
+    await this.backend.docs.replace(SLOT_SUBJECTS_COLLECTION, key, { subject: job.subject, job: job.id, host: this.host, at: new Date().toISOString() }).catch((error: unknown) => {
+      this.log.warn('could not record the slot\'s task; its next task may find it unreset', { pool, member: member.name, error: errorText(error) });
+    });
+    return undefined;
+  }
+
+  /**
+   * Removes this host's on-demand slots whose task is over - no job queued or running there, no open
+   * question on it, no tab of it left - and records what this host's runs are doing for the other hosts.
+   */
+  private async slotPass(now: Date): Promise<void> {
+    await this.recordActivity(now).catch((error: unknown) => this.log.debug('recording this host\'s activity failed', { error: errorText(error) }));
+    const mine = this.extraSlots.filter((slot) => this.slotHere(slot) && (slot.dispose || now.getTime() - Date.parse(slot.createdAt) >= EXTRA_GRACE_MS));
+    if (mine.length === 0) return;
+    const active = [...(await this.jobs.list('queued')), ...(await this.jobs.list('running'))];
+    const waits = await this.waits.listOpen({});
+    const subjectTabs = (await this.backend.docs.list<SubjectTab>(SUBJECT_TABS_COLLECTION)).map((item) => item.value);
+    const tabJobs = await Promise.all((await this.backend.docs.list<TabRecord>(TABS_COLLECTION)).map((item) => this.jobs.get(item.value.jobId)));
+    for (const slot of mine) {
+      const inUse = active.some((job) => job.member === slot.name)
+        || waits.some((wait) => wait.member === slot.name || (slot.subject !== '' && wait.subject === slot.subject))
+        || subjectTabs.some((tab) => tab.member === slot.name)
+        || tabJobs.some((job) => job?.member === slot.name);
+      if (inUse) continue;
+      if (!slot.adoptedAt) {
+        // Never taken into use, so the directory it names was never its own: only its record goes.
+        await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, extraSlotKey(slot.pool, slot.name));
+        this.log.info('removed an on-demand slot that never ran', { pool: slot.pool, member: slot.name, subject: slot.subject });
+        continue;
+      }
+      const outcome = await removeWorktree(this.manifest.root, extraDir(this.manifest, slot), slot.clean).catch((error: unknown) => ({ removed: false, reason: errorText(error) }));
+      const key = extraSlotKey(slot.pool, slot.name);
+      if (outcome.removed) {
+        await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, key);
+        await this.backend.docs.delete(SLOT_SUBJECTS_COLLECTION, key).catch(() => false);
+        this.log.info('removed an on-demand slot: its task is over', { pool: slot.pool, member: slot.name, subject: slot.subject });
+        continue;
+      }
+      if (slot.blocked === outcome.reason) continue;
+      await updateExtraSlot(this.backend.docs, slot.pool, slot.name, (current) => ({ ...current, blocked: outcome.reason ?? 'it would lose work' }));
+      this.log.warn('an on-demand slot stays: removing it would lose work', { pool: slot.pool, member: slot.name, reason: outcome.reason });
+      if (this.manifest.rootSessions) await postInbox(this.backend.docs, stableId('s', key, outcome.reason ?? ''), `on-demand slot ${slot.name} (${slot.subject}) is done but stays: ${outcome.reason}; push or discard its work, then operator slot remove ${slot.name}`).catch(() => undefined);
+    }
+  }
+
+  /** A short record of this host's running jobs - pane status and the session's last message - for \`operator activity --hosts\`. */
+  private async recordActivity(now: Date): Promise<void> {
+    const runs = [];
+    for (const job of (await this.jobs.list('running')).filter((candidate) => this.mine(candidate.run?.host, candidate.run?.runDir))) {
+      const paneId = job.run?.placement.paneId;
+      const status = paneId ? await this.herdr.agentStatus(paneId).catch(() => undefined) : undefined;
+      const cwd = (job.run?.slot ? this.pools.member(job.run.slot)?.cwd : undefined) ?? this.manifest.root;
+      const transcript = job.claudeSessionId ? claudeSessionPath(cwd, job.claudeSessionId, process.env) : undefined;
+      const last = transcript ? lastAssistantMessage(transcript)?.replace(/\s+/g, ' ').slice(0, 300) : undefined;
+      runs.push({ job: job.id, workflow: job.workflow, operation: job.operation, subject: job.subject, ...(job.member ? { member: job.member } : {}), startedAt: job.run?.startedAt, ...(status ? { status } : {}), ...(last ? { last } : {}) });
+    }
+    await this.backend.docs.replace(HOST_ACTIVITY_COLLECTION, this.host, { host: this.host, at: now.toISOString(), runs }, { ttlMs: 10 * 60_000 });
   }
 
   /**
@@ -663,6 +877,11 @@ export class Daemon {
       hold = decision.hold;
       const member = decision.member ?? this.pools.member(hold);
       if (member) { cwd = member.cwd; herdrWorkspace = member.herdr; }
+      if (member?.worktree && op.access !== 'read' && !this.dryRun) {
+        const waiting = await this.prepareSlot(op.pool, member, job);
+        if (typeof waiting === 'object') { await this.pools.release(job.id, hold); await this.finishWithoutRun(job, 'failed', waiting.fail); return; }
+        if (waiting) { await this.pools.release(job.id, hold); await queue(waiting, SLOT_RETRY_MS); return; }
+      }
     }
     const leaseKey = `run.${job.id}`;
     let lease: Acquired;
@@ -734,8 +953,9 @@ export class Daemon {
   private placementHere(job: JobRecord, op: OperationSpec): 'here' | 'elsewhere' | 'any' {
     if (this.hostScope === undefined) return 'here';
     const pool = op.pool ? this.manifest.pools.get(op.pool) : undefined;
-    if (pool?.kind !== 'workspaces') return 'any';
-    const named = job.member === undefined ? undefined : pool.members.find((member) => member.name === job.member);
+    // A primary takes every job no workspace pool binds: discovery, the root's monitor and the like.
+    if (pool?.kind !== 'workspaces') return this.manifest.primary ? (this.manifest.primary === this.host ? 'here' : 'elsewhere') : 'any';
+    const named = op.pool ? this.pools.findMember(op.pool, job.member) : undefined;
     if (named) return isLocal(named, this.host) ? (named.host === undefined ? 'any' : 'here') : 'elsewhere';
     return pool.members.some((member) => isLocal(member, this.host)) ? 'any' : 'elsewhere';
   }
@@ -1344,6 +1564,9 @@ export class Daemon {
 
     const retryCount = job.retryCount ?? job.attempt - 1;
     const retry = result.status === 'failed' && result.failure?.retryable === true && op !== undefined && retryCount < op.retries;
+    // Like the requests and the wait above, written before the job ends: a crash or a failed write
+    // here leaves the job running, and the next poll finishes it again with the same once-only keys.
+    if (!retry) await this.afterEnd(job, result.status, result.message ?? result.failure?.reason);
     await this.releaseRun(job.id, run, result.status === 'noop' ? 0 : op?.keepTabMs ?? 0);
     if (result.endSubjects) {
       try { await this.endSubjects(job, result.endSubjects); } catch (error) { this.log.warn('closing the tabs of ended subjects failed; a later result naming them retries', { job: job.id, error: errorText(error) }); }
@@ -1408,9 +1631,10 @@ export class Daemon {
         this.log.warn('stopped the leftover command of an interrupted run', { job: job.id, pid: command.pid });
       }
     }
-    if (job.run) await this.releaseRun(job.id, job.run);
     const interruptions = job.history.filter((entry) => entry.event === 'interrupted').length + 1;
     const giveUp = interruptions >= MAX_INTERRUPTIONS;
+    if (giveUp) await this.afterEnd(job, 'failed', `interrupted ${interruptions} times; last: ${reason}`);
+    if (job.run) await this.releaseRun(job.id, job.run);
     await this.jobs.update(job.id, (current) => {
       if (current.status !== 'running' || current.attempt !== job.attempt) return undefined;
       addHistory(current, 'interrupted', reason);
@@ -1429,6 +1653,7 @@ export class Daemon {
   }
 
   private async finishWithoutRun(job: JobRecord, status: 'failed' | 'noop', message: string): Promise<void> {
+    if (status === 'failed') await this.afterEnd(job, status, message);
     await this.jobs.update(job.id, (current) => {
       if (current.status !== 'queued') return undefined;
       current.status = status;

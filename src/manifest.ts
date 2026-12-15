@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { CONTRACT_VERSION, RESULT_STATUSES, type JsonObject, type ResultStatus } from './contract.ts';
 import { parseCron, type CronSchedule } from './cron.ts';
@@ -12,9 +13,20 @@ export type Engine = 'claude' | 'codex' | 'command';
 
 /** `perHost`: each host counts its own limit, e.g. a provider account that differs by host. */
 export interface LimitPool { kind: 'limit'; name: string; limit: number; slotTtlMs: number; shared: boolean; perHost: boolean }
+/**
+ * A member whose working directory the runtime manages: a locked git worktree of the project's main
+ * checkout, created when first needed and reset when its task changes; `clean` names the paths, relative
+ * to the worktree, removed at that reset.
+ */
+export interface WorktreeSpec { clean: string[] }
 /** `host`: the one host whose daemon runs this member; a member without one is every host's. */
-export interface WorkspaceMember { name: string; cwd: string; herdr: string; host?: string }
-export interface WorkspacePool { kind: 'workspaces'; name: string; members: WorkspaceMember[] }
+export interface WorkspaceMember { name: string; cwd: string; herdr: string; host?: string; worktree?: WorktreeSpec }
+/**
+ * A `count` group whose members are managed worktrees: the template an on-demand slot is made from.
+ * `cwd` and `herdr` keep their `{name}` placeholder.
+ */
+export interface WorkspaceGroup { prefix: string; cwd?: string; herdr?: string; host?: string; worktree: WorktreeSpec }
+export interface WorkspacePool { kind: 'workspaces'; name: string; members: WorkspaceMember[]; groups?: WorkspaceGroup[] }
 export type PoolSpec = LimitPool | WorkspacePool;
 
 export type TriggerSpec =
@@ -90,6 +102,22 @@ export interface WorkflowSpec {
   operations: Map<string, OperationSpec>;
 }
 
+/**
+ * The project's root: the main checkout holding the manifest, where the runtime keeps the root sessions -
+ * a communication session the person talks to, and a monitor that runs on the runtime's events.
+ */
+export interface RootSpec {
+  args: string[];
+  model?: string;
+  /** A file of project-specific instructions both root sessions read, resolved against the manifest's directory. */
+  instructions?: string;
+  /** Undefined when `monitor: false`. */
+  monitor?: { stuckAfterMs: number; timeoutMs: number };
+}
+
+export const ROOT_WORKFLOW = 'root';
+export const MONITOR_OPERATION = 'monitor';
+
 export interface Manifest {
   contract: typeof CONTRACT_VERSION;
   path: string;
@@ -114,6 +142,10 @@ export interface Manifest {
     retentionMs: { done: number; noop: number; failed: number; waiting: number };
   };
   herdr: { workspace?: string };
+  /** The host that runs the root sessions and every job no host's workspace binds. */
+  primary?: string;
+  /** The `root` section: the root sessions' settings. `root` itself is the manifest's directory. */
+  rootSessions?: RootSpec;
   pools: Map<string, PoolSpec>;
   workflows: Map<string, WorkflowSpec>;
 }
@@ -139,7 +171,7 @@ function isObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function expandHome(path: string): string {
+export function expandHome(path: string): string {
   return path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path;
 }
 
@@ -227,6 +259,7 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
     }
     const rawMembers = value['workspaces'];
     const members: WorkspaceMember[] = [];
+    const groups: WorkspaceGroup[] = [];
     const entries: [string, unknown][] = Array.isArray(rawMembers) ? rawMembers.map((member) => [String(member), {}]) : isObject(rawMembers) ? Object.entries(rawMembers) : [];
     if (entries.length === 0) reader.problem(`${path}.workspaces`, 'expected a non-empty list or mapping of workspace names');
     for (const [member, spec] of entries) {
@@ -234,10 +267,11 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
       if (!NAME.test(member)) { reader.problem(memberPath, 'workspace names are lower-case letters, digits and dashes'); continue; }
       const memberSpec = isObject(spec) ? spec : {};
       if (spec !== null && spec !== undefined && !isObject(spec)) reader.problem(memberPath, 'expected a mapping with cwd and herdr');
-      reader.unknownKeys(memberSpec, ['cwd', 'herdr', 'host', 'count'], memberPath);
+      reader.unknownKeys(memberSpec, ['cwd', 'herdr', 'host', 'count', 'worktree', 'clean'], memberPath);
       const cwd = reader.string(memberSpec, 'cwd', memberPath);
       const herdr = reader.string(memberSpec, 'herdr', memberPath);
       const host = reader.string(memberSpec, 'host', memberPath, { pattern: NAME });
+      const worktree = readWorktree(reader, memberSpec, memberPath, cwd);
       // `count` makes the key a prefix: `d: { count: 3 }` is d1, d2 and d3, and {name} in cwd and
       // herdr stands for each one's name.
       const count = memberSpec['count'] === undefined ? undefined : reader.integer(memberSpec, 'count', memberPath, 1, 1);
@@ -246,12 +280,93 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
         if (members.some((existing) => existing.name === one)) { reader.problem(memberPath, `workspace ${one} is declared twice`); continue; }
         const fill = (text: string | undefined): string | undefined => text?.replaceAll('{name}', one);
         const dir = fill(cwd);
-        members.push({ name: one, cwd: dir === undefined ? root : resolve(root, expandHome(dir)), herdr: fill(herdr) ?? one, ...(host ? { host } : {}) });
+        const memberCwd = dir === undefined ? root : resolve(root, expandHome(dir));
+        if (worktree && memberCwd === root) reader.problem(`${memberPath}.cwd`, 'a managed worktree is never the main checkout itself');
+        members.push({ name: one, cwd: memberCwd, herdr: fill(herdr) ?? one, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}) });
       }
+      // A group's members, and the on-demand slots made from it, each need a directory of their own.
+      const varies = cwd !== undefined && resolve(root, expandHome(cwd.replaceAll('{name}', 'a1'))) !== resolve(root, expandHome(cwd.replaceAll('{name}', 'b2')));
+      if (worktree && count !== undefined && !varies) reader.problem(`${memberPath}.cwd`, 'a group of managed worktrees needs {name} in its cwd, so each slot has its own directory');
+      if (worktree && count !== undefined) groups.push({ prefix: member, ...(cwd ? { cwd } : {}), ...(herdr ? { herdr } : {}), ...(host ? { host } : {}), worktree });
     }
-    pools.set(name, { kind: 'workspaces', name, members });
+    for (const member of members) {
+      // Two members on one host never share a managed worktree; on different hosts the same path is two directories.
+      const near = (other: WorkspaceMember): boolean => other.host === undefined || member.host === undefined || other.host === member.host;
+      if (member.worktree && members.some((other) => other !== member && other.cwd === member.cwd && near(other))) reader.problem(`${path}.workspaces.${member.name}.cwd`, `managed worktree ${member.cwd} is shared with another member`);
+    }
+    pools.set(name, { kind: 'workspaces', name, members, ...(groups.length > 0 ? { groups } : {}) });
   }
   return pools;
+}
+
+/** `worktree: true` makes the member a managed worktree; `clean` lists what its reset removes. */
+function readWorktree(reader: Reader, spec: JsonObject, path: string, cwd: string | undefined): WorktreeSpec | undefined {
+  const flag = spec['worktree'];
+  if (flag !== undefined && typeof flag !== 'boolean') reader.problem(`${path}.worktree`, 'expected true or false');
+  const clean = spec['clean'] ?? [];
+  // A clean path names something inside the worktree, never the worktree itself: `.` would remove it all.
+  if (!Array.isArray(clean) || clean.some((entry) => typeof entry !== 'string' || isAbsolute(entry) || ['', '.'].includes(normalize(entry).replace(/[\\/]+$/, '')) || normalize(entry).split(/[\\/]/).some((part) => part === '..' || part === '.git'))) {
+    reader.problem(`${path}.clean`, 'expected a list of paths inside the worktree (relative, not . itself, without .. or .git)');
+  }
+  if (flag !== true) {
+    if (spec['clean'] !== undefined) reader.problem(`${path}.clean`, 'clean applies to a managed worktree; set worktree: true');
+    return undefined;
+  }
+  if (cwd === undefined) reader.problem(`${path}.worktree`, 'a managed worktree needs its own cwd, apart from the main checkout');
+  return { clean: Array.isArray(clean) ? clean.filter((entry): entry is string => typeof entry === 'string') : [] };
+}
+
+/** The monitor the root runs on the runtime's events: an agent in the main checkout, one event at a time. */
+export function monitorOperation(rootSpec: RootSpec, instructionsFile: string): OperationSpec {
+  const monitor = rootSpec.monitor ?? { stuckAfterMs: 2 * 3_600_000, timeoutMs: 3_600_000 };
+  const project = rootSpec.instructions ? ` and this project's instructions in ${rootSpec.instructions}` : '';
+  return {
+    name: MONITOR_OPERATION,
+    kind: 'agent',
+    engine: 'claude',
+    args: rootSpec.args,
+    ...(rootSpec.model ? { model: rootSpec.model } : {}),
+    prompt: `Follow the monitor instructions in ${instructionsFile}${project}. The event is in the operation input file {input}. Write the operation result (contract 1) to {result}.`,
+    thread: 'none',
+    access: 'write',
+    placement: 'herdr',
+    keepTabMs: 30 * 60_000,
+    tabs: 'per-job',
+    timeoutMs: monitor.timeoutMs,
+    retries: 0,
+    retryDelayMs: 60_000,
+    exclusive: true,
+    env: {},
+    notify: [],
+  };
+}
+
+function readRoot(reader: Reader, raw: JsonObject, root: string): RootSpec | undefined {
+  if (raw['root'] === undefined) return undefined;
+  const spec = reader.object(raw, 'root', 'manifest');
+  reader.unknownKeys(spec, ['args', 'model', 'instructions', 'monitor'], 'root');
+  const args = spec['args'] ?? [];
+  if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string')) reader.problem('root.args', 'expected a list of strings');
+  const model = reader.string(spec, 'model', 'root');
+  const instructions = reader.string(spec, 'instructions', 'root');
+  let monitor: RootSpec['monitor'];
+  if (spec['monitor'] !== false) {
+    if (spec['monitor'] !== undefined && spec['monitor'] !== true && !isObject(spec['monitor'])) reader.problem('root.monitor', 'expected a mapping, true, or false to run no monitor');
+    const monitorRaw = isObject(spec['monitor']) ? spec['monitor'] : {};
+    reader.unknownKeys(monitorRaw, ['stuckAfter', 'timeout'], 'root.monitor');
+    monitor = { stuckAfterMs: reader.duration(monitorRaw, 'stuckAfter', 'root.monitor', 2 * 3_600_000), timeoutMs: reader.duration(monitorRaw, 'timeout', 'root.monitor', 3_600_000) };
+  }
+  return {
+    args: Array.isArray(args) ? args.map(String) : [],
+    ...(model ? { model } : {}),
+    ...(instructions ? { instructions: resolve(root, expandHome(instructions)) } : {}),
+    ...(monitor ? { monitor } : {}),
+  };
+}
+
+/** Where the runtime's own root instructions live: beside src/ and dist/ in the package. */
+export function packageFile(...parts: string[]): string {
+  return fileURLToPath(new URL(['..', ...parts].join('/'), import.meta.url));
 }
 
 function readOperation(reader: Reader, name: string, value: unknown, path: string): OperationSpec | undefined {
@@ -422,7 +537,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   try { raw = parseYaml(text); } catch (error) { throw new ManifestError(path, [`not valid YAML: ${(error as Error).message}`]); }
   if (!isObject(raw)) throw new ManifestError(path, ['expected a YAML mapping at the top level']);
   const root = dirname(resolve(path));
-  reader.unknownKeys(raw, ['contract', 'project', 'envFile', 'envKeys', 'state', 'runtime', 'herdr', 'pools', 'workflows'], 'manifest');
+  reader.unknownKeys(raw, ['contract', 'project', 'envFile', 'envKeys', 'state', 'runtime', 'herdr', 'primary', 'root', 'pools', 'workflows'], 'manifest');
   if (raw['contract'] !== CONTRACT_VERSION) reader.problem('contract', `this runtime speaks contract ${CONTRACT_VERSION}, the manifest says ${JSON.stringify(raw['contract'])}`);
   const project = reader.string(raw, 'project', 'manifest', { required: true, pattern: NAME }) ?? 'invalid';
   // OPERATOR_ENV_FILE / OPERATOR_ENV_KEYS supply the env file when the manifest names none, so a
@@ -461,6 +576,19 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   }
   if (workflows.size === 0) reader.problem('workflows', 'define at least one workflow');
 
+  const primary = reader.string(raw, 'primary', 'manifest', { pattern: NAME });
+  const hosts = declaredHosts({ pools });
+  if (primary && hosts.length > 0 && !hosts.includes(primary)) reader.problem('primary', `${JSON.stringify(primary)} is not a host any workspace names (${hosts.join(', ')})`);
+  const rootSpec = readRoot(reader, raw, root);
+  if (rootSpec) {
+    if (!herdrWorkspace) reader.problem('root', 'the root sessions open in herdr: set herdr.workspace');
+    if (hosts.length > 0 && !primary) reader.problem('root', 'a manifest that names hosts names its primary, the one host that runs the root sessions');
+    if (workflows.has(ROOT_WORKFLOW)) reader.problem(`workflows.${ROOT_WORKFLOW}`, 'the root workflow belongs to the runtime once root is set; rename this workflow');
+    else if (rootSpec.monitor) {
+      workflows.set(ROOT_WORKFLOW, { name: ROOT_WORKFLOW, enabled: true, timezone: 'UTC', triggers: [], operations: new Map([[MONITOR_OPERATION, monitorOperation(rootSpec, packageFile('templates', 'root', 'monitor.md'))]]) });
+    }
+  }
+
   const namespace = reader.string(stateRaw, 'namespace', 'state', { pattern: /^[a-z][a-z0-9-]{0,62}$/ }) ?? `op-${project}`;
   const manifest: Manifest = {
     contract: CONTRACT_VERSION,
@@ -490,6 +618,8 @@ export function parseManifest(text: string, path: string): LoadedManifest {
       },
     },
     herdr: herdrWorkspace ? { workspace: herdrWorkspace } : {},
+    ...(primary ? { primary } : {}),
+    ...(rootSpec ? { rootSessions: rootSpec } : {}),
     pools,
     workflows,
   };

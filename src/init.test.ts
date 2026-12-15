@@ -1,0 +1,128 @@
+import { test } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { commonFolder, envFileFor, manifestName, preflight, scaffold, trustAdvice, untrustedByClaude } from './init.ts';
+import { parseManifest } from './manifest.ts';
+import { absentHerdr } from './test-support/project.ts';
+
+const herdr = { ...absentHerdr, available: async () => true };
+
+test('a project name is made from the directory name', () => {
+  assert.equal(manifestName('My_Repo.v2', 'project'), 'my-repo-v2');
+  assert.equal(manifestName('2026-site', 'project'), 'project-2026-site');
+  assert.equal(manifestName('___', 'project'), 'project');
+});
+
+test('the preflight requires git, herdr, claude and the state key, and only reports codex and intelligence', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'operator-init-'));
+  try {
+    const installed = new Set(['git', 'claude']);
+    const exec = async (file: string, args: string[]): Promise<string> => {
+      if (!installed.has(file)) throw new Error(`${file}: not found`);
+      return file === 'git' ? (args.at(-1) === '--show-toplevel' ? home : '') : `${file} 1.0`;
+    };
+    const names = (checks: { name: string; ok: boolean }[], ok: boolean): string[] => checks.filter((check) => check.ok === ok).map((check) => check.name);
+    let checks = await preflight(home, 'acme', { herdr, exec, env: {}, home });
+    assert.deepEqual(names(checks, false), ['codex', 'intelligence', 'state key']);
+    assert.ok(checks.filter((check) => !check.ok && check.required).every((check) => check.name === 'state key'));
+    assert.match(checks.find((check) => check.name === 'state key')?.detail ?? '', /AINOFLOW_API_KEY=<your key> into .*acme\.env/);
+
+    checks = await preflight(home, 'acme', { herdr, exec, env: { AINOFLOW_API_KEY: 'x' }, home });
+    assert.equal(checks.find((check) => check.name === 'state key')?.ok, true);
+    assert.doesNotMatch(JSON.stringify(checks), /"x"/, 'the key is never echoed');
+
+    const file = envFileFor('acme', home);
+    mkdirSync(join(home, '.config', 'operator'), { recursive: true });
+    writeFileSync(file, 'AINOFLOW_API_KEY=secret-value\n');
+    chmodSync(file, 0o644);
+    checks = await preflight(home, 'acme', { herdr, exec, env: {}, home });
+    assert.match(checks.find((check) => check.name === 'state key')?.detail ?? '', /readable by others: chmod 600/);
+    chmodSync(file, 0o600);
+    checks = await preflight(home, 'acme', { herdr: absentHerdr, exec, env: {}, home });
+    assert.deepEqual(checks.filter((check) => check.required && !check.ok).map((check) => check.name), ['herdr']);
+    assert.doesNotMatch(JSON.stringify(checks), /secret-value/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('the starter is written once, parses, and runs its tasks in managed worktrees', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'operator-init-'));
+  try {
+    const repo = join(dir, 'acme');
+    mkdirSync(repo);
+    writeFileSync(join(repo, 'README.md'), 'mine\n');
+    assert.deepEqual(await scaffold(repo, 'acme', 'host-a'), ['operator.yaml', join('operator', 'discover.mjs'), join('operator', 'root.md'), join('tasks', '.gitkeep')]);
+    writeFileSync(join(repo, 'operator', 'root.md'), 'edited\n');
+    assert.deepEqual(await scaffold(repo, 'acme', 'host-a'), [], 'existing files are kept');
+    assert.equal(readFileSync(join(repo, 'operator', 'root.md'), 'utf8'), 'edited\n');
+    const { manifest } = parseManifest(readFileSync(join(repo, 'operator.yaml'), 'utf8'), join(repo, 'operator.yaml'));
+    assert.equal(manifest.project, 'acme');
+    assert.equal(manifest.primary, 'host-a');
+    assert.equal(manifest.herdr.workspace, 'acme');
+    assert.equal(manifest.rootSessions?.instructions, join(repo, 'operator', 'root.md'));
+    assert.ok(manifest.workflows.get('root')?.operations.has('monitor'));
+    const pool = manifest.pools.get('slot');
+    assert.equal(pool?.kind, 'workspaces');
+    if (pool?.kind === 'workspaces') assert.deepEqual(pool.members.map((member) => [member.name, member.cwd, member.herdr, Boolean(member.worktree)]), [['w1', join(dir, 'acme-w1'), 'acme', true], ['w2', join(dir, 'acme-w2'), 'acme', true]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the starter discovery asks for each task once, skips held subjects and puts priorities first', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'operator-init-'));
+  try {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'tasks'), { recursive: true });
+    writeFileSync(join(repo, 'tasks', 'a.md'), 'do a\n');
+    writeFileSync(join(repo, 'tasks', 'b.md'), 'do b\n');
+    writeFileSync(join(repo, 'tasks', 'c.md'), 'do c\n');
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    // A stand-in operator CLI that answers `operator state list directives`.
+    writeFileSync(join(bin, 'operator'), `#!/bin/sh\necho '[{"key":"a","value":{"hold":true}},{"key":"c","value":{"priority":5}}]'\n`);
+    chmodSync(join(bin, 'operator'), 0o755);
+    writeFileSync(join(dir, 'input.json'), '{}');
+    const script = join(import.meta.dirname, '..', 'templates', 'init', 'discover.mjs');
+    const run = (path: string): { message: string; next: { subject: string; key: string; input: { task: string } }[] } => {
+      execFileSync(process.execPath, [script], { env: { PATH: path, OPERATOR_INPUT: join(dir, 'input.json'), OPERATOR_RESULT: join(dir, 'result.json'), OPERATOR_MANIFEST: join(repo, 'operator.yaml') } });
+      return JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'));
+    };
+    const directed = run(`${bin}:/usr/bin:/bin`);
+    assert.equal(directed.message, '2 task(s), 1 on hold');
+    assert.deepEqual(directed.next.map((request) => request.subject), ['c', 'b']);
+    assert.equal(directed.next[0]?.input.task, join(repo, 'tasks', 'c.md'));
+    const plain = run('/usr/bin:/bin');
+    assert.deepEqual(plain.next.map((request) => request.subject), ['a', 'b', 'c'], 'without the CLI there are no directives');
+    assert.equal(plain.next[1]?.key, directed.next[1]?.key, 'the key is the task, not its place in the order');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the folders Claude Code would ask to trust are those not under a trusted folder, the home folder aside', () => {
+  const home = mkdtempSync(join(tmpdir(), 'operator-home-'));
+  try {
+    const config = (projects: object): void => writeFileSync(join(home, '.claude.json'), JSON.stringify({ projects }));
+    config({ '/work': { hasTrustDialogAccepted: true }, '/other/x': { hasTrustDialogAccepted: false } });
+    assert.deepEqual(untrustedByClaude(['/work/acme', '/work/acme-w1', '/other/x', '/other/y'], { home, env: {} }), ['/other/x', '/other/y']);
+    config({ [home]: { hasTrustDialogAccepted: true } });
+    assert.deepEqual(untrustedByClaude([join(home, 'acme')], { home, env: {} }), [join(home, 'acme')], 'the home folder\'s trust is never recorded');
+    assert.equal(untrustedByClaude(['/work/acme'], { home: join(home, 'none'), env: {} }), undefined);
+    assert.equal(commonFolder(['/work/acme', '/work/acme-w1', '/work/acme-w2']), '/work');
+    config({});
+    assert.match(trustAdvice(['/work/acme', '/work/acme-w1'], { home, env: {} }) ?? '', /Run claude once in \/work and trust it/);
+    // Beside each other in the home folder, the slots share no folder whose trust Claude records.
+    const beside = trustAdvice([join(home, 'acme'), join(home, 'acme-w1')], { home, env: {} }) ?? '';
+    assert.doesNotMatch(beside, new RegExp(`Run claude once in ${home} and`));
+    assert.match(beside, /Run claude once in each and trust it, or keep the checkout and its slots in one folder below your home folder/);
+    config({ '/work': { hasTrustDialogAccepted: true } });
+    assert.equal(trustAdvice(['/work/acme', '/work/acme-w1'], { home, env: {} }), undefined);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -28,8 +28,11 @@ async function onPath(binary: string): Promise<boolean> {
 
 function workingDirectories(manifest: Manifest, op: OperationSpec): string[] {
   const pool = op.pool ? manifest.pools.get(op.pool) : undefined;
-  // Each host checks only the members it runs: another host's directories are not here.
-  return pool?.kind === 'workspaces' ? pool.members.filter((member) => isLocal(member, thisHost())).map((member) => member.cwd) : [manifest.root];
+  // Each host checks only the members it runs: another host's directories are not here. A managed
+  // worktree not created yet will hold the main checkout's branch, so the main checkout stands in.
+  if (pool?.kind !== 'workspaces') return [manifest.root];
+  const dirs = pool.members.filter((member) => isLocal(member, thisHost())).map((member) => (member.worktree && !existsSync(member.cwd) ? manifest.root : member.cwd));
+  return [...new Set(dirs)];
 }
 
 /** File arguments in a command line, e.g. the script of `node scripts/discover.mjs`. */
@@ -92,10 +95,18 @@ export async function validateProject(manifest: Manifest, warnings: string[], op
       }
     }
   }
+  const rootSpec = manifest.rootSessions;
+  if (rootSpec) {
+    engines.add('claude');
+    if (rootSpec.instructions && !existsSync(rootSpec.instructions)) report.problems.push(`root.instructions: ${rootSpec.instructions} does not exist`);
+    if (manifest.herdr.workspace && (await options.herdr.available()) && !(await options.herdr.findWorkspace(manifest.herdr.workspace))) {
+      report.warnings.push(`herdr workspace ${manifest.herdr.workspace} does not exist yet; the daemon creates it for the root sessions`);
+    }
+  }
   for (const engine of engines) if (!(await onPath(engine))) report.warnings.push(`engine ${engine} is not on PATH for this user`);
   if (herdrWorkspaces.size > 0) {
     if (!(await options.herdr.available())) report.warnings.push('herdr is not reachable; herdr placements will run headless');
-    else for (const workspace of herdrWorkspaces) if (!(await options.herdr.findWorkspace(workspace))) report.warnings.push(`herdr workspace ${workspace} does not exist; jobs placed there will run headless`);
+    else for (const workspace of herdrWorkspaces) if (!(rootSpec && workspace === manifest.herdr.workspace) && !(await options.herdr.findWorkspace(workspace))) report.warnings.push(`herdr workspace ${workspace} does not exist; jobs placed there will run headless`);
   }
   if (options.stateProblems) report.problems.push(...options.stateProblems.map((problem) => `state: ${problem}`));
   return report;

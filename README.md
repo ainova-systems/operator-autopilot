@@ -13,12 +13,32 @@ runtime, the installable skill packs and a project's own workflow runs is [docs/
 managed project, and [docs/patterns/](docs/patterns/README.md) holds the SDLC patterns they recommend from.
 Every `operator.yaml` key, with its default and limits, is in [docs/manifest.md](docs/manifest.md), and
 [examples/](examples/README.md) holds a minimal manifest and a mid-size team's pipeline to start from.
-Where the runtime is going - a root session per project, on-demand slots, `operator init` - is
-[ROADMAP.md](ROADMAP.md), with its design in [docs/root-sessions.md](docs/root-sessions.md).
+A project can have a root: a Claude session the person talks to, and a monitor that looks into
+failed and stuck jobs ([Root sessions](#root-sessions), designed in [docs/root-sessions.md](docs/root-sessions.md));
+`operator init` sets one up in any repository. What comes next is [ROADMAP.md](ROADMAP.md).
 
 ## Fast start
 
-Three paste-ready prompts for an agent session. Each one describes the state to reach, the limits to
+The quickest way, on a host with herdr and Claude Code: install the runtime (prompt 1 below, or
+`npm install --global @ainova-systems/operator`), then at the root of the repository run
+
+```bash
+operator init            # --project <name> when the directory name is not the project's name
+```
+
+It checks what the project needs and names whatever is missing (git, herdr, Claude Code, the state
+key in `~/.config/operator/<project>.env`; Codex and intelligence are reported, not required), writes
+a starter where none exists - `operator.yaml`, a file-based discovery `operator/discover.mjs`, the
+root's instructions `operator/root.md` and a `tasks/` folder - and starts the communication session
+in the herdr workspace named after the project, with fitting the workflow to the repository as its
+first task. Open herdr and continue there. It is safe to run again: it never overwrites a file.
+
+Claude Code asks once per folder whether to trust it, and a run in a folder it does not trust waits
+on that question. `operator init` names the root and slot folders it does not trust yet and the
+folder that holds them all: run `claude` there once and trust it, and every folder below is trusted
+(the home folder itself cannot be, so keep the checkout in a folder under it).
+
+Without a root session, three paste-ready prompts for an agent session do the same by hand. Each one describes the state to reach, the limits to
 respect and how to show it is reached; the agent works out the steps for the host and the repository
 in front of it. Run the first once per host, then one of the other two at the root of the repository
 to be managed. [docs/setup.md](docs/setup.md) explains what each choice decides.
@@ -276,6 +296,59 @@ one still holds the project's leader lease, so stop it, then start the hosted on
 A subject's work stays on its host while it is bound to one workspace, which is what keeps a
 session, a kept tab or a Codex thread where it was started. Hosts keep their clocks in sync.
 
+## Root sessions
+
+A `root` section gives the project a root: the checkout that holds `operator.yaml`, where the person
+talks to the project and where the project watches itself. The design and its rules are in
+[docs/root-sessions.md](docs/root-sessions.md); every key is in [docs/manifest.md](docs/manifest.md#root-sessions).
+
+```yaml
+primary: vm1                       # the host that runs the root and every job no workspace pool binds
+herdr: { workspace: acme }
+root:
+  instructions: operator/root.md   # the project's own: where tasks live, what the person decided
+  args: ['--permission-mode', 'auto']
+  monitor: { stuckAfter: 2h }      # false: no monitor
+pools:
+  slot:
+    workspaces:
+      w: { count: 2, cwd: '../acme-{name}', herdr: acme, worktree: true, clean: [Temp] }
+```
+
+- **Communication session.** The daemon on the primary keeps a Claude session open in the root, in
+  the herdr tab `operator: root`: it starts it, resumes it in its tab when it ended (at most every
+  five minutes), and reopens the tab when it is gone. Its instructions are the runtime's
+  `templates/root/communication.md` and the project's own file. Notices for the person - a question
+  a run asks (`needs-input`) and what the monitor did - are typed into it as one message starting
+  `operator:` once it has been idle for a minute, so a notice rarely lands in a message the person
+  is still writing. Only whole notices go into one message, only while the agent holds the pane, and
+  in a form a shell could run nothing from; delivery is at least once.
+- **Monitor.** A job that fails after its retries, or one queued longer than `stuckAfter`, queues
+  one run of the operation `monitor` in the reserved workflow `root` with the event as its input;
+  `operator event <name>` raises one by hand or from a script. Each run is a fresh Claude session in
+  the root that finds out what happened, re-runs what was passing, fixes the project's workflow in a
+  detached worktree, or asks the person (`needs-input`, answered with `operator trigger root answer`).
+  Its runs are ordinary jobs, so `operator jobs` shows them.
+- **Managed slots.** A member with `worktree: true` is a detached, locked worktree of the root that
+  the runtime creates before its first run, each in a directory of its own (`{name}` in a group's
+  `cwd`). When a run comes for another subject than the last, the slot is checked out at the newest
+  base and its `clean` paths removed - unless it holds uncommitted changes or commits no branch has,
+  which keeps it as it is and logs why. Only a worktree of this repository at its own top is ever
+  reset or removed, and a `clean` path never reaches out of it, a symlink included.
+- **On-demand slots.** `operator slot add <pool> --subject <s>` adds one more slot for one task, named
+  after the pool's managed group (`wx1`, ...); `operator enqueue ... --member wx1` runs the task there.
+  The slot's host removes it once no job is queued or running in it, no question waits on it and no
+  tab of it is left (after ten minutes' grace, or at once after `operator slot remove`), keeping it
+  when that would lose work. The slot's host takes it into use before its first run, and refuses one
+  whose directory, as that host resolves it, another slot already holds.
+- **Directives.** The root steers discovery through the project state collection `directives`,
+  keyed by subject: `{"hold": true}` and `{"priority": 10}` are what the starter discovery honours; a
+  project's own discovery may honour more.
+- **Several hosts.** With hosts named, `primary` is required and runs the root, discovery and the
+  monitor, while a job for a workspace pool runs where its members are; each host records what its
+  running jobs are doing every minute, and `operator activity --hosts` reads that on any host. With
+  `primary` set and no host named, a daemon on any other host stays idle.
+
 ## Provider usage limits
 
 Usage exhaustion is an availability wait, not an ordinary failed attempt. The runtime recognizes
@@ -415,6 +488,10 @@ npm install --global @ainova-systems/operator   # or: npm install && npm run bui
 operator validate --manifest operator.yaml      # manifest, scripts (--describe), skills, schemas, state
 operator run --manifest operator.yaml          # the daemon; one active daemon per project
 operator run --dry-run                          # scripts run, agents are only logged, local state
+operator init [--project name]                  # check, write a starter, start the root's communication session
+operator slot add <pool> --subject s [--host h]  |  operator slot list  |  operator slot remove <name>
+operator event <name> [--subject s] [--input json] [--id id]   # one monitor run per event id
+operator activity --hosts                       # every host's running jobs, as each last recorded them
 operator trigger <workflow> <name> --subject pr-7 --key q-1 --input '{"answer":"yes"}'
 operator jobs [--status queued]  |  operator job <id>  |  operator waits  |  operator tabs [--json]
 operator activity [dir] [--json]                 # what works in a directory on this host: panes, sessions, last message
