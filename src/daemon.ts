@@ -19,7 +19,7 @@ import { isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type Opera
 import { lastAssistantMessage } from './activity.ts';
 import { claudeSessionPath } from './claude-session.ts';
 import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent } from './root.ts';
-import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, type ExtraSlot } from './slots.ts';
+import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot, type ExtraSlot } from './slots.ts';
 import { ensureWorktree, removeWorktree, resetWorktree } from './worktrees.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
 import { Pools } from './pools.ts';
@@ -568,9 +568,10 @@ export class Daemon {
    * Takes an on-demand slot of this host into use before its first run, unless its directory - as this
    * host resolves it - is already a member's or an adopted slot's. This daemon prepares its host's
    * slots one at a time, so two slots added at once can never both get one directory. A refused slot
-   * never made its directory, so only its record goes. Undefined when the member may run.
+   * never made its directory, so only its record goes, and the job meant for it fails: no other slot
+   * is its to take. Undefined when the member may run; a string when it should wait a moment.
    */
-  private async adoptExtraSlot(pool: string, member: WorkspaceMember): Promise<string | undefined> {
+  private async adoptExtraSlot(pool: string, member: WorkspaceMember): Promise<string | { fail: string } | undefined> {
     const extra = this.extraSlots.find((slot) => slot.pool === pool && slot.name === member.name);
     if (!extra || extra.adoptedAt) return undefined;
     const declared = [...this.manifest.pools.values()].flatMap((other) => other.kind === 'workspaces'
@@ -583,12 +584,10 @@ export class Daemon {
       await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, key);
       await this.readExtraSlots();
       this.log.error('refused an on-demand slot: its directory is another slot\'s', { pool, member: member.name, cwd: member.cwd, holder });
-      return `on-demand slot ${member.name} was refused: its directory ${member.cwd} is ${holder}'s`;
+      return { fail: `on-demand slot ${member.name} was refused: its directory ${member.cwd} is ${holder}'s; add another slot for this task` };
     }
-    const stored = await this.backend.docs.get<ExtraSlot>(EXTRA_SLOTS_COLLECTION, key);
-    if (!stored) return `on-demand slot ${member.name} is gone`;
     const adoptedAt = new Date().toISOString();
-    if ((await this.backend.docs.replace(EXTRA_SLOTS_COLLECTION, key, { ...stored.value, adoptedAt }, { etag: stored.etag, missingIsConflict: true })) === 'conflict') return `on-demand slot ${member.name} changed meanwhile`;
+    if (!(await updateExtraSlot(this.backend.docs, pool, member.name, (current) => ({ ...current, adoptedAt })))) return { fail: `on-demand slot ${member.name} was removed before its task started` };
     extra.adoptedAt = adoptedAt;
     return undefined;
   }
@@ -603,9 +602,9 @@ export class Daemon {
    * A managed worktree is created before its first run and reset when its task changes, so each task
    * starts from the current base with no other task's files. Answers why the run waits, if it must.
    */
-  private async prepareSlot(pool: string, member: WorkspaceMember, job: JobRecord): Promise<string | undefined> {
-    const refused = await this.adoptExtraSlot(pool, member);
-    if (refused) return refused;
+  private async prepareSlot(pool: string, member: WorkspaceMember, job: JobRecord): Promise<string | { fail: string } | undefined> {
+    const adoption = await this.adoptExtraSlot(pool, member);
+    if (adoption) return adoption;
     try {
       if ((await ensureWorktree(this.manifest.root, member.cwd)) === 'created') this.log.info('created the slot\'s worktree', { pool, member: member.name, cwd: member.cwd });
     } catch (error) {
@@ -644,6 +643,12 @@ export class Daemon {
         || subjectTabs.some((tab) => tab.member === slot.name)
         || tabJobs.some((job) => job?.member === slot.name);
       if (inUse) continue;
+      if (!slot.adoptedAt) {
+        // Never taken into use, so the directory it names was never its own: only its record goes.
+        await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, extraSlotKey(slot.pool, slot.name));
+        this.log.info('removed an on-demand slot that never ran', { pool: slot.pool, member: slot.name, subject: slot.subject });
+        continue;
+      }
       const outcome = await removeWorktree(this.manifest.root, extraDir(this.manifest, slot), slot.clean).catch((error: unknown) => ({ removed: false, reason: errorText(error) }));
       const key = extraSlotKey(slot.pool, slot.name);
       if (outcome.removed) {
@@ -653,7 +658,7 @@ export class Daemon {
         continue;
       }
       if (slot.blocked === outcome.reason) continue;
-      await this.backend.docs.replace(EXTRA_SLOTS_COLLECTION, key, { ...slot, blocked: outcome.reason });
+      await updateExtraSlot(this.backend.docs, slot.pool, slot.name, (current) => ({ ...current, blocked: outcome.reason ?? 'it would lose work' }));
       this.log.warn('an on-demand slot stays: removing it would lose work', { pool: slot.pool, member: slot.name, reason: outcome.reason });
       if (this.manifest.rootSessions) await postInbox(this.backend.docs, stableId('s', key, outcome.reason ?? ''), `on-demand slot ${slot.name} (${slot.subject}) is done but stays: ${outcome.reason}; push or discard its work, then operator slot remove ${slot.name}`).catch(() => undefined);
     }
@@ -869,6 +874,7 @@ export class Daemon {
       if (member) { cwd = member.cwd; herdrWorkspace = member.herdr; }
       if (member?.worktree && op.access !== 'read' && !this.dryRun) {
         const waiting = await this.prepareSlot(op.pool, member, job);
+        if (typeof waiting === 'object') { await this.pools.release(job.id, hold); await this.finishWithoutRun(job, 'failed', waiting.fail); return; }
         if (waiting) { await this.pools.release(job.id, hold); await queue(waiting, SLOT_RETRY_MS); return; }
       }
     }

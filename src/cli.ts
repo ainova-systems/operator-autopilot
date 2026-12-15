@@ -27,7 +27,7 @@ import { fireTrigger } from './triggers.ts';
 import { validateProject } from './validate.ts';
 import { manifestName, preflight, scaffold, trustAdvice } from './init.ts';
 import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
-import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION } from './slots.ts';
+import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
 import { WaitStore } from './waits.ts';
 
 const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
@@ -457,8 +457,9 @@ async function commandSlot(values: Values, positionals: string[]): Promise<numbe
       if (!arg) throw new UsageError('usage: operator slot remove <name>');
       const slot = (await listExtraSlots(docs)).find((candidate) => candidate.name === arg);
       if (!slot) throw new OperatorError('NOT_FOUND', `no on-demand slot ${arg}`);
-      await docs.replace(EXTRA_SLOTS_COLLECTION, extraSlotKey(slot.pool, slot.name), { ...slot, dispose: true });
-      print(values, { ...slot, dispose: true }, () => `slot ${slot.name} goes as soon as nothing works in it; work it would lose keeps it (operator slot list)`);
+      const disposed = await updateExtraSlot(docs, slot.pool, slot.name, (current) => ({ ...current, dispose: true }));
+      if (!disposed) throw new OperatorError('NOT_FOUND', `no on-demand slot ${arg}`);
+      print(values, disposed, () => `slot ${slot.name} goes as soon as nothing works in it; work it would lose keeps it (operator slot list)`);
       return 0;
     }
     default:

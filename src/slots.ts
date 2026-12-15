@@ -89,6 +89,21 @@ export function allocateExtraSlot(manifest: Manifest, existing: ExtraSlot[], poo
   };
 }
 
+/**
+ * Changes a slot's record as it stands now, never over a change another writer made meanwhile: the
+ * daemon taking it into use, a person asking it to go. Undefined when the slot is gone.
+ */
+export async function updateExtraSlot(docs: DocStore, pool: string, name: string, change: (slot: ExtraSlot) => ExtraSlot): Promise<ExtraSlot | undefined> {
+  const key = extraSlotKey(pool, name);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const stored = await docs.get<ExtraSlot>(EXTRA_SLOTS_COLLECTION, key);
+    if (!stored) return undefined;
+    const next = change(stored.value);
+    if ((await docs.replace(EXTRA_SLOTS_COLLECTION, key, next, { etag: stored.etag, missingIsConflict: true })) === 'written') return next;
+  }
+  throw new OperatorError('SLOT_RACE', `slot ${name} of pool ${pool} kept changing; try again`);
+}
+
 export async function listExtraSlots(docs: DocStore): Promise<ExtraSlot[]> {
   return (await docs.list<ExtraSlot>(EXTRA_SLOTS_COLLECTION)).map((item) => item.value).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }

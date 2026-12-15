@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import { enqueue } from './jobs.ts';
 import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
-import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotKey, listExtraSlots, type ExtraSlot } from './slots.ts';
+import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotKey, listExtraSlots, updateExtraSlot, type ExtraSlot } from './slots.ts';
 import { createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 
 const projects: TestProject[] = [];
@@ -120,7 +120,7 @@ test('an on-demand slot runs its task and is removed once nothing works in it', 
   await daemon.poll(new Date(Date.now() + 2 * 60_000));
   assert.equal((await listExtraSlots(p.backend.docs)).length, 1);
   // Asked to go: the next slot pass removes it, scratch and all.
-  await p.backend.docs.replace<ExtraSlot>(EXTRA_SLOTS_COLLECTION, extraSlotKey('managed', 'mx1'), { ...extra, dispose: true });
+  await updateExtraSlot(p.backend.docs, 'managed', 'mx1', (current) => ({ ...current, dispose: true }));
   await daemon.poll(new Date(Date.now() + 5 * 60_000));
   assert.deepEqual(await listExtraSlots(p.backend.docs), []);
   assert.equal(existsSync(dir), false);
@@ -207,25 +207,28 @@ test('a job that fails before it starts reaches the monitor too', async () => {
   assert.equal(monitor?.subject, 'task-a');
 });
 
-test('two on-demand slots given one directory: the first one used keeps it, the other is refused', async () => {
+test('on-demand slots given one directory: the first one used keeps it, a job for another fails, and removing another never touches it', async () => {
   const p = await project({ topLevel: ROOT, pools: MANAGED, extraOperations: TIDY });
   writeTidy(p.root);
   makeRepo(p.root);
   fakeClaude(p.root, { status: 'noop' });
   const daemon = p.daemon();
   assert.equal(await daemon.acquireLeader(), true);
-  // As two adds at the same moment, each unaware of the other, could record them.
+  // As adds at the same moment, each unaware of the others, could record them.
   const at = new Date().toISOString();
-  for (const name of ['mx1', 'mx2']) {
+  for (const name of ['mx1', 'mx2', 'mx3']) {
     await p.backend.docs.create<ExtraSlot>(EXTRA_SLOTS_COLLECTION, extraSlotKey('managed', name), { pool: 'managed', name, cwd: 'wt/shared', herdr: name, clean: ['Temp'], subject: `task-${name}`, createdAt: at });
   }
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'tidy', subject: 'task-mx1', input: {}, member: 'mx1', trigger: { id: 's1', name: 'test', kind: 'manual' } });
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'tidy', 'task-mx1')).some((job) => job.status === 'done'));
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'tidy', subject: 'task-mx2', input: {}, member: 'mx2', trigger: { id: 's2', name: 'test', kind: 'manual' } });
-  await pollUntil(daemon, async () => (await listExtraSlots(p.backend.docs)).length === 1);
-  const [kept] = await listExtraSlots(p.backend.docs);
-  assert.equal(kept?.name, 'mx1');
-  assert.ok(kept?.adoptedAt);
-  assert.notEqual((await jobsBy(daemon, 'tidy', 'task-mx2'))[0]?.status, 'done', 'the refused slot ran nothing');
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'tidy', 'task-mx2'))[0]?.status === 'failed');
+  assert.match((await jobsBy(daemon, 'tidy', 'task-mx2'))[0]?.outcome?.failure?.reason ?? '', /was refused: its directory .* is managed\/mx1's/);
+  assert.ok((await jobsBy(daemon, 'monitor')).some((job) => job.subject === 'task-mx2'), 'the monitor hears of it');
+  // mx3 never ran: asked to go, only its record goes.
+  await updateExtraSlot(p.backend.docs, 'managed', 'mx3', (current) => ({ ...current, dispose: true }));
+  await daemon.poll(new Date(Date.now() + 2 * 60_000));
+  assert.deepEqual((await listExtraSlots(p.backend.docs)).map((slot) => slot.name), ['mx1']);
+  assert.ok((await listExtraSlots(p.backend.docs))[0]?.adoptedAt);
   assert.ok(existsSync(join(p.root, 'wt', 'shared', 'Temp', 'task-mx1')), 'the directory and the first task\'s scratch are intact');
 });
