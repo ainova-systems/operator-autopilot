@@ -54,8 +54,11 @@ export function rootText(manifest: Manifest, name: 'communication' | 'setup'): s
   return fill(readFileSync(packageFile('templates', 'root', `${name}.md`), 'utf8'), manifest);
 }
 
-/** The shell command that starts (or resumes) the communication session in its pane. */
-export function communicationCommand(manifest: Manifest, session: { id: string; resume: boolean }, systemFile: string, firstFile?: string): string {
+/**
+ * The POSIX sh script that starts (or resumes) the communication session. The pane runs it with `sh`,
+ * so it works whatever shell the person's panes use, and the instructions travel as files.
+ */
+export function communicationScript(manifest: Manifest, session: { id: string; resume: boolean }, systemFile: string, firstFile?: string): string {
   const spec = manifest.rootSessions;
   const argv = [
     'env', `OPERATOR_MANIFEST=${manifest.path}`, 'claude',
@@ -64,7 +67,14 @@ export function communicationCommand(manifest: Manifest, session: { id: string; 
     ...(spec?.args ?? []),
     '--append-system-prompt',
   ];
-  return `${argv.map(shellQuote).join(' ')} "$(cat ${shellQuote(systemFile)})"${firstFile ? ` "$(cat ${shellQuote(firstFile)})"` : ''}`;
+  return `#!/bin/sh\ncd ${shellQuote(manifest.root)} || exit 1\nexec ${argv.map(shellQuote).join(' ')} "$(cat ${shellQuote(systemFile)})"${firstFile ? ` "$(cat ${shellQuote(firstFile)})"` : ''}\n`;
+}
+
+/** Writes the start script for this start of the session and answers the line that runs it. */
+async function startLine(manifest: Manifest, dir: string, session: { id: string; resume: boolean }, systemFile: string, firstFile?: string): Promise<string> {
+  const script = join(dir, 'communication.sh');
+  await writeFile(script, communicationScript(manifest, session, systemFile, firstFile), { mode: 0o700 });
+  return `sh ${shellQuote(script)}`;
 }
 
 type PaneState = 'agent' | 'shell' | 'gone' | 'unreachable';
@@ -115,7 +125,7 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
     if (state === 'shell') {
       if (now.getTime() - Date.parse(record.restartedAt ?? record.startedAt) < RESTART_EVERY_MS) return { session: record, action: 'running' };
       const resume = claudeSessionExists(deps.manifest.root, record.sessionId, process.env) === true;
-      await deps.herdr.runInPane(record.paneId, communicationCommand(deps.manifest, { id: record.sessionId, resume }, systemFile));
+      await deps.herdr.runInPane(record.paneId, await startLine(deps.manifest, dir, { id: record.sessionId, resume }, systemFile));
       const restarted = { ...record, restartedAt: now.toISOString() };
       await deps.docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', restarted);
       deps.log.info('the communication session had ended; started it again in its tab', { pane: record.paneId, resumed: resume });
@@ -132,7 +142,7 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
     firstFile = join(dir, 'first.md');
     await writeFile(firstFile, options.first);
   }
-  await deps.herdr.runInPane(tab.paneId, communicationCommand(deps.manifest, { id: sessionId, resume }, systemFile, firstFile));
+  await deps.herdr.runInPane(tab.paneId, await startLine(deps.manifest, dir, { id: sessionId, resume }, systemFile, firstFile));
   const session: RootSession = { host: deps.host, workspaceId: tab.workspaceId, tabId: tab.tabId, paneId: tab.paneId, sessionId, startedAt: now.toISOString() };
   await deps.docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', session);
   deps.log.info('started the communication session', { pane: tab.paneId, resumed: resume });
@@ -144,17 +154,23 @@ export async function postInbox(docs: DocStore, key: string, text: string, now =
   await docs.create<InboxItem>(ROOT_INBOX_COLLECTION, key, { text: text.length > NOTICE_LIMIT ? `${text.slice(0, NOTICE_LIMIT - 1)}…` : text, createdAt: now.toISOString() }, INBOX_TTL_MS);
 }
 
+/** How long the communication session must have read idle before a notice is typed into it. */
+export const QUIET_BEFORE_NOTICE_MS = 60_000;
+
 /**
- * Types the undelivered notices into the communication session as one message, only while its agent
- * is idle, so nothing lands in the middle of what the person is doing there.
+ * Types the undelivered notices into the communication session as one message, only once its agent
+ * has read idle for `QUIET_BEFORE_NOTICE_MS`, so a notice rarely lands in a message the person is
+ * still writing there. `quiet` is the caller's memory of since when it has read idle.
  */
-export async function deliverInbox(deps: RootDeps, now = new Date()): Promise<number> {
+export async function deliverInbox(deps: RootDeps, quiet: { idleSince?: number }, now = new Date()): Promise<number> {
   const record = (await deps.docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication'))?.value;
   if (!record || record.host !== deps.host) return 0;
+  const status = await deps.herdr.agentStatus(record.paneId).catch(() => undefined);
+  if (status !== 'idle' && status !== 'done') { delete quiet.idleSince; return 0; }
+  quiet.idleSince ??= now.getTime();
+  if (now.getTime() - quiet.idleSince < QUIET_BEFORE_NOTICE_MS) return 0;
   const pending = (await deps.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).filter((item) => !item.value.deliveredAt).sort((a, b) => a.value.createdAt.localeCompare(b.value.createdAt));
   if (pending.length === 0) return 0;
-  const status = await deps.herdr.agentStatus(record.paneId).catch(() => undefined);
-  if (status !== 'idle' && status !== 'done') return 0;
   let message = `operator: ${pending.map((item) => item.value.text.replace(/\s+/g, ' ')).join(' | ')}`;
   if (message.length > MESSAGE_LIMIT) message = `${message.slice(0, MESSAGE_LIMIT - 40)}… (more: operator state list ${ROOT_INBOX_COLLECTION})`;
   await deps.herdr.runInPane(record.paneId, message);
@@ -164,6 +180,8 @@ export async function deliverInbox(deps: RootDeps, now = new Date()): Promise<nu
     });
   }
   deps.log.info('delivered notices to the communication session', { count: pending.length });
+  // The session now answers them; the next notices wait for it to be quiet again.
+  delete quiet.idleSince;
   return pending.length;
 }
 

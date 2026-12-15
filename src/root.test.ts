@@ -7,7 +7,7 @@ import type { Herdr } from './herdr.ts';
 import { JobStore } from './jobs.ts';
 import { createLogger } from './log.ts';
 import { parseManifest, type Manifest } from './manifest.ts';
-import { communicationCommand, deliverInbox, ensureCommunication, isRootHost, postInbox, raiseEvent, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText, type InboxItem, type RootSession } from './root.ts';
+import { communicationScript, deliverInbox, ensureCommunication, isRootHost, postInbox, raiseEvent, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText, type InboxItem, type RootSession } from './root.ts';
 import { createFileBackend } from './state/file.ts';
 import { absentHerdr } from './test-support/project.ts';
 
@@ -51,10 +51,11 @@ function fakeHerdr(): Herdr & { calls: string[]; typed: string[]; shell: boolean
 test('the communication session resumes its claude session and carries the root instructions', () => {
   const dir = '/repo';
   const manifest = manifestIn(dir);
-  const fresh = communicationCommand(manifest, { id: 'abc', resume: false }, '/state/root/communication.md', '/state/root/first.md');
-  assert.match(fresh, /^env OPERATOR_MANIFEST=\/repo\/operator.yaml claude --session-id abc --permission-mode auto --append-system-prompt "\$\(cat \/state\/root\/communication.md\)" "\$\(cat \/state\/root\/first.md\)"$/);
-  const resumed = communicationCommand(manifest, { id: 'abc', resume: true }, '/state/root/communication.md');
-  assert.match(resumed, /claude --resume abc .*--append-system-prompt "\$\(cat \/state\/root\/communication.md\)"$/);
+  const fresh = communicationScript(manifest, { id: 'abc', resume: false }, '/state/root/communication.md', '/state/root/first.md');
+  assert.equal(fresh, '#!/bin/sh\ncd /repo || exit 1\nexec env OPERATOR_MANIFEST=/repo/operator.yaml claude --session-id abc --permission-mode auto --append-system-prompt "$(cat /state/root/communication.md)" "$(cat /state/root/first.md)"\n');
+  const resumed = communicationScript(manifest, { id: 'abc', resume: true }, '/state/root/communication.md');
+  assert.match(resumed, /claude --resume abc .*--append-system-prompt "\$\(cat \/state\/root\/communication.md\)"\n$/);
+  assert.match(communicationScript(manifestIn("/it's here"), { id: 'abc', resume: false }, "/it's here/s.md"), /^cd '\/it'\\''s here' \|\| exit 1$/m, 'paths are quoted for sh');
   assert.match(rootText(manifest, 'communication'), /root session of project acme[\s\S]*\/repo\/operator\/root.md/);
 });
 
@@ -90,7 +91,9 @@ test('the communication session is started once, kept while it runs, and resumed
     assert.equal(first.action, 'started');
     assert.deepEqual(herdr.calls, ['find acme', `workspace acme ${dir}`], 'a workspace made for the session lends it its first tab');
     assert.equal(herdr.typed.length, 1);
-    assert.match(herdr.typed[0] ?? '', new RegExp(`^p0: env OPERATOR_MANIFEST=\\S+ claude --session-id ${first.session.sessionId} `));
+    const script = join(manifest.runtime.stateDir, 'root', 'communication.sh');
+    assert.equal(herdr.typed[0], `p0: sh ${script}`);
+    assert.match(await readFile(script, 'utf8'), new RegExp(`exec env OPERATOR_MANIFEST=\\S+ claude --session-id ${first.session.sessionId} .*first\\.md`));
     assert.equal(await readFile(join(manifest.runtime.stateDir, 'root', 'first.md'), 'utf8'), 'set up the project');
     const record = (await docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication'))?.value;
     assert.equal(record?.paneId, 'p0');
@@ -104,8 +107,10 @@ test('the communication session is started once, kept while it runs, and resumed
     const later = await ensureCommunication(deps, { now: new Date(start.getTime() + 10 * 60_000) });
     assert.equal(later.action, 'restarted');
     assert.equal(herdr.typed.length, 2);
-    assert.match(herdr.typed[1] ?? '', new RegExp(`--session-id ${first.session.sessionId} `), 'no transcript to resume, so the same id starts afresh');
-    assert.doesNotMatch(herdr.typed[1] ?? '', /first\.md/, 'a restart does not repeat the setup message');
+    assert.equal(herdr.typed[1], `p0: sh ${script}`);
+    const again = await readFile(script, 'utf8');
+    assert.match(again, new RegExp(`--session-id ${first.session.sessionId} `), 'no transcript to resume, so the same id starts afresh');
+    assert.doesNotMatch(again, /first\.md/, 'a restart does not repeat the setup message');
   } finally {
     if (config === undefined) delete process.env['CLAUDE_CONFIG_DIR'];
     else process.env['CLAUDE_CONFIG_DIR'] = config;
@@ -113,7 +118,7 @@ test('the communication session is started once, kept while it runs, and resumed
   }
 });
 
-test('notices reach the communication session only while it is idle, once each', async () => {
+test('notices reach the communication session once it has been idle a minute, once each', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
   try {
     const manifest = manifestIn(dir);
@@ -124,13 +129,23 @@ test('notices reach the communication session only while it is idle, once each',
     await postInbox(docs, 'q:j1:1', 'work on a asks: which base?', new Date('2026-12-15T10:00:00Z'));
     await postInbox(docs, 'q:j1:1', 'the same notice again', new Date('2026-12-15T10:00:01Z'));
     await postInbox(docs, 'm:j2:1', 'monitor done:\nre-ran b', new Date('2026-12-15T10:00:02Z'));
+    const quiet: { idleSince?: number } = {};
+    const at = (seconds: number): Date => new Date(Date.parse('2026-12-15T10:01:00Z') + seconds * 1000);
     herdr.status = 'working';
-    assert.equal(await deliverInbox(deps), 0);
+    assert.equal(await deliverInbox(deps, quiet, at(0)), 0);
     herdr.status = 'idle';
-    assert.equal(await deliverInbox(deps), 2);
+    assert.equal(await deliverInbox(deps, quiet, at(30)), 0, 'idle, but perhaps the person is typing');
+    herdr.status = 'working';
+    assert.equal(await deliverInbox(deps, quiet, at(60)), 0);
+    herdr.status = 'idle';
+    assert.equal(await deliverInbox(deps, quiet, at(90)), 0, 'busy in between: the quiet minute starts again');
+    assert.equal(await deliverInbox(deps, quiet, at(150)), 2);
     assert.deepEqual(herdr.typed, ['p7: operator: work on a asks: which base? | monitor done: re-ran b']);
     assert.ok((await docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).every((item) => item.value.deliveredAt));
-    assert.equal(await deliverInbox(deps), 0);
+    await postInbox(docs, 'm:j3:1', 'monitor done: one more', at(151));
+    assert.equal(await deliverInbox(deps, quiet, at(180)), 0, 'after a delivery it waits for quiet again');
+    assert.equal(await deliverInbox(deps, quiet, at(250)), 1);
+    assert.equal(herdr.typed.length, 2);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -71,7 +71,7 @@ keeps a **communication session** open there - a Claude session in a herdr tab n
 event: a job that failed after its retries, a job queued past `stuckAfter`, or an event raised with
 `operator event`. The monitor is the operation `monitor` of the reserved workflow `root`, so its
 runs are ordinary jobs (`operator jobs`). Questions runs ask and the monitor's outcomes reach the
-communication session as notices once it is idle. The design: [root sessions](root-sessions.md).
+communication session as notices once it has been idle for a minute. The design: [root sessions](root-sessions.md).
 `root` needs `herdr.workspace`, and no workflow may be named `root`.
 
 | Key | Type | Default | Meaning |

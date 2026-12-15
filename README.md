@@ -315,7 +315,8 @@ pools:
   five minutes), and reopens the tab when it is gone. Its instructions are the runtime's
   `templates/root/communication.md` and the project's own file. Notices for the person - a question
   a run asks (`needs-input`) and what the monitor did - are typed into it as one message starting
-  `operator:` once it is idle.
+  `operator:` once it has been idle for a minute, so a notice rarely lands in a message the person
+  is still writing.
 - **Monitor.** A job that fails after its retries, or one queued longer than `stuckAfter`, queues
   one run of the operation `monitor` in the reserved workflow `root` with the event as its input;
   `operator event <name>` raises one by hand or from a script. Each run is a fresh Claude session in

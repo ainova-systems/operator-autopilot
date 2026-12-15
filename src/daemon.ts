@@ -203,6 +203,8 @@ export class Daemon {
   private lastSlotPass = 0;
   private lastExtrasRead = 0;
   private rootWarned = false;
+  /** Since when the communication session has read idle, for notice delivery. */
+  private readonly rootQuiet: { idleSince?: number } = {};
   /** The on-demand slots as the state last recorded them. */
   private extraSlots: ExtraSlot[] = [];
 
@@ -508,7 +510,7 @@ export class Daemon {
     if (await this.herdr.available()) {
       this.rootWarned = false;
       await ensureCommunication(deps, { now });
-      await deliverInbox(deps, now);
+      await deliverInbox(deps, this.rootQuiet, now);
     } else if (!this.rootWarned) {
       this.log.warn('herdr is not reachable; the communication session waits for it');
       this.rootWarned = true;
