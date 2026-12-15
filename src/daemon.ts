@@ -571,7 +571,7 @@ export class Daemon {
    * never made its directory, so only its record goes, and the job meant for it fails: no other slot
    * is its to take. Undefined when the member may run; a string when it should wait a moment.
    */
-  private async adoptExtraSlot(pool: string, member: WorkspaceMember): Promise<string | { fail: string } | undefined> {
+  private async adoptExtraSlot(pool: string, member: WorkspaceMember, job: JobRecord): Promise<string | { fail: string } | undefined> {
     const extra = this.extraSlots.find((slot) => slot.pool === pool && slot.name === member.name);
     if (!extra || extra.adoptedAt) return undefined;
     const declared = [...this.manifest.pools.values()].flatMap((other) => other.kind === 'workspaces'
@@ -584,7 +584,12 @@ export class Daemon {
       await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, key);
       await this.readExtraSlots();
       this.log.error('refused an on-demand slot: its directory is another slot\'s', { pool, member: member.name, cwd: member.cwd, holder });
-      return { fail: `on-demand slot ${member.name} was refused: its directory ${member.cwd} is ${holder}'s; add another slot for this task` };
+      const reason = `on-demand slot ${member.name} was refused: its directory ${member.cwd} is ${holder}'s; add another slot for this task`;
+      // Every other job waiting for it fails too: no slot is left that could serve them.
+      for (const other of await this.jobs.list('queued')) {
+        if (other.id !== job.id && other.member === member.name && this.manifest.workflows.get(other.workflow)?.operations.get(other.operation)?.pool === pool) await this.finishWithoutRun(other, 'failed', reason);
+      }
+      return { fail: reason };
     }
     const adoptedAt = new Date().toISOString();
     if (!(await updateExtraSlot(this.backend.docs, pool, member.name, (current) => ({ ...current, adoptedAt })))) return { fail: `on-demand slot ${member.name} was removed before its task started` };
@@ -603,7 +608,7 @@ export class Daemon {
    * starts from the current base with no other task's files. Answers why the run waits, if it must.
    */
   private async prepareSlot(pool: string, member: WorkspaceMember, job: JobRecord): Promise<string | { fail: string } | undefined> {
-    const adoption = await this.adoptExtraSlot(pool, member);
+    const adoption = await this.adoptExtraSlot(pool, member, job);
     if (adoption) return adoption;
     try {
       if ((await ensureWorktree(this.manifest.root, member.cwd)) === 'created') this.log.info('created the slot\'s worktree', { pool, member: member.name, cwd: member.cwd });

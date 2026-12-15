@@ -222,7 +222,9 @@ test('on-demand slots given one directory: the first one used keeps it, a job fo
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'tidy', subject: 'task-mx1', input: {}, member: 'mx1', trigger: { id: 's1', name: 'test', kind: 'manual' } });
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'tidy', 'task-mx1')).some((job) => job.status === 'done'));
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'tidy', subject: 'task-mx2', input: {}, member: 'mx2', trigger: { id: 's2', name: 'test', kind: 'manual' } });
-  await pollUntil(daemon, async () => (await jobsBy(daemon, 'tidy', 'task-mx2'))[0]?.status === 'failed');
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'tidy', subject: 'task-mx2', input: {}, member: 'mx2', trigger: { id: 's3', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'tidy', 'task-mx2')).every((job) => job.status === 'failed'));
+  assert.equal((await jobsBy(daemon, 'tidy', 'task-mx2')).length, 2, 'both jobs for the refused slot failed');
   assert.match((await jobsBy(daemon, 'tidy', 'task-mx2'))[0]?.outcome?.failure?.reason ?? '', /was refused: its directory .* is managed\/mx1's/);
   assert.ok((await jobsBy(daemon, 'monitor')).some((job) => job.subject === 'task-mx2'), 'the monitor hears of it');
   // mx3 never ran: asked to go, only its record goes.
