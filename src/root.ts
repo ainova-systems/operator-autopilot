@@ -117,7 +117,8 @@ async function rootTab(deps: RootDeps): Promise<HerdrTab> {
  */
 export async function ensureCommunication(deps: RootDeps, options: { first?: string; now?: Date } = {}): Promise<{ session: RootSession; action: 'running' | 'restarted' | 'started' | 'unreachable' }> {
   const now = options.now ?? new Date();
-  const record = (await deps.docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication'))?.value;
+  const stored = await deps.docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication');
+  const record = stored?.value;
   const dir = join(deps.manifest.runtime.stateDir, 'root');
   await mkdir(dir, { recursive: true });
   const systemFile = join(dir, 'communication.md');
@@ -129,9 +130,10 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
     if (state === 'shell') {
       if (now.getTime() - Date.parse(record.restartedAt ?? record.startedAt) < RESTART_EVERY_MS) return { session: record, action: 'running' };
       const resume = claudeSessionExists(deps.manifest.root, record.sessionId, process.env) === true;
-      await deps.herdr.runInPane(record.paneId, await startLine(deps.manifest, dir, { id: record.sessionId, resume }, systemFile));
       const restarted = { ...record, restartedAt: now.toISOString() };
-      await deps.docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', restarted);
+      // Recorded before it starts, against the record as read: of two restarters, one types the command.
+      if ((await deps.docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', restarted, { etag: stored?.etag, missingIsConflict: true })) === 'conflict') return { session: record, action: 'running' };
+      await deps.herdr.runInPane(record.paneId, await startLine(deps.manifest, dir, { id: record.sessionId, resume }, systemFile));
       deps.log.info('the communication session had ended; started it again in its tab', { pane: record.paneId, resumed: resume });
       return { session: restarted, action: 'restarted' };
     }
@@ -147,14 +149,16 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
     await writeFile(firstFile, options.first);
   }
   const session: RootSession = { host: deps.host, workspaceId: tab.workspaceId, tabId: tab.tabId, paneId: tab.paneId, sessionId, startedAt: now.toISOString() };
-  // The first session is recorded once-only, before it starts: `operator init` and a daemon starting
-  // it at the same moment leave one session, and the loser closes the tab it opened.
-  if (!record && (await deps.docs.create(ROOT_SESSIONS_COLLECTION, 'communication', session)) === 'exists') {
+  // Recorded before it starts, and only over the record as read: `operator init` and a daemon starting
+  // or replacing it at the same moment leave one session, and the loser closes the tab it opened.
+  const written = record
+    ? (await deps.docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', session, { etag: stored?.etag, missingIsConflict: true })) === 'written'
+    : (await deps.docs.create(ROOT_SESSIONS_COLLECTION, 'communication', session)) !== 'exists';
+  if (!written) {
     await deps.herdr.closeTab(tab.tabId).catch(() => undefined);
     const winner = (await deps.docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication'))?.value;
     return { session: winner ?? session, action: 'running' };
   }
-  if (record) await deps.docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', session);
   await deps.herdr.runInPane(tab.paneId, await startLine(deps.manifest, dir, { id: sessionId, resume }, systemFile, firstFile));
   deps.log.info('started the communication session', { pane: tab.paneId, resumed: resume });
   return { session, action: 'started' };
@@ -167,6 +171,18 @@ export async function postInbox(docs: DocStore, key: string, text: string, now =
 
 /** How long the communication session must have read idle before a notice is typed into it. */
 export const QUIET_BEFORE_NOTICE_MS = 60_000;
+
+const INERT: Record<string, string> = { ';': ',', '&': '+', '|': '/', '`': '’', "'": '’', '"': '”', '$': '＄', '<': '‹', '>': '›', '(': '[', ')': ']', '\\': '/' };
+
+/**
+ * A notice as it is typed: one line, without the characters a shell reads as a separator, a
+ * substitution, a redirection or a quote. The session is checked to hold the pane first, but it can
+ * exit in the moment before the text arrives; then the shell reads `operator: ...`, a command that does
+ * not exist, and nothing in it runs.
+ */
+export function inert(text: string): string {
+  return text.replace(/\s+/g, ' ').replace(/[;&|`'"$<>()\\]/g, (char) => INERT[char] ?? ' ');
+}
 
 /**
  * Types the undelivered notices into the communication session as one message, only once its agent
@@ -190,7 +206,7 @@ export async function deliverInbox(deps: RootDeps, quiet: { idleSince?: number }
   const pending: typeof waiting = [];
   let message = 'operator:';
   for (const item of waiting) {
-    const next = `${message}${pending.length > 0 ? ' |' : ''} ${item.value.text.replace(/\s+/g, ' ')}`;
+    const next = `${message}${pending.length > 0 ? ' /' : ''} ${inert(item.value.text)}`;
     if (pending.length > 0 && next.length > MESSAGE_LIMIT) break;
     pending.push(item);
     message = next;

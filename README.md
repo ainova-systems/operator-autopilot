@@ -298,7 +298,7 @@ talks to the project and where the project watches itself. The design and its ru
 [docs/root-sessions.md](docs/root-sessions.md); every key is in [docs/manifest.md](docs/manifest.md#root-sessions).
 
 ```yaml
-primary: vm1                       # the host that runs the root and every job no host's workspace binds
+primary: vm1                       # the host that runs the root and every job no workspace pool binds
 herdr: { workspace: acme }
 root:
   instructions: operator/root.md   # the project's own: where tasks live, what the person decided
@@ -316,7 +316,8 @@ pools:
   `templates/root/communication.md` and the project's own file. Notices for the person - a question
   a run asks (`needs-input`) and what the monitor did - are typed into it as one message starting
   `operator:` once it has been idle for a minute, so a notice rarely lands in a message the person
-  is still writing.
+  is still writing. Only whole notices go into one message, only while the agent holds the pane, and
+  in a form a shell could run nothing from; delivery is at least once.
 - **Monitor.** A job that fails after its retries, or one queued longer than `stuckAfter`, queues
   one run of the operation `monitor` in the reserved workflow `root` with the event as its input;
   `operator event <name>` raises one by hand or from a script. Each run is a fresh Claude session in
@@ -324,9 +325,11 @@ pools:
   detached worktree, or asks the person (`needs-input`, answered with `operator trigger root answer`).
   Its runs are ordinary jobs, so `operator jobs` shows them.
 - **Managed slots.** A member with `worktree: true` is a detached, locked worktree of the root that
-  the runtime creates before its first run. When a run comes for another subject than the last, the
-  slot is checked out at the newest base and its `clean` paths removed - unless it holds uncommitted
-  changes or commits no branch has, which keeps it as it is and logs why.
+  the runtime creates before its first run, each in a directory of its own (`{name}` in a group's
+  `cwd`). When a run comes for another subject than the last, the slot is checked out at the newest
+  base and its `clean` paths removed - unless it holds uncommitted changes or commits no branch has,
+  which keeps it as it is and logs why. Only a worktree of this repository at its own top is ever
+  reset or removed, and a `clean` path never reaches out of it, a symlink included.
 - **On-demand slots.** `operator slot add <pool> --subject <s>` adds one more slot for one task, named
   after the pool's managed group (`wx1`, ...); `operator enqueue ... --member wx1` runs the task there.
   The slot's host removes it once no job is queued or running in it, no question waits on it and no
@@ -336,8 +339,9 @@ pools:
   keyed by subject: `{"hold": true}` and `{"priority": 10}` are what the starter discovery honours; a
   project's own discovery may honour more.
 - **Several hosts.** With hosts named, `primary` is required and runs the root, discovery and the
-  monitor; each host records what its running jobs are doing every minute, and
-  `operator activity --hosts` reads that on any host.
+  monitor, while a job for a workspace pool runs where its members are; each host records what its
+  running jobs are doing every minute, and `operator activity --hosts` reads that on any host. With
+  `primary` set and no host named, a daemon on any other host stays idle.
 
 ## Provider usage limits
 

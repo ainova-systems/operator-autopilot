@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ensureWorktree, removeWorktree, resetWorktree } from './worktrees.ts';
@@ -96,5 +96,28 @@ test('only a worktree of this repository at its own top is ever treated as a slo
     assert.equal(git(root, 'symbolic-ref', '--short', 'HEAD'), 'main', 'the main checkout keeps its branch');
     assert.equal(await ensureWorktree(root, slot), 'created');
     assert.equal(await ensureWorktree(root, slot), 'exists');
+  })();
+});
+
+test('a clean path never leads the removal out of the slot through a symlink', (t) => {
+  const { root, slot } = repository(t);
+  return (async () => {
+    // A committed `cache` link to a directory outside the checkout, and a clean path below it.
+    const outside = join(slot, '..', 'outside');
+    mkdirSync(join(outside, 'output'), { recursive: true });
+    writeFileSync(join(outside, 'output', 'keep.txt'), 'keep');
+    symlinkSync(outside, join(root, 'cache'));
+    git(root, 'add', 'cache');
+    git(root, 'commit', '--quiet', '-m', 'cache link');
+    git(root, 'push', '--quiet', 'origin', 'HEAD:main');
+    assert.equal(await ensureWorktree(root, slot), 'created');
+    await assert.rejects(resetWorktree(root, slot, ['cache/output']), /clean path cache\/output leads out of the slot/);
+    await assert.rejects(removeWorktree(root, slot, ['cache/output']), /leads out of the slot/);
+    assert.equal(readFileSync(join(outside, 'output', 'keep.txt'), 'utf8'), 'keep');
+    // A clean path that is itself a link is removed as a link.
+    symlinkSync(outside, join(slot, 'scratch'));
+    assert.deepEqual(await resetWorktree(root, slot, ['scratch']), { reset: true });
+    assert.equal(existsSync(join(slot, 'scratch')), false);
+    assert.equal(readFileSync(join(outside, 'output', 'keep.txt'), 'utf8'), 'keep');
   })();
 });

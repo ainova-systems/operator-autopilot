@@ -71,6 +71,8 @@ export interface JobRecord {
   notBefore?: string;
   /** Why a queued job has not started yet, e.g. a full pool. */
   waitingFor?: string;
+  /** The attempt already reported to the root's monitor as stuck in the queue. */
+  stuckReported?: number;
   /** The workspace member the job runs in, when its request named one. */
   member?: string;
   run?: JobRun;

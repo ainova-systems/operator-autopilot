@@ -313,3 +313,18 @@ workflows:
   assert.match(problemsOf(text('w1: { cwd: ., worktree: true }')), /w1\.cwd: a managed worktree is never the main checkout itself/);
   assert.equal(parseManifest(text("w1: { cwd: ../x, worktree: true, clean: ['Temp/', 'build/cache'] }"), '/repo/operator.yaml').manifest.pools.size, 1);
 });
+
+test('each managed worktree has a directory of its own', () => {
+  const text = (members: string): string => `
+contract: 1
+project: acme
+pools:
+  slot: { workspaces: { ${members} } }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`;
+  // Without {name}, a group's on-demand slots would share its permanent slot's directory.
+  assert.match(problemsOf(text("w: { count: 1, cwd: ../slot, worktree: true }")), /w\.cwd: a group of managed worktrees needs \{name\} in its cwd/);
+  assert.match(problemsOf(text('a: { cwd: ../x, worktree: true }, b: { cwd: ../x, worktree: true }')), /managed worktree .* is shared with another member/);
+  assert.equal(parseManifest(text("w: { count: 2, cwd: '../slot-{name}', worktree: true }"), '/repo/operator.yaml').manifest.pools.size, 1);
+});

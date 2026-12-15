@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -63,6 +63,23 @@ export async function assertSlotWorktree(root: string, cwd: string): Promise<voi
   if (common !== rootCommon) throw new Error(`${cwd} belongs to another repository`);
 }
 
+/**
+ * Removes a `clean` path of the slot. The directory it sits in must resolve inside the slot, so a
+ * symlink in the path never leads the removal out of it; a symlink at the path itself is removed as
+ * a link, not followed.
+ */
+async function removeInside(cwd: string, path: string): Promise<void> {
+  const target = join(cwd, path);
+  let present = true;
+  try { lstatSync(target); } catch { present = false; }
+  if (!present) return;
+  const top = realpathSync(cwd);
+  const parent = realpathSync(dirname(target));
+  const inside = relative(top, parent);
+  if (inside.startsWith('..') || resolve(top, inside) !== parent || inside.split(sep).includes('.git')) throw new Error(`clean path ${path} leads out of the slot`);
+  await rm(target, { recursive: true, force: true });
+}
+
 /** Creates the slot's locked worktree of the main checkout unless it exists; an existing one must be a worktree of it. */
 export async function ensureWorktree(root: string, cwd: string): Promise<'exists' | 'created'> {
   if (existsSync(cwd)) { await assertSlotWorktree(root, cwd); return 'exists'; }
@@ -80,7 +97,7 @@ export async function resetWorktree(root: string, cwd: string, clean: string[]):
   await assertSlotWorktree(root, cwd);
   const loses = await wouldLoseWork(cwd, clean);
   if (loses) return { reset: false, reason: loses };
-  for (const path of clean) await rm(join(cwd, path), { recursive: true, force: true });
+  for (const path of clean) await removeInside(cwd, path);
   await git(cwd, ['checkout', '--quiet', '--detach', await baseRevision(root)]);
   return { reset: true };
 }
@@ -94,7 +111,7 @@ export async function removeWorktree(root: string, cwd: string, clean: string[] 
   await assertSlotWorktree(root, cwd);
   const loses = await wouldLoseWork(cwd, clean);
   if (loses) return { removed: false, reason: loses };
-  for (const path of clean) await rm(join(cwd, path), { recursive: true, force: true });
+  for (const path of clean) await removeInside(cwd, path);
   await gitOk(root, ['worktree', 'unlock', cwd]);
   await git(root, ['worktree', 'remove', cwd]);
   return { removed: true };

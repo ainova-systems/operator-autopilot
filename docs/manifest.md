@@ -25,7 +25,7 @@ Conventions:
 | `state` | mapping | | [State](#state). |
 | `runtime` | mapping | | [Runtime](#runtime). |
 | `herdr` | mapping | | [herdr](#herdr). |
-| `primary` | host name | none | The host that runs the root sessions and every job no workspace pool binds, such as discovery and the monitor; a job for a workspace pool runs where its members are. Required with `root` once any member names a `host`, and then one of the declared hosts. With no host named, a daemon on another host still runs the jobs but not the root ([root sessions](root-sessions.md#several-hosts)). |
+| `primary` | host name | none | The host that runs the root sessions and every job no workspace pool binds, such as discovery and the monitor; a job for a workspace pool runs where its members are. Required with `root` once any member names a `host`, and then one of the declared hosts. With no host named, a daemon on any other host stays idle ([root sessions](root-sessions.md#several-hosts)). |
 | `root` | mapping | none | [Root sessions](#root-sessions): the person's communication session and the monitor. |
 | `pools` | mapping of name to pool | `{}` | [Pools](#pools). |
 | `workflows` | mapping of name to workflow | required, at least one | [Workflows](#workflows). |

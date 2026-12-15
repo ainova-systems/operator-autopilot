@@ -85,9 +85,10 @@ A project may add a session later - a separate quality reviewer, for example - w
 
 ## Several hosts
 
-- `primary: <host>` names the host that runs the root sessions and every job no host's workspace
+- `primary: <host>` names the host that runs the root sessions and every job no workspace pool
   binds, discovery and the monitor included. Other hosts are **workers**: they run only their own slots, and their main
-  checkout is just the base of those worktrees.
+  checkout is just the base of those worktrees. With `primary` set and no host named, a daemon on any
+  other host stays idle.
 - Work reaches a worker through the shared state, as it does today: a job for a worker's slot is
   that host's daemon to start, and its result, waits and status come back the same way. The code
   host is never the channel between hosts.

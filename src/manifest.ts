@@ -284,7 +284,12 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
         if (worktree && memberCwd === root) reader.problem(`${memberPath}.cwd`, 'a managed worktree is never the main checkout itself');
         members.push({ name: one, cwd: memberCwd, herdr: fill(herdr) ?? one, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}) });
       }
+      // A group's members, and the on-demand slots made from it, each need a directory of their own.
+      if (worktree && count !== undefined && !cwd?.includes('{name}')) reader.problem(`${memberPath}.cwd`, 'a group of managed worktrees needs {name} in its cwd, so each slot has its own directory');
       if (worktree && count !== undefined) groups.push({ prefix: member, ...(cwd ? { cwd } : {}), ...(herdr ? { herdr } : {}), ...(host ? { host } : {}), worktree });
+    }
+    for (const member of members) {
+      if (member.worktree && members.some((other) => other !== member && other.cwd === member.cwd)) reader.problem(`${path}.workspaces.${member.name}.cwd`, `managed worktree ${member.cwd} is shared with another member`);
     }
     pools.set(name, { kind: 'workspaces', name, members, ...(groups.length > 0 ? { groups } : {}) });
   }

@@ -163,3 +163,46 @@ test('with a primary, a job for a pool only a worker serves still runs on that w
   await pollUntil(vm2, async () => (await jobsBy(vm2, 'remote'))[0]?.status === 'done');
   assert.equal((await jobsBy(vm2, 'remote'))[0]?.run?.host, 'vm2');
 });
+
+test('with a primary and no host named, a daemon on another host stays idle', async () => {
+  const p = await project({ topLevel: 'primary: vm1' });
+  assert.equal(await p.daemon({ host: 'vm2' }).acquireLeader(), false, 'it would run discovery and the root off the primary');
+  assert.equal(await p.daemon({ host: 'vm1' }).acquireLeader(), true);
+});
+
+test('a job stuck in the queue is reported once per attempt, however long it stays', async () => {
+  const p = await project({
+    topLevel: `${ROOT}\nprimary: vm1`,
+    pools: '  host-slot:\n    workspaces:\n      h1: { host: vm1, cwd: . }\n  worker-slot:\n    workspaces:\n      r1: { host: vm2, cwd: . }\n',
+    extraOperations: "      remote: { kind: script, command: 'true', pool: worker-slot }",
+  });
+  fakeClaude(p.root, { status: 'done', message: 'looked at it' });
+  const vm1 = p.daemon({ host: 'vm1' });
+  assert.equal(await vm1.acquireLeader(), true);
+  const queued = await enqueue(vm1.jobs, { project: 'demo', workflow: 'demo', operation: 'remote', subject: 's', input: {}, trigger: { id: 'r1', name: 'test', kind: 'manual' } });
+  await vm1.poll(new Date(Date.now() + 2 * 3_600_000));
+  const monitors = await jobsBy(vm1, 'monitor');
+  assert.equal(monitors.length, 1);
+  assert.equal(monitors[0]?.input['event'], 'stuck');
+  // The monitor's job and the event marker both expire long before a job queued for weeks.
+  await p.backend.docs.delete('jobs', monitors[0]?.id ?? '');
+  for (const marker of await p.backend.docs.list('root-events')) await p.backend.docs.delete('root-events', marker.key);
+  await vm1.poll(new Date(Date.now() + 3 * 3_600_000));
+  assert.equal((await jobsBy(vm1, 'monitor')).length, 0, 'the attempt was reported already');
+  const job = await vm1.jobs.get(queued.id);
+  assert.equal(job?.stuckReported, 1);
+  assert.equal(job?.status, 'queued');
+});
+
+test('a job that fails before it starts reaches the monitor too', async () => {
+  const p = await project({ topLevel: ROOT });
+  fakeClaude(p.root, { status: 'noop' });
+  const daemon = p.daemon();
+  assert.equal(await daemon.acquireLeader(), true);
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'removed', subject: 'task-a', input: {}, trigger: { id: 'g1', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'monitor')).length > 0);
+  assert.equal((await jobsBy(daemon, 'removed'))[0]?.status, 'failed');
+  const [monitor] = await jobsBy(daemon, 'monitor');
+  assert.equal(monitor?.input['event'], 'failed');
+  assert.equal(monitor?.subject, 'task-a');
+});

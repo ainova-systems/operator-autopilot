@@ -277,6 +277,14 @@ export class Daemon {
 
   /** One attempt at the leader lease, serialised against other daemons on this host. */
   async acquireLeader(): Promise<boolean> {
+    // Without named hosts one daemon runs everything; with a primary named, it is the primary's.
+    if (this.hostScope === undefined && !this.dryRun && this.manifest.primary !== undefined && this.manifest.primary !== this.host) {
+      if (!this.offPrimaryWarned) {
+        this.offPrimaryWarned = true;
+        this.log.warn('this host is not the primary, and the manifest names no other hosts: this daemon stays idle', { primary: this.manifest.primary, host: this.host });
+      }
+      return false;
+    }
     await mkdir(this.manifest.runtime.stateDir, { recursive: true });
     const lockPath = join(this.manifest.runtime.stateDir, 'leader.lock');
     let lock;
@@ -498,9 +506,6 @@ export class Daemon {
     if (!this.dryRun && isRootHost(this.manifest, this.host) && now.getTime() - this.lastRootPass >= ROOT_PASS_MS) {
       this.lastRootPass = now.getTime();
       await this.rootPass(now).catch((error: unknown) => this.log.warn('the root pass failed; retrying later', { error: errorText(error) }));
-    } else if (this.manifest.rootSessions && this.hostScope === undefined && !this.offPrimaryWarned && !isRootHost(this.manifest, this.host)) {
-      this.offPrimaryWarned = true;
-      this.log.warn('the root sessions run only on the primary host; this daemon runs the jobs but not the root', { primary: this.manifest.primary, host: this.host });
     }
     if (!this.dryRun && now.getTime() - this.lastSlotPass >= SLOT_PASS_MS) {
       this.lastSlotPass = now.getTime();
@@ -525,9 +530,17 @@ export class Daemon {
     for (const job of await this.jobs.list('queued')) {
       if (job.workflow === ROOT_WORKFLOW) continue;
       if (job.notBefore && Date.parse(job.notBefore) > now.getTime()) continue;
+      if (job.stuckReported === job.attempt) continue;
       const since = Date.parse(job.history.findLast((entry) => entry.event === 'queued' || entry.event === 'interrupted' || entry.event === 'retry scheduled')?.at ?? job.createdAt);
       if (now.getTime() - since < monitor.stuckAfterMs) continue;
       const raised = await raiseEvent(this.jobs, this.manifest, { name: 'stuck', id: `stuck:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, 'queued', job.waitingFor), queuedSince: new Date(since).toISOString() } });
+      // Recorded on the job, so the attempt is reported once however long it stays queued.
+      await this.jobs.update(job.id, (current) => {
+        if (current.status !== 'queued' || current.attempt !== job.attempt) return undefined;
+        current.stuckReported = current.attempt;
+        addHistory(current, 'reported stuck', raised?.id);
+        return current;
+      });
       if (raised?.created) this.log.info('a job waits past root.monitor.stuckAfter; the monitor looks at it', { job: job.id, operation: job.operation, subject: job.subject, waitingFor: job.waitingFor });
     }
   }
@@ -1598,6 +1611,7 @@ export class Daemon {
   }
 
   private async finishWithoutRun(job: JobRecord, status: 'failed' | 'noop', message: string): Promise<void> {
+    if (status === 'failed') await this.afterEnd(job, status, message);
     await this.jobs.update(job.id, (current) => {
       if (current.status !== 'queued') return undefined;
       current.status = status;

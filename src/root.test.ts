@@ -3,11 +3,11 @@ import { strict as assert } from 'node:assert';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Herdr } from './herdr.ts';
+import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { JobStore } from './jobs.ts';
 import { createLogger } from './log.ts';
 import { parseManifest, type Manifest } from './manifest.ts';
-import { communicationScript, deliverInbox, ensureCommunication, isRootHost, postInbox, raiseEvent, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText, type InboxItem, type RootSession } from './root.ts';
+import { communicationScript, deliverInbox, ensureCommunication, inert, isRootHost, postInbox, raiseEvent, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText, type InboxItem, type RootSession } from './root.ts';
 import { createFileBackend } from './state/file.ts';
 import { absentHerdr } from './test-support/project.ts';
 
@@ -153,7 +153,7 @@ test('notices reach the communication session once it has been idle a minute, on
     herdr.status = 'idle';
     assert.equal(await deliverInbox(deps, quiet, at(90)), 0, 'busy in between: the quiet minute starts again');
     assert.equal(await deliverInbox(deps, quiet, at(150)), 2);
-    assert.deepEqual(herdr.typed, ['p7: operator: work on a asks: which base? | monitor done: re-ran b']);
+    assert.deepEqual(herdr.typed, ['p7: operator: work on a asks: which base? / monitor done: re-ran b']);
     assert.ok((await docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).every((item) => item.value.deliveredAt));
     await postInbox(docs, 'm:j3:1', 'monitor done: one more', at(151));
     assert.equal(await deliverInbox(deps, quiet, at(180)), 0, 'after a delivery it waits for quiet again');
@@ -181,6 +181,28 @@ test('two starters at once leave one communication session', async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('two starters replacing a lost session leave one, and a typed notice can run nothing in a shell', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
+  try {
+    const manifest = manifestIn(dir);
+    const docs = createFileBackend(join(dir, '.state'), manifest.state.namespace).docs;
+    const herdr = fakeHerdr();
+    herdr.workspace = 'w1';
+    herdr.atShell = async (paneId: string) => { if (paneId === 'p-lost') throw new HerdrRefusal('pane_not_found', 'no such pane'); return false; };
+    await docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', { host: 'host-a', workspaceId: 'w1', tabId: 't-lost', paneId: 'p-lost', sessionId: 's', startedAt: '2026-12-15T10:00:00Z' });
+    const deps = { manifest, docs, herdr, host: 'host-a', log };
+    const results = await Promise.all([ensureCommunication(deps), ensureCommunication(deps)]);
+    assert.deepEqual(results.map((result) => result.action).sort(), ['running', 'started']);
+    assert.equal(herdr.typed.length, 1, 'one session was started');
+    assert.equal(herdr.calls.filter((call) => call.startsWith('close ')).length, 1, 'the other tab was closed');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  const typed = inert('PR #12 asks: run `rm -rf x`; then $(id) > /tmp/f && echo "done" | tee (y)\nnext');
+  assert.doesNotMatch(typed, /[;&|`'"$<>()\\\n]/);
+  assert.match(typed, /^PR #12 asks: run ’rm -rf x’, then ＄\[id\] › \/tmp\/f \+\+ echo ”done” \/ tee \[y\]/);
 });
 
 test('notices are never typed into a shell, and a long batch leaves whole notices for the next message', async () => {
