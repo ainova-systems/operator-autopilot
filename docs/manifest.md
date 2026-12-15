@@ -25,6 +25,8 @@ Conventions:
 | `state` | mapping | | [State](#state). |
 | `runtime` | mapping | | [Runtime](#runtime). |
 | `herdr` | mapping | | [herdr](#herdr). |
+| `primary` | host name | none | The host that runs the root sessions and every job no host's workspace binds, such as discovery and the monitor. Required with `root` once any member names a `host`; it must be one of the declared hosts. Other hosts run only their own members ([root sessions](root-sessions.md#several-hosts)). |
+| `root` | mapping | none | [Root sessions](#root-sessions): the person's communication session and the monitor. |
 | `pools` | mapping of name to pool | `{}` | [Pools](#pools). |
 | `workflows` | mapping of name to workflow | required, at least one | [Workflows](#workflows). |
 
@@ -61,6 +63,26 @@ Where the runtime keeps jobs, waits, leases and claims.
 |---|---|---|---|
 | `herdr.workspace` | string | none | The herdr workspace for a `placement: herdr` run that holds no workspace pool member. A member's own `herdr` wins. |
 
+## Root sessions
+
+The root is the checkout that holds `operator.yaml`. With `root` set, the daemon on the primary host
+keeps a **communication session** open there - a Claude session in a herdr tab named
+`operator: root` of `herdr.workspace`, which the person talks to - and runs a **monitor** for each
+event: a job that failed after its retries, a job queued past `stuckAfter`, or an event raised with
+`operator event`. The monitor is the operation `monitor` of the reserved workflow `root`, so its
+runs are ordinary jobs (`operator jobs`). Questions runs ask and the monitor's outcomes reach the
+communication session as notices once it is idle. The design: [root sessions](root-sessions.md).
+`root` needs `herdr.workspace`, and no workflow may be named `root`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `root.instructions` | path | none | The project's own instructions for both root sessions: where tasks live, what discovery reads, what the person decided. Must exist. |
+| `root.args` | list of strings | `[]` | Extra Claude arguments for both root sessions, such as `['--permission-mode', 'auto']`. |
+| `root.model` | string | the CLI's | Passed as `--model` to both root sessions. |
+| `root.monitor` | mapping, `true` or `false` | on | `false` runs no monitor: failures and stuck jobs then reach nobody but the log. |
+| `root.monitor.stuckAfter` | duration | `2h` | A job queued this long without starting is reported to the monitor once per attempt. |
+| `root.monitor.timeout` | duration | `1h` | How long one monitor run may take. |
+
 ## Pools
 
 A pool is either a **limit pool**, a counted semaphore (Ainoflow Guard), or a **workspaces pool**,
@@ -83,12 +105,17 @@ A workspace member spec:
 | `herdr` | string | the member's name | The herdr workspace its runs open tabs in. |
 | `host` | name | every host | The one host whose daemon runs this member. A host's name is `OPERATOR_HOST` in its service's env file, else the machine's host name; it must be a valid name, so set `OPERATOR_HOST` where the host name has dots or capitals. Once any member names a host, each host runs its own daemon and places only its own members ([Several hosts](../README.md#several-hosts)). |
 | `count` | integer >= 1 | none | Make the key a prefix: `d: { count: 3 }` declares `d1`, `d2` and `d3`, and `{name}` in `cwd` and `herdr` stands for each member's name. |
+| `worktree` | boolean | `false` | The runtime manages the member's `cwd` as a detached, locked git worktree of the main checkout: it creates it before the first run, and when a run comes for another subject than the last, it checks out the newest base again and removes the `clean` paths - unless that would lose uncommitted changes or commits no branch holds, which keeps the worktree as it is and logs why. Needs `cwd`. A group with `count` and `worktree` is also the template `operator slot add` makes on-demand slots from (`<prefix>x1`, ...). |
+| `clean` | list of relative paths | `[]` | With `worktree: true`: paths removed when the member switches to another subject, such as a scratch directory git ignores. No `..`, no `.git`. |
 
 ```yaml
 pools:
   dev-slot:
     workspaces:
       w: { count: 3, cwd: '../acme-{name}', herdr: 'acme-{name}' }   # w1, w2, w3
+  managed-slot:
+    workspaces:
+      m: { count: 2, cwd: '../acme-{name}', herdr: acme, worktree: true, clean: [Temp] }
   codex-review: { limit: 2, perHost: true }
 ```
 

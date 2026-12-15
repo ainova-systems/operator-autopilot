@@ -69,3 +69,15 @@ test('a pane herdr no longer has is refused with its reason, which the daemon re
   const refusing = createHerdr(async () => { throw new HerdrRefusal('pane_not_found', 'refused: pane_not_found'); });
   await assert.rejects(refusing.agentStatus('wA:p9'), (error: unknown) => error instanceof HerdrRefusal && error.reason === 'pane_not_found');
 });
+
+test('a workspace herdr creates answers with its first tab and pane', async () => {
+  const calls: string[][] = [];
+  const herdr = createHerdr(async (args) => {
+    calls.push(args);
+    return JSON.stringify({ result: { type: 'workspace_created', workspace: { workspace_id: 'w7', label: 'acme' }, tab: { tab_id: 'w7:t1' }, root_pane: { pane_id: 'w7:p1', tab_id: 'w7:t1' } } });
+  });
+  assert.deepEqual(await herdr.createWorkspace?.('/work/acme', 'acme'), { workspaceId: 'w7', tabId: 'w7:t1', paneId: 'w7:p1' });
+  assert.deepEqual(calls[0], ['workspace', 'create', '--cwd', '/work/acme', '--label', 'acme', '--no-focus']);
+  const empty = createHerdr(async () => JSON.stringify({ result: { type: 'workspace_created' } }));
+  await assert.rejects(empty.createWorkspace?.('/work/acme', 'acme') ?? Promise.resolve(), /returned no workspace or pane/);
+});

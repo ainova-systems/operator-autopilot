@@ -42,9 +42,10 @@ export interface TestProject {
 
 /**
  * Copies the demo fixture into a temporary directory with a file state backend and a fast poll.
- * `extra` is appended to the demo workflow's operations block.
+ * `extraOperations` is appended to the demo workflow's operations block, `pools` to its pools, and
+ * `topLevel` to the manifest's top level.
  */
-export async function createTestProject(options: { extraOperations?: string; pools?: string } = {}): Promise<TestProject> {
+export async function createTestProject(options: { extraOperations?: string; pools?: string; topLevel?: string } = {}): Promise<TestProject> {
   const root = await mkdtemp(join(tmpdir(), 'operator-test-'));
   await cp(FIXTURE, root, { recursive: true, filter: (source) => !source.includes(`${join('demo', 'data')}`) || source.endsWith('data') });
   const data = join(root, 'data');
@@ -53,7 +54,8 @@ export async function createTestProject(options: { extraOperations?: string; poo
     .replace(/state:\n {2}provider: ainoflow\n {2}namespace: op-demo/, `state:\n  provider: file\n  dir: ${join(root, '.state')}`)
     .replace(/runtime:\n {2}tick: 2s\n {2}poll: 2s\n {2}leaseTtl: 60s/, `runtime:\n  stateDir: ${join(root, '.runtime')}\n  tick: 100ms\n  poll: 100ms\n  leaseTtl: 6s`)
     .replace('  checks: { limit: 1, slotTtl: 30m }', `  checks: { limit: 1, slotTtl: 30m }\n${options.pools ?? ''}`)
-    .replace(/      answered: \{[^\n]*\}/, (line) => `${line}\n${options.extraOperations ?? ''}`);
+    .replace(/      answered: \{[^\n]*\}/, (line) => `${line}\n${options.extraOperations ?? ''}`)
+    .concat(options.topLevel ? `\n${options.topLevel}\n` : '');
   const manifestPath = join(root, 'operator.yaml');
   await writeFile(manifestPath, text);
   const { manifest } = parseManifest(text, manifestPath);

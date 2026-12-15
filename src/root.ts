@@ -1,0 +1,199 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { claudeSessionExists } from './claude-session.ts';
+import type { JsonObject } from './contract.ts';
+import { HerdrRefusal, shellQuote, type Herdr, type HerdrTab } from './herdr.ts';
+import { enqueue, type JobRecord, type JobStore } from './jobs.ts';
+import { errorText, type Logger } from './log.ts';
+import { MONITOR_OPERATION, namesHosts, packageFile, ROOT_WORKFLOW, type Manifest } from './manifest.ts';
+import type { DocStore } from './state/types.ts';
+
+/** The root's long-lived sessions, by role: `communication`, the person's chat. */
+export const ROOT_SESSIONS_COLLECTION = 'root-sessions';
+/** Notices for the person, delivered into the communication session when it is idle. */
+export const ROOT_INBOX_COLLECTION = 'root-inbox';
+const INBOX_TTL_MS = 14 * 86_400_000;
+/** A communication session that ended is started again at most this often. */
+const RESTART_EVERY_MS = 5 * 60_000;
+const NOTICE_LIMIT = 400;
+const MESSAGE_LIMIT = 1_500;
+const ROOT_TAB = 'operator: root';
+
+export interface RootSession {
+  host: string;
+  workspaceId: string;
+  tabId: string;
+  paneId: string;
+  sessionId: string;
+  startedAt: string;
+  restartedAt?: string;
+}
+
+export interface InboxItem { text: string; createdAt: string; deliveredAt?: string }
+
+/** Whether this host runs the root sessions: the primary, or the only host when none is named. */
+export function isRootHost(manifest: Manifest, host: string): boolean {
+  return manifest.rootSessions !== undefined && (!namesHosts(manifest) || manifest.primary === host);
+}
+
+function fill(template: string, manifest: Manifest): string {
+  const values: Record<string, string> = {
+    project: manifest.project,
+    root: manifest.root,
+    manifest: manifest.path,
+    instructions: manifest.rootSessions?.instructions ?? '(none yet: the setup writes them and names them under root.instructions)',
+    monitor: manifest.rootSessions?.monitor ? 'on' : 'off',
+  };
+  return template.replace(/\{\{([a-z]+)\}\}/g, (whole, name: string) => values[name] ?? whole);
+}
+
+/** A root instruction file of the package, with the project's values filled in. */
+export function rootText(manifest: Manifest, name: 'communication' | 'setup'): string {
+  return fill(readFileSync(packageFile('templates', 'root', `${name}.md`), 'utf8'), manifest);
+}
+
+/** The shell command that starts (or resumes) the communication session in its pane. */
+export function communicationCommand(manifest: Manifest, session: { id: string; resume: boolean }, systemFile: string, firstFile?: string): string {
+  const spec = manifest.rootSessions;
+  const argv = [
+    'env', `OPERATOR_MANIFEST=${manifest.path}`, 'claude',
+    ...(session.resume ? ['--resume', session.id] : ['--session-id', session.id]),
+    ...(spec?.model ? ['--model', spec.model] : []),
+    ...(spec?.args ?? []),
+    '--append-system-prompt',
+  ];
+  return `${argv.map(shellQuote).join(' ')} "$(cat ${shellQuote(systemFile)})"${firstFile ? ` "$(cat ${shellQuote(firstFile)})"` : ''}`;
+}
+
+type PaneState = 'agent' | 'shell' | 'gone' | 'unreachable';
+
+async function paneState(herdr: Herdr, paneId: string): Promise<PaneState> {
+  try {
+    const atShell = await herdr.atShell(paneId);
+    return atShell === true ? 'shell' : 'agent';
+  } catch (error) {
+    if (error instanceof HerdrRefusal && /not_found/.test(error.reason)) return 'gone';
+    return 'unreachable';
+  }
+}
+
+export interface RootDeps {
+  manifest: Manifest;
+  docs: DocStore;
+  herdr: Herdr;
+  host: string;
+  log: Logger;
+}
+
+/** A new tab for the session in the root's herdr workspace; a workspace made for it lends its first tab. */
+async function rootTab(deps: RootDeps): Promise<HerdrTab> {
+  const label = deps.manifest.herdr.workspace ?? deps.manifest.project;
+  const found = await deps.herdr.findWorkspace(label);
+  if (found) return deps.herdr.createTab(found, deps.manifest.root, ROOT_TAB);
+  if (!deps.herdr.createWorkspace) throw new Error(`herdr workspace ${label} does not exist`);
+  return deps.herdr.createWorkspace(deps.manifest.root, label);
+}
+
+/**
+ * Keeps the communication session running on this host: resumes its Claude session in its tab when it
+ * ended there, and opens a new tab when the tab is gone. `first` is the opening message of a session
+ * that starts fresh; a resumed one continues its conversation.
+ */
+export async function ensureCommunication(deps: RootDeps, options: { first?: string; now?: Date } = {}): Promise<{ session: RootSession; action: 'running' | 'restarted' | 'started' | 'unreachable' }> {
+  const now = options.now ?? new Date();
+  const record = (await deps.docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication'))?.value;
+  const dir = join(deps.manifest.runtime.stateDir, 'root');
+  await mkdir(dir, { recursive: true });
+  const systemFile = join(dir, 'communication.md');
+  await writeFile(systemFile, rootText(deps.manifest, 'communication'));
+  if (record && record.host === deps.host) {
+    const state = await paneState(deps.herdr, record.paneId);
+    if (state === 'unreachable') return { session: record, action: 'unreachable' };
+    if (state === 'agent') return { session: record, action: 'running' };
+    if (state === 'shell') {
+      if (now.getTime() - Date.parse(record.restartedAt ?? record.startedAt) < RESTART_EVERY_MS) return { session: record, action: 'running' };
+      const resume = claudeSessionExists(deps.manifest.root, record.sessionId, process.env) === true;
+      await deps.herdr.runInPane(record.paneId, communicationCommand(deps.manifest, { id: record.sessionId, resume }, systemFile));
+      const restarted = { ...record, restartedAt: now.toISOString() };
+      await deps.docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', restarted);
+      deps.log.info('the communication session had ended; started it again in its tab', { pane: record.paneId, resumed: resume });
+      return { session: restarted, action: 'restarted' };
+    }
+  }
+  const tab = await rootTab(deps);
+  await deps.herdr.setTitle(tab.paneId, ROOT_TAB).catch(() => undefined);
+  const previous = record?.sessionId;
+  const resume = previous !== undefined && claudeSessionExists(deps.manifest.root, previous, process.env) === true;
+  const sessionId = resume && previous ? previous : randomUUID();
+  let firstFile: string | undefined;
+  if (!resume && options.first) {
+    firstFile = join(dir, 'first.md');
+    await writeFile(firstFile, options.first);
+  }
+  await deps.herdr.runInPane(tab.paneId, communicationCommand(deps.manifest, { id: sessionId, resume }, systemFile, firstFile));
+  const session: RootSession = { host: deps.host, workspaceId: tab.workspaceId, tabId: tab.tabId, paneId: tab.paneId, sessionId, startedAt: now.toISOString() };
+  await deps.docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', session);
+  deps.log.info('started the communication session', { pane: tab.paneId, resumed: resume });
+  return { session, action: 'started' };
+}
+
+/** Leaves a notice for the person; the same key twice is one notice. */
+export async function postInbox(docs: DocStore, key: string, text: string, now = new Date()): Promise<void> {
+  await docs.create<InboxItem>(ROOT_INBOX_COLLECTION, key, { text: text.length > NOTICE_LIMIT ? `${text.slice(0, NOTICE_LIMIT - 1)}…` : text, createdAt: now.toISOString() }, INBOX_TTL_MS);
+}
+
+/**
+ * Types the undelivered notices into the communication session as one message, only while its agent
+ * is idle, so nothing lands in the middle of what the person is doing there.
+ */
+export async function deliverInbox(deps: RootDeps, now = new Date()): Promise<number> {
+  const record = (await deps.docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication'))?.value;
+  if (!record || record.host !== deps.host) return 0;
+  const pending = (await deps.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).filter((item) => !item.value.deliveredAt).sort((a, b) => a.value.createdAt.localeCompare(b.value.createdAt));
+  if (pending.length === 0) return 0;
+  const status = await deps.herdr.agentStatus(record.paneId).catch(() => undefined);
+  if (status !== 'idle' && status !== 'done') return 0;
+  let message = `operator: ${pending.map((item) => item.value.text.replace(/\s+/g, ' ')).join(' | ')}`;
+  if (message.length > MESSAGE_LIMIT) message = `${message.slice(0, MESSAGE_LIMIT - 40)}… (more: operator state list ${ROOT_INBOX_COLLECTION})`;
+  await deps.herdr.runInPane(record.paneId, message);
+  for (const item of pending) {
+    await deps.docs.replace(ROOT_INBOX_COLLECTION, item.key, { ...item.value, deliveredAt: now.toISOString() }, { ttlMs: INBOX_TTL_MS }).catch((error: unknown) => {
+      deps.log.warn('could not mark a delivered notice; it may be delivered again', { notice: item.key, error: errorText(error) });
+    });
+  }
+  deps.log.info('delivered notices to the communication session', { count: pending.length });
+  return pending.length;
+}
+
+/** What a monitor run reads about the job an event concerns. */
+export function jobSummary(job: JobRecord, status: string, message?: string): JsonObject {
+  return {
+    id: job.id,
+    workflow: job.workflow,
+    operation: job.operation,
+    subject: job.subject,
+    status,
+    attempt: job.attempt,
+    ...(job.member ? { member: job.member } : {}),
+    ...(job.run?.host ? { host: job.run.host } : {}),
+    ...(message ? { message } : {}),
+  };
+}
+
+/**
+ * Queues one monitor run for an event. `id` makes it once-only: the same event raised again, by a
+ * restarted daemon say, is the same job. Undefined when the project runs no monitor.
+ */
+export async function raiseEvent(jobs: JobStore, manifest: Manifest, event: { name: string; id: string; subject: string; detail: JsonObject }): Promise<{ id: string; created: boolean } | undefined> {
+  if (!manifest.rootSessions?.monitor) return undefined;
+  return enqueue(jobs, {
+    project: manifest.project,
+    workflow: ROOT_WORKFLOW,
+    operation: MONITOR_OPERATION,
+    subject: event.subject,
+    input: { event: event.name, ...event.detail },
+    trigger: { id: `event:${event.id}`, name: event.name, kind: 'event' },
+  });
+}

@@ -1,0 +1,77 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+
+async function git(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await run('git', ['-C', cwd, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+  return stdout.trim();
+}
+
+async function gitOk(cwd: string, args: string[]): Promise<boolean> {
+  try { await git(cwd, args); return true; } catch { return false; }
+}
+
+/**
+ * The revision a slot starts from: the branch the main checkout holds, as its remote has it when there
+ * is one. The remote branch is fetched first, so a new or reset slot starts from the current state.
+ */
+export async function baseRevision(root: string): Promise<string> {
+  let branch: string | undefined;
+  try { branch = await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']); } catch { branch = undefined; }
+  if (!branch) return git(root, ['rev-parse', 'HEAD']);
+  if (await gitOk(root, ['remote', 'get-url', 'origin'])) {
+    await gitOk(root, ['fetch', '--quiet', 'origin', branch]);
+    if (await gitOk(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`])) return `origin/${branch}`;
+  }
+  return branch;
+}
+
+/**
+ * Why leaving the worktree's current state would lose work, or undefined when nothing would be lost:
+ * changes not committed, or commits no branch and no remote branch holds. Files under the `clean`
+ * paths are scratch the slot discards anyway, so they are not work.
+ */
+export async function wouldLoseWork(cwd: string, clean: string[] = []): Promise<string | undefined> {
+  if ((await git(cwd, ['status', '--porcelain', '--', '.', ...clean.map((path) => `:(exclude)${path}`)])) !== '') return 'it has uncommitted changes';
+  const stray = await git(cwd, ['rev-list', '-n', '1', 'HEAD', '--not', '--branches', '--remotes']);
+  return stray === '' ? undefined : 'it has commits no branch holds';
+}
+
+/** Creates the slot's locked worktree of the main checkout unless its directory exists. */
+export async function ensureWorktree(root: string, cwd: string): Promise<'exists' | 'created'> {
+  if (existsSync(cwd)) return 'exists';
+  await mkdir(dirname(cwd), { recursive: true });
+  await git(root, ['worktree', 'add', '--quiet', '--lock', '--detach', cwd, await baseRevision(root)]);
+  return 'created';
+}
+
+/**
+ * Returns the slot to the base revision for its next task and removes its `clean` paths. Nothing is
+ * touched when that would lose work: the answer says why, and the next task finds the slot as it was.
+ */
+export async function resetWorktree(root: string, cwd: string, clean: string[]): Promise<{ reset: boolean; reason?: string }> {
+  if (!existsSync(cwd)) return { reset: false, reason: 'it does not exist' };
+  const loses = await wouldLoseWork(cwd, clean);
+  if (loses) return { reset: false, reason: loses };
+  for (const path of clean) await rm(join(cwd, path), { recursive: true, force: true });
+  await git(cwd, ['checkout', '--quiet', '--detach', await baseRevision(root)]);
+  return { reset: true };
+}
+
+/** Removes the slot's worktree, unless that would lose work. Its branches stay in the repository. */
+export async function removeWorktree(root: string, cwd: string, clean: string[] = []): Promise<{ removed: boolean; reason?: string }> {
+  if (!existsSync(cwd)) {
+    await gitOk(root, ['worktree', 'prune']);
+    return { removed: true };
+  }
+  const loses = await wouldLoseWork(cwd, clean);
+  if (loses) return { removed: false, reason: loses };
+  for (const path of clean) await rm(join(cwd, path), { recursive: true, force: true });
+  await gitOk(root, ['worktree', 'unlock', cwd]);
+  await git(root, ['worktree', 'remove', cwd]);
+  return { removed: true };
+}

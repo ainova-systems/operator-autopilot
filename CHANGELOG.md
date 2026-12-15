@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- A project can have a root (`root:` in `operator.yaml`, design in `docs/root-sessions.md`): the daemon keeps a Claude communication session open in the main checkout for the person to talk to, types the questions runs ask and the monitor's outcomes into it once it is idle, and runs a fresh monitor session for each job that failed after its retries, each job queued past `root.monitor.stuckAfter`, and each event `operator event` raises.
+- `operator init` sets up a repository: it checks what the project needs, writes a starter manifest, a file-based discovery that honours the root's `hold` and `priority` directives, and the root's instructions where none exist, and starts the communication session with fitting the workflow to the repository as its first task.
+- A workspace member with `worktree: true` is a worktree the runtime creates before its first run and resets to the newest base, its `clean` paths removed, when its next task is another subject's - never when that would lose work.
+- `operator slot add <pool> --subject <s>` adds an on-demand slot for one task; its host removes it once nothing works in it any more.
+- `primary: <host>` runs the root and every job no host's workspace binds; each host records what its running jobs are doing, read with `operator activity --hosts`.
+
 ## [0.12.0] - 2026-12-15
 
 - `operator activity [dir]` reports what works in a directory on this host: the herdr panes there with their agent, status and session, the newest Claude sessions started there with when each last wrote, and the last message of the newest. A script can tell a slot where a person still talks to a session from one nobody has touched for hours.

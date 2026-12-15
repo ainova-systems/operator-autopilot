@@ -1,0 +1,47 @@
+# Written by `operator init`: a starter the project's setup adapts. Every key is documented in the
+# Operator repository's docs/manifest.md.
+contract: 1
+project: __PROJECT__
+# AINOFLOW_API_KEY, the state backend's key, from a file only this user can read.
+envFile: ~/.config/operator/__PROJECT__.env
+envKeys: [AINOFLOW_API_KEY]
+# The host that runs the root sessions and discovery; others added later run only their own slots.
+primary: __HOST__
+herdr:
+  workspace: __PROJECT__
+# The root sessions: a communication session the person talks to, and a monitor for failures and
+# stuck jobs. Both read the project's own instructions.
+root:
+  instructions: operator/root.md
+  args: ['--permission-mode', 'auto']
+pools:
+  # Slots w1 and w2: worktrees of this checkout the runtime creates when first needed and resets when
+  # their task changes. `count` is how many stay; `operator slot add` makes one more for a single task.
+  slot:
+    workspaces:
+      w: { count: 2, cwd: '../__DIR__-{name}', herdr: __PROJECT__, worktree: true }
+workflows:
+  tasks:
+    triggers:
+      - { every: 5m, run: discover }
+      - { on: poke, run: discover }       # operator trigger tasks poke: look now
+    operations:
+      # Finds the work and asks for it; never does it. One pass at a time.
+      discover: { kind: script, command: node operator/discover.mjs, timeout: 2m, exclusive: true }
+      work:
+        kind: agent
+        engine: claude
+        pool: slot
+        placement: herdr
+        timeout: 2h
+        retries: 1
+        retryDelay: 15m
+        args: ['--permission-mode', 'auto']
+        prompt: >-
+          The operation input file {input} names a task under "input.task": the absolute path of a
+          task file in the project's main checkout. Read it, then do what it asks in this working
+          directory on a new branch from the freshly fetched base branch, push, and open a pull or
+          merge request. If git tracks the task file, delete it in the same change; otherwise delete
+          it from the main checkout once the request is open. Then write the operation result
+          (contract 1) to {result}: status done with the request's URL in evidence, or failed with
+          failure.reason and failure.retryable.

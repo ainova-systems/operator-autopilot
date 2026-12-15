@@ -1,0 +1,146 @@
+import { after, test } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { enqueue } from './jobs.ts';
+import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
+import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraSlotKey, listExtraSlots, type ExtraSlot } from './slots.ts';
+import { createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
+
+const projects: TestProject[] = [];
+after(async () => { for (const p of projects) await p.cleanup(); });
+
+async function project(options: Parameters<typeof createTestProject>[0]): Promise<TestProject> {
+  const p = await createTestProject(options);
+  projects.push(p);
+  return p;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+}
+
+/** Makes the test project a git checkout with one commit, its runtime files ignored. */
+function makeRepo(root: string): void {
+  git(root, 'init', '--quiet', '--initial-branch=main');
+  writeFileSync(join(root, '.git', 'info', 'exclude'), '.state/\n.runtime/\ndata/\nwt/\n');
+  git(root, 'add', '.');
+  git(root, 'commit', '--quiet', '-m', 'start');
+}
+
+/** A stand-in `claude` first on PATH: it answers every run with the result a test names. */
+function fakeClaude(root: string, result: object): void {
+  const bin = join(root, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nprintf '%s' '${JSON.stringify({ contract: 1, ...result })}' > "$OPERATOR_RESULT"\n`);
+  chmodSync(join(bin, 'claude'), 0o755);
+  process.env['PATH'] = `${bin}:${process.env['PATH'] ?? ''}`;
+}
+
+const ROOT = "root: { monitor: { stuckAfter: 1h } }";
+const MANAGED = "  managed:\n    workspaces:\n      m: { count: 1, cwd: 'wt/{name}', worktree: true, clean: [Temp] }\n";
+const TIDY = '      tidy: { kind: script, command: \'node "$(dirname "$OPERATOR_MANIFEST")/scripts/tidy.mjs"\', pool: managed }';
+
+/** The tidy operation leaves scratch named after its subject in Temp/ of the slot it runs in. */
+function writeTidy(root: string): void {
+  writeFileSync(join(root, 'scripts', 'tidy.mjs'), `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+const input = JSON.parse(readFileSync(process.env.OPERATOR_INPUT, 'utf8'));
+mkdirSync('Temp', { recursive: true });
+writeFileSync('Temp/' + input.subject, 'scratch');
+writeFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'done' }));
+`);
+}
+
+test('a job that fails for good goes to the monitor, and what the monitor did and runs ask reach the person', async () => {
+  const p = await project({ topLevel: ROOT, extraOperations: "      broken: { kind: script, command: 'exit 3' }" });
+  fakeClaude(p.root, { status: 'done', message: 're-ran it' });
+  const daemon = p.daemon();
+  assert.equal(await daemon.acquireLeader(), true);
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'broken', subject: 'task-a', input: {}, trigger: { id: 'b1', name: 'test', kind: 'manual' } });
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'ask', subject: 'task-b', input: {}, trigger: { id: 'a1', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'monitor')).some((job) => job.status === 'done'));
+  const [monitor] = await jobsBy(daemon, 'monitor');
+  assert.equal(monitor?.workflow, 'root');
+  assert.equal(monitor?.subject, 'task-a');
+  assert.equal(monitor?.trigger.kind, 'event');
+  assert.equal(monitor?.input['event'], 'failed');
+  assert.equal((monitor?.input['job'] as { operation?: string } | undefined)?.operation, 'broken');
+  const notices = (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).map((item) => `${item.key.split(':')[0]} ${item.value.text}`).sort();
+  assert.equal(notices.length, 2);
+  assert.match(notices[0] ?? '', /^m monitor done on task-a: re-ran it$/);
+  assert.match(notices[1] ?? '', /^q task-b op:ask asks the person: asked q1/);
+  assert.equal((await jobsBy(daemon, 'monitor')).length, 1, 'the monitor\'s own end raises no new event');
+});
+
+test('a managed worktree is created for its first task, kept for the same subject and reset for the next', async () => {
+  const p = await project({ pools: MANAGED, extraOperations: TIDY });
+  writeTidy(p.root);
+  makeRepo(p.root);
+  const slot = join(p.root, 'wt', 'm1');
+  const daemon = p.daemon();
+  assert.equal(await daemon.acquireLeader(), true);
+  const run = async (subject: string, id: string): Promise<void> => {
+    await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'tidy', subject, input: {}, trigger: { id, name: 'test', kind: 'manual' } });
+    await pollUntil(daemon, async () => (await daemon.jobs.list()).some((job) => job.trigger.id === id && job.status === 'done'));
+  };
+  await run('a', 't1');
+  assert.ok(existsSync(join(slot, 'Temp', 'a')));
+  assert.match(git(p.root, 'worktree', 'list', '--porcelain'), /worktree .*wt\/m1\nHEAD [0-9a-f]+\ndetached\nlocked/);
+  writeFileSync(join(p.root, 'next.txt'), 'moved on\n');
+  git(p.root, 'add', 'next.txt');
+  git(p.root, 'commit', '--quiet', '-m', 'next');
+  await run('a', 't2');
+  assert.ok(existsSync(join(slot, 'Temp', 'a')), 'the same task keeps its slot as it left it');
+  assert.equal(existsSync(join(slot, 'next.txt')), false);
+  await run('b', 't3');
+  assert.equal(existsSync(join(slot, 'Temp', 'a')), false, 'the next task finds no scratch of the last');
+  assert.ok(existsSync(join(slot, 'Temp', 'b')));
+  assert.equal(git(slot, 'rev-parse', 'HEAD'), git(p.root, 'rev-parse', 'main'), 'and starts from the newest base');
+  writeFileSync(join(slot, 'next.txt'), 'edited by hand\n');
+  await run('c', 't4');
+  assert.equal(readFileSync(join(slot, 'next.txt'), 'utf8'), 'edited by hand\n', 'uncommitted work is never reset away');
+  assert.ok(p.lines.some((line) => line.includes('resetting it would lose work')));
+});
+
+test('an on-demand slot runs its task and is removed once nothing works in it', async () => {
+  const p = await project({ topLevel: ROOT, pools: MANAGED, extraOperations: TIDY });
+  writeTidy(p.root);
+  makeRepo(p.root);
+  const daemon = p.daemon();
+  assert.equal(await daemon.acquireLeader(), true);
+  const extra = await addExtraSlot(p.manifest, p.backend.docs, 'managed', 'task-x', daemon.host);
+  assert.equal(extra.name, 'mx1');
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'tidy', subject: 'task-x', input: {}, member: 'mx1', trigger: { id: 'x1', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'tidy', 'task-x')).some((job) => job.status === 'done'));
+  assert.ok(existsSync(join(extra.cwd, 'Temp', 'task-x')), 'it ran in the on-demand slot');
+  assert.equal((await jobsBy(daemon, 'tidy', 'task-x'))[0]?.member, 'mx1');
+  // Within its grace period and not asked to go, it stays.
+  await daemon.poll(new Date(Date.now() + 2 * 60_000));
+  assert.equal((await listExtraSlots(p.backend.docs)).length, 1);
+  // Asked to go: the next slot pass removes it, scratch and all.
+  await p.backend.docs.replace<ExtraSlot>(EXTRA_SLOTS_COLLECTION, extraSlotKey('managed', 'mx1'), { ...extra, dispose: true });
+  await daemon.poll(new Date(Date.now() + 5 * 60_000));
+  assert.deepEqual(await listExtraSlots(p.backend.docs), []);
+  assert.equal(existsSync(extra.cwd), false);
+  assert.doesNotMatch(git(p.root, 'worktree', 'list'), /mx1/);
+});
+
+test('with a primary, a job no workspace binds runs only on the primary', async () => {
+  const p = await project({
+    topLevel: 'primary: vm1',
+    pools: '  host-slot:\n    workspaces:\n      h1: { host: vm1, cwd: . }\n      r1: { host: vm2, cwd: . }\n',
+    extraOperations: "      free: { kind: script, command: 'node \"$(dirname \"$OPERATOR_MANIFEST\")/scripts/free.mjs\"' }",
+  });
+  writeFileSync(join(p.root, 'scripts', 'free.mjs'), "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'done' }));\n");
+  const vm1 = p.daemon({ host: 'vm1' });
+  const vm2 = p.daemon({ host: 'vm2' });
+  assert.equal(await vm1.acquireLeader(), true);
+  assert.equal(await vm2.acquireLeader(), true);
+  await enqueue(vm2.jobs, { project: 'demo', workflow: 'demo', operation: 'free', subject: '', input: {}, trigger: { id: 'f1', name: 'test', kind: 'manual' } });
+  await vm2.poll();
+  await vm2.poll();
+  assert.equal((await jobsBy(vm2, 'free'))[0]?.status, 'queued', 'a worker host leaves it to the primary');
+  await pollUntil(vm1, async () => (await jobsBy(vm1, 'free'))[0]?.status === 'done');
+  assert.equal((await jobsBy(vm1, 'free'))[0]?.run?.host, 'vm1');
+});

@@ -1,0 +1,157 @@
+import { test } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Herdr } from './herdr.ts';
+import { JobStore } from './jobs.ts';
+import { createLogger } from './log.ts';
+import { parseManifest, type Manifest } from './manifest.ts';
+import { communicationCommand, deliverInbox, ensureCommunication, isRootHost, postInbox, raiseEvent, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText, type InboxItem, type RootSession } from './root.ts';
+import { createFileBackend } from './state/file.ts';
+import { absentHerdr } from './test-support/project.ts';
+
+const log = createLogger({ level: 'error', write: () => undefined });
+
+function manifestIn(dir: string, root = "root: { instructions: operator/root.md, args: ['--permission-mode', 'auto'] }"): Manifest {
+  return parseManifest(`
+contract: 1
+project: acme
+state: { provider: file, dir: ${join(dir, '.state')} }
+runtime: { stateDir: ${join(dir, '.runtime')} }
+herdr: { workspace: acme }
+${root}
+workflows:
+  tasks:
+    operations:
+      discover: { kind: script, command: 'true' }
+`, join(dir, 'operator.yaml')).manifest;
+}
+
+/** A herdr that records what it was asked and answers from the fields a test sets. */
+function fakeHerdr(): Herdr & { calls: string[]; typed: string[]; shell: boolean; status: string; workspace: string | undefined } {
+  const fake = {
+    ...absentHerdr,
+    calls: [] as string[],
+    typed: [] as string[],
+    shell: false,
+    status: 'idle',
+    workspace: undefined as string | undefined,
+    available: async () => true,
+    findWorkspace: async (label: string) => { fake.calls.push(`find ${label}`); return fake.workspace; },
+    createWorkspace: async (cwd: string, label: string) => { fake.calls.push(`workspace ${label} ${cwd}`); fake.workspace = 'w9'; return { workspaceId: 'w9', tabId: 't0', paneId: 'p0' }; },
+    createTab: async (workspaceId: string) => { fake.calls.push(`tab ${workspaceId}`); return { tabId: 't1', paneId: 'p1', workspaceId }; },
+    runInPane: async (paneId: string, command: string) => { fake.typed.push(`${paneId}: ${command}`); },
+    atShell: async () => fake.shell,
+    agentStatus: async () => fake.status,
+  };
+  return fake;
+}
+
+test('the communication session resumes its claude session and carries the root instructions', () => {
+  const dir = '/repo';
+  const manifest = manifestIn(dir);
+  const fresh = communicationCommand(manifest, { id: 'abc', resume: false }, '/state/root/communication.md', '/state/root/first.md');
+  assert.match(fresh, /^env OPERATOR_MANIFEST=\/repo\/operator.yaml claude --session-id abc --permission-mode auto --append-system-prompt "\$\(cat \/state\/root\/communication.md\)" "\$\(cat \/state\/root\/first.md\)"$/);
+  const resumed = communicationCommand(manifest, { id: 'abc', resume: true }, '/state/root/communication.md');
+  assert.match(resumed, /claude --resume abc .*--append-system-prompt "\$\(cat \/state\/root\/communication.md\)"$/);
+  assert.match(rootText(manifest, 'communication'), /root session of project acme[\s\S]*\/repo\/operator\/root.md/);
+});
+
+test('only the primary runs the root sessions once hosts are named', () => {
+  const one = manifestIn('/repo');
+  assert.equal(isRootHost(one, 'any-host'), true);
+  const named = parseManifest(`
+contract: 1
+project: acme
+primary: host-a
+herdr: { workspace: acme }
+root: {}
+pools:
+  slot: { workspaces: { w1: { cwd: ., host: host-a }, w2: { cwd: ., host: host-b } } }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`, '/repo/operator.yaml').manifest;
+  assert.equal(isRootHost(named, 'host-a'), true);
+  assert.equal(isRootHost(named, 'host-b'), false);
+});
+
+test('the communication session is started once, kept while it runs, and resumed when it ended', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
+  const config = process.env['CLAUDE_CONFIG_DIR'];
+  process.env['CLAUDE_CONFIG_DIR'] = join(dir, 'claude');
+  try {
+    const manifest = manifestIn(dir);
+    const docs = createFileBackend(join(dir, '.state'), manifest.state.namespace).docs;
+    const herdr = fakeHerdr();
+    const deps = { manifest, docs, herdr, host: 'host-a', log };
+    const start = new Date('2026-12-15T10:00:00Z');
+    const first = await ensureCommunication(deps, { first: 'set up the project', now: start });
+    assert.equal(first.action, 'started');
+    assert.deepEqual(herdr.calls, ['find acme', `workspace acme ${dir}`], 'a workspace made for the session lends it its first tab');
+    assert.equal(herdr.typed.length, 1);
+    assert.match(herdr.typed[0] ?? '', new RegExp(`^p0: env OPERATOR_MANIFEST=\\S+ claude --session-id ${first.session.sessionId} `));
+    assert.equal(await readFile(join(manifest.runtime.stateDir, 'root', 'first.md'), 'utf8'), 'set up the project');
+    const record = (await docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication'))?.value;
+    assert.equal(record?.paneId, 'p0');
+    assert.equal(record?.workspaceId, 'w9');
+    assert.equal(record?.host, 'host-a');
+
+    assert.equal((await ensureCommunication(deps, { now: new Date(start.getTime() + 60_000) })).action, 'running');
+    herdr.shell = true;
+    // Ended a minute after it started: within the restart interval, so it is left alone for now.
+    assert.equal((await ensureCommunication(deps, { now: new Date(start.getTime() + 60_000) })).action, 'running');
+    const later = await ensureCommunication(deps, { now: new Date(start.getTime() + 10 * 60_000) });
+    assert.equal(later.action, 'restarted');
+    assert.equal(herdr.typed.length, 2);
+    assert.match(herdr.typed[1] ?? '', new RegExp(`--session-id ${first.session.sessionId} `), 'no transcript to resume, so the same id starts afresh');
+    assert.doesNotMatch(herdr.typed[1] ?? '', /first\.md/, 'a restart does not repeat the setup message');
+  } finally {
+    if (config === undefined) delete process.env['CLAUDE_CONFIG_DIR'];
+    else process.env['CLAUDE_CONFIG_DIR'] = config;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('notices reach the communication session only while it is idle, once each', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
+  try {
+    const manifest = manifestIn(dir);
+    const docs = createFileBackend(join(dir, '.state'), manifest.state.namespace).docs;
+    const herdr = fakeHerdr();
+    const deps = { manifest, docs, herdr, host: 'host-a', log };
+    await docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', { host: 'host-a', workspaceId: 'w1', tabId: 't1', paneId: 'p7', sessionId: 's', startedAt: '2026-12-15T10:00:00Z' });
+    await postInbox(docs, 'q:j1:1', 'work on a asks: which base?', new Date('2026-12-15T10:00:00Z'));
+    await postInbox(docs, 'q:j1:1', 'the same notice again', new Date('2026-12-15T10:00:01Z'));
+    await postInbox(docs, 'm:j2:1', 'monitor done:\nre-ran b', new Date('2026-12-15T10:00:02Z'));
+    herdr.status = 'working';
+    assert.equal(await deliverInbox(deps), 0);
+    herdr.status = 'idle';
+    assert.equal(await deliverInbox(deps), 2);
+    assert.deepEqual(herdr.typed, ['p7: operator: work on a asks: which base? | monitor done: re-ran b']);
+    assert.ok((await docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).every((item) => item.value.deliveredAt));
+    assert.equal(await deliverInbox(deps), 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('an event queues one monitor run per id, and none without a monitor', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
+  try {
+    const manifest = manifestIn(dir);
+    const jobs = new JobStore(createFileBackend(join(dir, '.state'), manifest.state.namespace).docs, manifest.runtime.retentionMs);
+    const event = { name: 'failed', id: 'failed:j1:2', subject: 'task-a', detail: { job: { id: 'j1' } } };
+    const raised = await raiseEvent(jobs, manifest, event);
+    assert.equal(raised?.created, true);
+    assert.equal((await raiseEvent(jobs, manifest, event))?.created, false);
+    const job = await jobs.get(raised?.id ?? '');
+    assert.equal(job?.workflow, 'root');
+    assert.equal(job?.operation, 'monitor');
+    assert.equal(job?.trigger.kind, 'event');
+    assert.deepEqual(job?.input, { event: 'failed', job: { id: 'j1' } });
+    assert.equal(await raiseEvent(jobs, manifestIn(dir, 'root: { monitor: false }'), { ...event, id: 'other' }), undefined);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

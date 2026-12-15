@@ -54,6 +54,8 @@ export interface Herdr {
   available(): Promise<boolean>;
   findWorkspace(labelOrId: string): Promise<string | undefined>;
   createTab(workspaceId: string, cwd: string, label: string): Promise<HerdrTab>;
+  /** Creates a workspace and answers it with its first tab; optional so a stand-in herdr may leave it out. */
+  createWorkspace?(cwd: string, label: string): Promise<HerdrTab>;
   runInPane(paneId: string, command: string): Promise<void>;
   setTitle(paneId: string, title: string): Promise<void>;
   /** `gone` when the tab was already closed, for example by hand. */
@@ -130,6 +132,13 @@ export function createHerdr(exec: HerdrExec = defaultHerdrExec): Herdr {
       const pane = created['root_pane'] as { pane_id?: string; tab_id?: string } | undefined;
       if (!pane?.pane_id || !pane.tab_id) throw new OperatorError('HERDR_PROTOCOL', 'herdr tab create returned no pane');
       return { tabId: pane.tab_id, paneId: pane.pane_id, workspaceId };
+    },
+    async createWorkspace(cwd: string, label: string): Promise<HerdrTab> {
+      const created = result(await exec(['workspace', 'create', '--cwd', cwd, '--label', label, '--no-focus']), 'workspace create');
+      const workspaceId = (created['workspace'] as { workspace_id?: unknown } | undefined)?.workspace_id;
+      const pane = created['root_pane'] as { pane_id?: string; tab_id?: string } | undefined;
+      if (typeof workspaceId !== 'string' || !workspaceId || !pane?.pane_id || !pane.tab_id) throw new OperatorError('HERDR_PROTOCOL', 'herdr workspace create returned no workspace or pane');
+      return { workspaceId, tabId: pane.tab_id, paneId: pane.pane_id };
     },
     async runInPane(paneId: string, command: string): Promise<void> {
       await exec(['pane', 'run', paneId, command]);

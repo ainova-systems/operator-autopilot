@@ -38,6 +38,8 @@ export class Pools {
   readonly held = new Map<string, Map<string, SlotHold>>();
   // Workspace leases this host gave back by token: the next job waits for one to lapse.
   private readonly ending = new EndingLocks();
+  /** On-demand members per pool: taken only by a job that names them, never handed out as a free member. */
+  private readonly extras = new Map<string, WorkspaceMember[]>();
 
   constructor(manifest: Manifest, backend: StateBackend, log: Logger, hooks: PoolHooks = {}) {
     this.manifest = manifest;
@@ -50,6 +52,19 @@ export class Pools {
     let holds = this.held.get(pool);
     if (!holds) { holds = new Map(); this.held.set(pool, holds); }
     return holds;
+  }
+
+  /** Replaces every pool's on-demand members with the ones the state now records. */
+  setExtras(byPool: Map<string, WorkspaceMember[]>): void {
+    this.extras.clear();
+    for (const [pool, members] of byPool) this.extras.set(pool, members);
+  }
+
+  /** A pool's member by name: a declared member, or an on-demand one. */
+  findMember(poolName: string, name: string | undefined): WorkspaceMember | undefined {
+    const pool = this.manifest.pools.get(poolName);
+    if (pool?.kind !== 'workspaces' || name === undefined) return undefined;
+    return pool.members.find((m) => m.name === name) ?? this.extras.get(poolName)?.find((m) => m.name === name);
   }
 
   /** Records a hold that already exists, e.g. a running job found again after a restart. */
@@ -69,12 +84,13 @@ export class Pools {
     const host = this.hooks.host;
     const hosts = host !== undefined && namesHosts(this.manifest);
     const local = pool.kind === 'workspaces' ? pool.members.filter((m) => host === undefined || isLocal(m, host)) : [];
-    if (pool.kind === 'workspaces' && local.length === 0) return { granted: false, waitingFor: `pool ${poolName} has no workspace on this host`, retryAfterMs: LOCAL_RETRY_MS, elsewhere: true };
+    // A named member is judged by its own host below: an on-demand slot may be the only one here.
+    if (pool.kind === 'workspaces' && local.length === 0 && options.member === undefined) return { granted: false, waitingFor: `pool ${poolName} has no workspace on this host`, retryAfterMs: LOCAL_RETRY_MS, elsewhere: true };
     const holds = this.holds(poolName);
     const existing = holds.get(jobId);
     if (existing) return { granted: true, hold: existing };
     if (pool.kind === 'workspaces' && (options.member !== undefined || options.read)) {
-      const member = pool.members.find((m) => m.name === options.member);
+      const member = this.findMember(poolName, options.member);
       if (!member) return { granted: false, waitingFor: options.member === undefined ? `read access to pool ${poolName} needs a member named by the request` : `pool ${poolName} has no member ${options.member}`, retryAfterMs: LOCAL_RETRY_MS };
       if (host !== undefined && !isLocal(member, host)) return { granted: false, waitingFor: `workspace ${member.name} runs on host ${member.host}`, retryAfterMs: LOCAL_RETRY_MS, elsewhere: true };
       const key = memberLockKey(poolName, member.name);
@@ -125,8 +141,7 @@ export class Pools {
   }
 
   member(hold: SlotHold): WorkspaceMember | undefined {
-    const pool = this.manifest.pools.get(hold.pool);
-    return pool?.kind === 'workspaces' ? pool.members.find((m) => m.name === hold.member) : undefined;
+    return this.findMember(hold.pool, hold.member);
   }
 
   /** Keeps a workspace lease alive; a lease that expired meanwhile is taken again if it is free. */

@@ -14,8 +14,8 @@ const read = (path: string): string => readFileSync(join(ROOT, path), 'utf8');
 function acceptedKeys(): string[] {
   const source = read('src/manifest.ts');
   const lists = [...source.matchAll(/unknownKeys\([^,]+, \[([^\]]*)\]/g)].map((match) => match[1] ?? '');
-  // One list per manifest section: top level, state, runtime, retention, herdr, pool, member, workflow, trigger, operation.
-  assert.equal(lists.length, 10, 'the parser\'s unknownKeys lists changed; update this test and docs/manifest.md');
+  // One list per manifest section: top level, state, runtime, retention, herdr, root, root.monitor, pool, member, workflow, trigger, operation.
+  assert.equal(lists.length, 12, 'the parser\'s unknownKeys lists changed; update this test and docs/manifest.md');
   const keys = lists.flatMap((list) => [...list.matchAll(/'([^']+)'/g)].map((match) => match[1] ?? ''));
   return [...new Set(keys)].sort();
 }

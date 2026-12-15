@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { CLAIMS_COLLECTION, isStateKey, liveClaims, releaseClaim, renewClaim, showClaim, takeClaim, type ClaimResult } from './claims.ts';
 import { isMemberName, type JsonObject } from './contract.ts';
-import { Daemon, leaderKey, SUBJECT_TABS_COLLECTION, type SubjectTab } from './daemon.ts';
+import { Daemon, HOST_ACTIVITY_COLLECTION, leaderKey, SUBJECT_TABS_COLLECTION, type SubjectTab } from './daemon.ts';
 import { parseDuration } from './duration.ts';
 import { loadEnvFile } from './env.ts';
 import { OperatorError } from './errors.ts';
@@ -25,10 +25,14 @@ import { capabilityProblems, checkCapabilities, openState } from './state/open.t
 import type { StateBackend } from './state/types.ts';
 import { fireTrigger } from './triggers.ts';
 import { validateProject } from './validate.ts';
+import { manifestName, preflight, scaffold } from './init.ts';
+import { ensureCommunication, raiseEvent, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
+import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION } from './slots.ts';
 import { WaitStore } from './waits.ts';
 
 const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
-const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION]);
+const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
+  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, HOST_ACTIVITY_COLLECTION]);
 const PAUSE_POLL_MS = 5_000;
 const DEFAULT_CLAIM_TTL = '1h';
 
@@ -37,6 +41,8 @@ const HELP = `operator ${VERSION} - runs a project's workflow operations on time
 Usage: operator <command> [options]
 
 Commands:
+  init [--project <name>]          Set up this checkout: check what it needs, write a starter manifest and
+                                   discovery where none exists, and start the root's communication session
   validate                         Check the manifest, its scripts, skills, schemas and the state backend
   run                              Run the daemon (one active daemon per project)
   trigger <workflow> <name>        Deliver a named trigger: resume a matching wait, or start the "on:" operation
@@ -47,6 +53,11 @@ Commands:
   tabs                             List per-subject herdr tabs: subject, operation, member, tab and session
   activity [dir]                   What works in a directory on this host (default: the current one): its herdr
                                    panes and their status, its newest Claude sessions and the last message
+  activity --hosts                 What every host's running jobs are doing, as each host last recorded it
+  slot add <pool> --subject <s>    An on-demand slot for one task, removed once the task is over [--host h]
+  slot list                        The on-demand slots
+  slot remove <name>               Remove an on-demand slot as soon as nothing works in it
+  event <name>                     Hand an event to the root's monitor [--subject s] [--input json] [--id id]
   pause                            Start no new job while running ones finish; --wait until none runs.
                                    The service resumes by itself when it starts again
   resume                           End a pause
@@ -55,7 +66,8 @@ Commands:
                                    Run the daemon as the systemd user service operator@<project> (Linux)
   state <get|put|list|delete> <collection> [key]
                                    Project state for scripts and skills (reserved: jobs, waits, threads, deliveries,
-                                   tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue)
+                                   tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue,
+                                   extra-slots, slot-subjects, root-sessions, root-inbox, host-activity)
   claim <take|renew|release|show> [subject] --run <id> [--ttl 1h]
                                    A compare-and-set lease on an opaque subject; show without a subject lists live claims
   queue <add|list|get|take|update> [id]
@@ -69,6 +81,9 @@ Options:
   --key <k>             Wait key a trigger answers (e.g. a question id)
   --id <id>             Trigger id; the same id twice is one job
   --member <m>          enqueue: the workspace member the job runs in
+  --project <name>      init: the project name (default: the checkout's directory name)
+  --host <h>            slot add: the host whose slot it is (default: the primary)
+  --hosts               activity: every host's running jobs
   --status <s>          jobs: only this status
   --dry-run             run: start scripts, never agents, on a separate file state
   --describe            validate: run each script with --describe
@@ -108,6 +123,9 @@ const options = {
   key: { type: 'string' },
   id: { type: 'string' },
   member: { type: 'string' },
+  project: { type: 'string' },
+  host: { type: 'string' },
+  hosts: { type: 'boolean' },
   status: { type: 'string' },
   'dry-run': { type: 'boolean' },
   describe: { type: 'boolean' },
@@ -288,6 +306,16 @@ async function commandWaits(values: Values): Promise<number> {
 
 /** What works in a directory on this host: no manifest, no state - read where the directory is. */
 async function commandActivity(values: Values, rest: string[]): Promise<number> {
+  if (values.hosts) {
+    const manifest = load(values);
+    type Activity = { host: string; at: string; runs: { job: string; operation: string; subject: string; member?: string; status?: string; last?: string }[] };
+    const hosts = (await openForCommand(manifest).docs.list<Activity>(HOST_ACTIVITY_COLLECTION)).map((item) => item.value).sort((a, b) => a.host.localeCompare(b.host));
+    print(values, hosts, () => hosts.map((h) => [
+      `${h.host} (recorded ${h.at}): ${h.runs.length === 0 ? 'nothing running' : `${h.runs.length} running`}`,
+      ...h.runs.map((r) => `  ${r.job}  ${r.operation}  ${r.subject || '-'}  member ${r.member ?? '-'}  ${r.status ?? '-'}${r.last ? `\n    last: ${r.last}` : ''}`),
+    ].join('\n')).join('\n') || 'no host has recorded its activity in the last 10 minutes');
+    return 0;
+  }
   const activity = await readActivity(rest[0] ?? process.cwd(), { panes: () => listHerdrPanes(), env: process.env });
   print(values, activity, () => [
     `${activity.dir}: ${activity.live === null ? 'live unknown (herdr not reachable)' : activity.live ? 'live' : 'not live'}${activity.lastActivityAt ? `, last session write ${activity.lastActivityAt}` : ', no Claude session'}`,
@@ -365,6 +393,87 @@ async function commandCooldown(values: Values, positionals: string[]): Promise<n
   print(values, { cleared: ended ?? null }, () => ended
     ? `cleared: ${provider} was cooling down until ${ended.until}; the daemon decides the jobs waiting for a quota again at its next poll`
     : `${provider} is not cooling down`);
+  return 0;
+}
+
+/**
+ * Sets up the checkout in the current directory: the preflight, then the starter files that do not
+ * exist yet, then the communication session with the setup as its first message. Safe to repeat.
+ */
+async function commandInit(values: Values): Promise<number> {
+  const dir = process.cwd();
+  const project = values.project ?? manifestName(basename(dir), 'project');
+  if (!/^[a-z][a-z0-9-]{0,62}$/.test(project)) throw new UsageError('--project expects lower-case letters, digits and dashes, starting with a letter');
+  const herdr = createHerdr();
+  const checks = await preflight(dir, project, { herdr });
+  const failed = checks.filter((check) => check.required && !check.ok);
+  if (!values.json) {
+    for (const check of checks) process.stdout.write(`${check.ok ? 'ok  ' : check.required ? 'MISS' : 'warn'}  ${check.name.padEnd(13)} ${check.detail}\n`);
+  }
+  if (failed.length > 0) {
+    print(values, { checks, ready: false }, () => `\n${failed.length} requirement(s) missing; fix them and run operator init again`);
+    return 1;
+  }
+  const written = await scaffold(dir, project, thisHost());
+  const manifest = load({ ...values, manifest: join(dir, 'operator.yaml') });
+  if (!manifest.rootSessions) throw new OperatorError('NO_ROOT', 'operator.yaml declares no root sessions (root:); add them, or start the daemon without init');
+  const backend = openState(manifest, {});
+  await checkCapabilities(manifest, backend);
+  const log = createLogger({ level: (values['log-level'] as LogLevel | undefined) ?? 'warn' });
+  const started = await ensureCommunication({ manifest, docs: backend.docs, herdr, host: thisHost(), log }, { first: rootText(manifest, 'setup') });
+  print(values, { checks, written, project, session: started.session, action: started.action }, () => [
+    '',
+    written.length > 0 ? `wrote ${written.join(', ')}` : 'every starter file existed already; none was changed',
+    `${started.action === 'started' ? 'started' : started.action === 'restarted' ? 'restarted' : 'found'} the communication session in herdr workspace ${manifest.herdr.workspace ?? project}, tab "operator: root"`,
+    'Open herdr and continue there: the session walks you through fitting the workflow to this repository.',
+  ].join('\n'));
+  return 0;
+}
+
+/** On-demand slots: one task each, removed by the daemon once that task is over. */
+async function commandSlot(values: Values, positionals: string[]): Promise<number> {
+  const [action, arg] = positionals;
+  const manifest = load(values);
+  const docs = openForCommand(manifest).docs;
+  switch (action) {
+    case 'add': {
+      if (!arg || !values.subject) throw new UsageError('usage: operator slot add <pool> --subject <s> [--host h]');
+      const host = values.host ?? (namesHosts(manifest) ? (manifest.primary ?? thisHost()) : thisHost());
+      const slot = await addExtraSlot(manifest, docs, arg, values.subject, host);
+      print(values, slot, () => `slot ${slot.name} of pool ${slot.pool} for ${slot.subject}: ${slot.cwd}${slot.host ? ` on ${slot.host}` : ''}; queue its job with --member ${slot.name}`);
+      return 0;
+    }
+    case 'list': {
+      const slots = await listExtraSlots(docs);
+      print(values, slots, () => slots.map((slot) => `${slot.name}  pool ${slot.pool}  ${slot.subject}  ${slot.host ?? '-'}  since ${slot.createdAt}${slot.dispose ? '  removing' : ''}${slot.blocked ? `  kept: ${slot.blocked}` : ''}`).join('\n') || 'no on-demand slots');
+      return 0;
+    }
+    case 'remove': {
+      if (!arg) throw new UsageError('usage: operator slot remove <name>');
+      const slot = (await listExtraSlots(docs)).find((candidate) => candidate.name === arg);
+      if (!slot) throw new OperatorError('NOT_FOUND', `no on-demand slot ${arg}`);
+      await docs.replace(EXTRA_SLOTS_COLLECTION, extraSlotKey(slot.pool, slot.name), { ...slot, dispose: true });
+      print(values, { ...slot, dispose: true }, () => `slot ${slot.name} goes as soon as nothing works in it; work it would lose keeps it (operator slot list)`);
+      return 0;
+    }
+    default:
+      throw new UsageError('usage: operator slot <add|list|remove>');
+  }
+}
+
+/** Hands an event to the root's monitor: one monitor run per event id. */
+async function commandEvent(values: Values, positionals: string[]): Promise<number> {
+  const [name] = positionals;
+  if (!name || !/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new UsageError('usage: operator event <name> [--subject s] [--input json] [--id id]; a name is lower-case letters, digits and dashes');
+  const manifest = load(values);
+  const raised = await raiseEvent(new JobStore(openForCommand(manifest).docs, manifest.runtime.retentionMs), manifest, {
+    name,
+    id: `${name}:${values.id ?? new Date().toISOString()}`,
+    subject: values.subject ?? '',
+    detail: parseInput(values.input),
+  });
+  if (!raised) throw new OperatorError('NO_MONITOR', 'this project runs no monitor (root.monitor)');
+  print(values, raised, () => `${raised.created ? 'queued' : 'duplicate, dropped:'} monitor job ${raised.id}`);
   return 0;
 }
 
@@ -579,6 +688,9 @@ export async function main(argv: string[]): Promise<number> {
   if (values.help || !command) { process.stdout.write(HELP); return command || values.help ? 0 : 2; }
   try {
     switch (command) {
+      case 'init': return await commandInit(values);
+      case 'slot': return await commandSlot(values, rest);
+      case 'event': return await commandEvent(values, rest);
       case 'validate': return await commandValidate(values);
       case 'run': return await commandRun(values);
       case 'trigger': return await commandTrigger(values, rest);
