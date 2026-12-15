@@ -68,6 +68,20 @@ export function commonFolder(dirs: string[]): string {
 }
 
 /**
+ * What to tell the person when Claude Code would ask to trust any of `dirs`: the one folder holding
+ * them all to trust once - unless that is the home folder, whose trust is never recorded, or the disk.
+ */
+export function trustAdvice(dirs: string[], deps: { env?: Record<string, string | undefined>; home?: string } = {}): string | undefined {
+  const untrusted = untrustedByClaude(dirs, deps);
+  if (!untrusted || untrusted.length === 0) return undefined;
+  const holder = commonFolder(dirs);
+  const action = holder !== (deps.home ?? homedir()) && holder !== dirname(holder)
+    ? `Run claude once in ${holder} and trust it; every folder below a trusted one is trusted too.`
+    : 'Run claude once in each and trust it, or keep the checkout and its slots in one folder below your home folder and trust that.';
+  return `Claude Code does not trust ${untrusted.join(', ')} yet: a run there waits on its trust question. ${action}`;
+}
+
+/**
  * What a project needs on this host before the runtime can run it. Required: a git checkout, herdr
  * (it holds every session), Claude Code (the root sessions run it) and the state backend's key.
  * Codex and intelligence are reported and never required.

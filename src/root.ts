@@ -176,12 +176,13 @@ const INERT: Record<string, string> = { ';': ',', '&': '+', '|': '/', '`': '’'
 
 /**
  * A notice as it is typed: one line, without the characters a shell reads as a separator, a
- * substitution, a redirection, a quote or a history expansion. The session is checked to hold the pane first, but it can
+ * substitution, a redirection, a quote, a history expansion or a terminal control character. The session is checked to hold the pane first, but it can
  * exit in the moment before the text arrives; then the shell reads `operator: ...`, a command that does
  * not exist, and nothing in it runs.
  */
 export function inert(text: string): string {
-  return text.replace(/\s+/g, ' ').replace(/[;&|`'"$<>()\\!^]/g, (char) => INERT[char] ?? ' ');
+  // Control characters first: an escape could end a bracketed paste, a Ctrl-U erase the prefix.
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').replace(/[;&|`'"$<>()\\!^]/g, (char) => INERT[char] ?? ' ');
 }
 
 /**

@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import { enqueue } from './jobs.ts';
 import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
-import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotKey, listExtraSlots, type ExtraSlot } from './slots.ts';
+import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotRecordKey, listExtraSlots, type ExtraSlot } from './slots.ts';
 import { createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 
 const projects: TestProject[] = [];
@@ -120,7 +120,7 @@ test('an on-demand slot runs its task and is removed once nothing works in it', 
   await daemon.poll(new Date(Date.now() + 2 * 60_000));
   assert.equal((await listExtraSlots(p.backend.docs)).length, 1);
   // Asked to go: the next slot pass removes it, scratch and all.
-  await p.backend.docs.replace<ExtraSlot>(EXTRA_SLOTS_COLLECTION, extraSlotKey('managed', 'mx1'), { ...extra, dispose: true });
+  await p.backend.docs.replace<ExtraSlot>(EXTRA_SLOTS_COLLECTION, extraSlotRecordKey(extra), { ...extra, dispose: true });
   await daemon.poll(new Date(Date.now() + 5 * 60_000));
   assert.deepEqual(await listExtraSlots(p.backend.docs), []);
   assert.equal(existsSync(dir), false);

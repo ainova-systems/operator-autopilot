@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { normalize, resolve } from 'node:path';
 import { OperatorError } from './errors.ts';
 import { expandHome, namesHosts, type Manifest, type WorkspaceMember } from './manifest.ts';
 import type { DocStore } from './state/types.ts';
@@ -29,6 +30,16 @@ export interface ExtraSlot {
 export function extraSlotKey(pool: string, name: string): string {
   return `${pool}.${name}`;
 }
+
+/**
+ * The key of an on-demand slot's record: its directory on its host. Recording is create-only, so two
+ * slots allocated at the same moment, in one pool or two, can never both be given one directory.
+ */
+export function extraSlotRecordKey(slot: Pick<ExtraSlot, 'host' | 'cwd'>): string {
+  return `dir-${createHash('sha256').update(`${slot.host ?? ''}\u0000${normalize(slot.cwd)}`).digest('hex').slice(0, 24)}`;
+}
+
+const MAX_CANDIDATES = 1000;
 
 /** The slot's directory on this host: resolved against this host's main checkout, like a declared member's. */
 export function extraDir(manifest: Manifest, slot: ExtraSlot): string {
@@ -61,7 +72,10 @@ export function allocateExtraSlot(manifest: Manifest, existing: ExtraSlot[], poo
   const template = group.cwd;
   let index = 1;
   const free = (candidate: string): boolean => !taken.has(candidate) && !usedDirs.has(resolve(manifest.root, expandHome(template.replaceAll('{name}', candidate))));
-  while (!free(`${group.prefix}x${index}`)) index += 1;
+  while (!free(`${group.prefix}x${index}`)) {
+    index += 1;
+    if (index > MAX_CANDIDATES) throw new OperatorError('NO_FREE_SLOT', `pool ${poolName} has no free directory for another slot: its ${group.prefix} group's cwd must vary with {name}`);
+  }
   const name = `${group.prefix}x${index}`;
   return {
     pool: poolName,
@@ -83,7 +97,7 @@ export async function listExtraSlots(docs: DocStore): Promise<ExtraSlot[]> {
 export async function addExtraSlot(manifest: Manifest, docs: DocStore, poolName: string, subject: string, host: string, by?: string): Promise<ExtraSlot> {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const slot = { ...allocateExtraSlot(manifest, await listExtraSlots(docs), poolName, subject, host), ...(by ? { by } : {}) };
-    if ((await docs.create(EXTRA_SLOTS_COLLECTION, extraSlotKey(slot.pool, slot.name), slot)) === 'created') return slot;
+    if ((await docs.create(EXTRA_SLOTS_COLLECTION, extraSlotRecordKey(slot), slot)) === 'created') return slot;
   }
   throw new OperatorError('SLOT_RACE', 'another writer kept taking the next slot name; try again');
 }

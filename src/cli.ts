@@ -25,9 +25,9 @@ import { capabilityProblems, checkCapabilities, openState } from './state/open.t
 import type { StateBackend } from './state/types.ts';
 import { fireTrigger } from './triggers.ts';
 import { validateProject } from './validate.ts';
-import { commonFolder, manifestName, preflight, scaffold, untrustedByClaude } from './init.ts';
+import { manifestName, preflight, scaffold, trustAdvice } from './init.ts';
 import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
-import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION } from './slots.ts';
+import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotRecordKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION } from './slots.ts';
 import { WaitStore } from './waits.ts';
 
 const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
@@ -422,10 +422,7 @@ async function commandInit(values: Values): Promise<number> {
   await checkCapabilities(manifest, backend);
   // Claude Code asks once per folder whether to trust it, and an unattended run there waits on the question.
   const slotDirs = [...manifest.pools.values()].flatMap((pool) => pool.kind === 'workspaces' ? pool.members.filter((member) => member.worktree && isLocal(member, thisHost())).map((member) => member.cwd) : []);
-  const untrusted = untrustedByClaude([manifest.root, ...slotDirs]);
-  const trustNote = untrusted && untrusted.length > 0
-    ? `Claude Code does not trust ${untrusted.join(', ')} yet: a run there waits on its trust question. Run claude once in ${commonFolder([manifest.root, ...slotDirs])} and trust it; every folder below a trusted one is trusted too.`
-    : undefined;
+  const trustNote = trustAdvice([manifest.root, ...slotDirs]);
   if (trustNote && !values.json) process.stdout.write(`warn  claude trust  ${trustNote}\n`);
   const log = createLogger({ level: (values['log-level'] as LogLevel | undefined) ?? 'warn' });
   const started = await ensureCommunication({ manifest, docs: backend.docs, herdr, host: thisHost(), log }, { first: rootText(manifest, 'setup') });
@@ -460,7 +457,7 @@ async function commandSlot(values: Values, positionals: string[]): Promise<numbe
       if (!arg) throw new UsageError('usage: operator slot remove <name>');
       const slot = (await listExtraSlots(docs)).find((candidate) => candidate.name === arg);
       if (!slot) throw new OperatorError('NOT_FOUND', `no on-demand slot ${arg}`);
-      await docs.replace(EXTRA_SLOTS_COLLECTION, extraSlotKey(slot.pool, slot.name), { ...slot, dispose: true });
+      await docs.replace(EXTRA_SLOTS_COLLECTION, extraSlotRecordKey(slot), { ...slot, dispose: true });
       print(values, { ...slot, dispose: true }, () => `slot ${slot.name} goes as soon as nothing works in it; work it would lose keeps it (operator slot list)`);
       return 0;
     }

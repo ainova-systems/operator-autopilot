@@ -19,7 +19,7 @@ import { isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type Opera
 import { lastAssistantMessage } from './activity.ts';
 import { claudeSessionPath } from './claude-session.ts';
 import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent } from './root.ts';
-import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, type ExtraSlot } from './slots.ts';
+import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, extraSlotRecordKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, type ExtraSlot } from './slots.ts';
 import { ensureWorktree, removeWorktree, resetWorktree } from './worktrees.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
 import { Pools } from './pools.ts';
@@ -616,13 +616,13 @@ export class Daemon {
       const outcome = await removeWorktree(this.manifest.root, extraDir(this.manifest, slot), slot.clean).catch((error: unknown) => ({ removed: false, reason: errorText(error) }));
       const key = extraSlotKey(slot.pool, slot.name);
       if (outcome.removed) {
-        await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, key);
+        await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, extraSlotRecordKey(slot));
         await this.backend.docs.delete(SLOT_SUBJECTS_COLLECTION, key).catch(() => false);
         this.log.info('removed an on-demand slot: its task is over', { pool: slot.pool, member: slot.name, subject: slot.subject });
         continue;
       }
       if (slot.blocked === outcome.reason) continue;
-      await this.backend.docs.replace(EXTRA_SLOTS_COLLECTION, key, { ...slot, blocked: outcome.reason });
+      await this.backend.docs.replace(EXTRA_SLOTS_COLLECTION, extraSlotRecordKey(slot), { ...slot, blocked: outcome.reason });
       this.log.warn('an on-demand slot stays: removing it would lose work', { pool: slot.pool, member: slot.name, reason: outcome.reason });
       if (this.manifest.rootSessions) await postInbox(this.backend.docs, stableId('s', key, outcome.reason ?? ''), `on-demand slot ${slot.name} (${slot.subject}) is done but stays: ${outcome.reason}; push or discard its work, then operator slot remove ${slot.name}`).catch(() => undefined);
     }

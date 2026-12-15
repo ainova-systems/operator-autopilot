@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { commonFolder, envFileFor, manifestName, preflight, scaffold, untrustedByClaude } from './init.ts';
+import { commonFolder, envFileFor, manifestName, preflight, scaffold, trustAdvice, untrustedByClaude } from './init.ts';
 import { parseManifest } from './manifest.ts';
 import { absentHerdr } from './test-support/project.ts';
 
@@ -114,6 +114,14 @@ test('the folders Claude Code would ask to trust are those not under a trusted f
     assert.deepEqual(untrustedByClaude([join(home, 'acme')], { home, env: {} }), [join(home, 'acme')], 'the home folder\'s trust is never recorded');
     assert.equal(untrustedByClaude(['/work/acme'], { home: join(home, 'none'), env: {} }), undefined);
     assert.equal(commonFolder(['/work/acme', '/work/acme-w1', '/work/acme-w2']), '/work');
+    config({});
+    assert.match(trustAdvice(['/work/acme', '/work/acme-w1'], { home, env: {} }) ?? '', /Run claude once in \/work and trust it/);
+    // Beside each other in the home folder, the slots share no folder whose trust Claude records.
+    const beside = trustAdvice([join(home, 'acme'), join(home, 'acme-w1')], { home, env: {} }) ?? '';
+    assert.doesNotMatch(beside, new RegExp(`Run claude once in ${home} and`));
+    assert.match(beside, /Run claude once in each and trust it, or keep the checkout and its slots in one folder below your home folder/);
+    config({ '/work': { hasTrustDialogAccepted: true } });
+    assert.equal(trustAdvice(['/work/acme', '/work/acme-w1'], { home, env: {} }), undefined);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

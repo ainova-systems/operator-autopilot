@@ -59,3 +59,26 @@ workflows:
   assert.equal(first.name, 'wx2', 'wx1 would be the directory of member fixed');
   assert.equal(allocateExtraSlot(crowded, [first], 'slot', 'task-b', 'host-a').name, 'wx3');
 });
+
+test('two slots added at once in different pools are never given one directory', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-slots-'));
+  try {
+    // Pool a's next slot wx1x1 and pool b's next slot wx1 both template to ../slot-wx1x1.
+    const tangled = parseManifest(`
+contract: 1
+project: acme
+pools:
+  a: { workspaces: { wx1: { count: 1, cwd: '../slot-{name}', worktree: true } } }
+  b: { workspaces: { w: { count: 1, cwd: '../slot-{name}x1', worktree: true } } }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`, '/work/acme/operator.yaml').manifest;
+    const docs = createFileBackend(dir, 'op-acme').docs;
+    const added = await Promise.all([addExtraSlot(tangled, docs, 'a', 'task-a', 'host-a'), addExtraSlot(tangled, docs, 'b', 'task-b', 'host-a')]);
+    const dirs = added.map((slot) => extraDir(tangled, slot));
+    assert.notEqual(dirs[0], dirs[1]);
+    assert.equal((await listExtraSlots(docs)).length, 2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
