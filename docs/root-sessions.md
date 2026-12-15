@@ -96,19 +96,36 @@ A project may add a session later - a separate quality reviewer, for example - w
 
 ## Discovery and the task queue
 
-Every project gets discovery from the packs, not from scratch. The end state is one generic
-discovery in the operator packs and, where a project has needs no pack covers, a small project module
-beside it - its queue reader, its QA status, its feedback tickets. A project with no such needs
-writes nothing.
+Discovery is always the project's own. Projects differ in where they host code (GitHub, GitLab,
+Bitbucket), where they track work (todo files in the repository, the forge's issues, Jira, a board
+such as Asana) and which states a task passes through - from a todo file that is simply done, to a
+pull-request pipeline with several review and verification phases - so no single discovery fits
+them. What every project shares is the interface:
 
-- The first generic discovery is **file-based**: each task is a file - a todo, a spec or a hand-off.
-  Where the files live is chosen per repository at setup: the folder the project already keeps
-  tasks in, a new one for an empty repository, or an untracked folder when the repository is public
-  and its queue must stay private. That works because discovery runs on the primary only.
-- "Add a task" in the communication session writes such a file. Discovery picks it up in its normal
-  order, or, when the person asks, the root hands it straight to a free slot or an on-demand slot.
-- A project whose own discovery predates the generic one keeps it until the packs cover what it
-  does; it then moves its project-specific parts into the module, and nothing else changes for it.
+- discovery is an operation, usually a `script`, that reads the live state of the project's own
+  systems and answers with a contract-1 result whose `next` requests the operations to run, each
+  with its subject and a dedupe `key`;
+- it reads the root's directives for a subject (`hold`, `priority`, `route`) from the project state
+  collection `directives` and honours them;
+- it never does the work and never changes state elsewhere; the operations it requests do.
+
+Setting up a project writes its discovery. The runtime ships a **file-based starter** - each task a
+Markdown file in a queue folder, done by an agent run in a slot - which `operator init` copies into
+the repository. The communication session then learns the repository and proposes what fits:
+
+- keep the starter, with the queue in the folder the project already keeps tasks in, a new one, or
+  an untracked one when a public repository keeps its queue private (discovery runs on the primary
+  only);
+- or replace it with a discovery over the project's own forge, tracker and states, written in the
+  repository and tested there.
+
+"Add a task" in the communication session puts the task where that discovery reads it - a file, a
+tracker item, a board card. Discovery picks it up in its normal order, or, when the person asks, the
+root hands it straight to a free slot or an on-demand slot.
+
+Skill packs may offer building blocks for a family of workflows - the operator packs do for a
+pull-request pipeline on a forge they support - but a project composes its discovery from them;
+none is shared at run time.
 
 ## Setting up a project
 
@@ -118,8 +135,9 @@ writes nothing.
    backend's key present (checked, never printed). Whatever is missing is named with how to install
    it, and init stops; a rerun continues from there. It installs nothing that needs elevated rights
    and never asks for a secret to be pasted.
-2. **Scaffold.** A minimal `operator.yaml` - this host as primary, the root sessions, one
-   development pool, the packs' file-based discovery - and the packs installed through intelligence.
+2. **Scaffold.** A minimal `operator.yaml` - this host as primary, the root sessions, one slot
+   pool - and the file-based starter discovery with its queue folder. Skill packs are the setup
+   session's choice, not init's.
 3. **Root.** The monitor and communication sessions start, and the communication session receives
    the setup prompt as its first task: learn the repository, propose where tasks are queued and how
    discovery reads them, settle the workflow with the person one question at a time, run a dry run,
