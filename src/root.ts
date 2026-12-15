@@ -172,16 +172,16 @@ export async function postInbox(docs: DocStore, key: string, text: string, now =
 /** How long the communication session must have read idle before a notice is typed into it. */
 export const QUIET_BEFORE_NOTICE_MS = 60_000;
 
-const INERT: Record<string, string> = { ';': ',', '&': '+', '|': '/', '`': '’', "'": '’', '"': '”', '$': '＄', '<': '‹', '>': '›', '(': '[', ')': ']', '\\': '/' };
+const INERT: Record<string, string> = { ';': ',', '&': '+', '|': '/', '`': '’', "'": '’', '"': '”', '$': '＄', '<': '‹', '>': '›', '(': '[', ')': ']', '\\': '/', '!': 'ǃ', '^': 'ˆ' };
 
 /**
  * A notice as it is typed: one line, without the characters a shell reads as a separator, a
- * substitution, a redirection or a quote. The session is checked to hold the pane first, but it can
+ * substitution, a redirection, a quote or a history expansion. The session is checked to hold the pane first, but it can
  * exit in the moment before the text arrives; then the shell reads `operator: ...`, a command that does
  * not exist, and nothing in it runs.
  */
 export function inert(text: string): string {
-  return text.replace(/\s+/g, ' ').replace(/[;&|`'"$<>()\\]/g, (char) => INERT[char] ?? ' ');
+  return text.replace(/\s+/g, ' ').replace(/[;&|`'"$<>()\\!^]/g, (char) => INERT[char] ?? ' ');
 }
 
 /**

@@ -33,6 +33,11 @@ root's instructions `operator/root.md` and a `tasks/` folder - and starts the co
 in the herdr workspace named after the project, with fitting the workflow to the repository as its
 first task. Open herdr and continue there. It is safe to run again: it never overwrites a file.
 
+Claude Code asks once per folder whether to trust it, and a run in a folder it does not trust waits
+on that question. `operator init` names the root and slot folders it does not trust yet and the
+folder that holds them all: run `claude` there once and trust it, and every folder below is trusted
+(the home folder itself cannot be, so keep the checkout in a folder under it).
+
 Without a root session, three paste-ready prompts for an agent session do the same by hand. Each one describes the state to reach, the limits to
 respect and how to show it is reached; the agent works out the steps for the host and the repository
 in front of it. Run the first once per host, then one of the other two at the root of the repository

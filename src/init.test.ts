@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { envFileFor, manifestName, preflight, scaffold } from './init.ts';
+import { commonFolder, envFileFor, manifestName, preflight, scaffold, untrustedByClaude } from './init.ts';
 import { parseManifest } from './manifest.ts';
 import { absentHerdr } from './test-support/project.ts';
 
@@ -101,5 +101,20 @@ test('the starter discovery asks for each task once, skips held subjects and put
     assert.equal(plain.next[1]?.key, directed.next[1]?.key, 'the key is the task, not its place in the order');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the folders Claude Code would ask to trust are those not under a trusted folder, the home folder aside', () => {
+  const home = mkdtempSync(join(tmpdir(), 'operator-home-'));
+  try {
+    const config = (projects: object): void => writeFileSync(join(home, '.claude.json'), JSON.stringify({ projects }));
+    config({ '/work': { hasTrustDialogAccepted: true }, '/other/x': { hasTrustDialogAccepted: false } });
+    assert.deepEqual(untrustedByClaude(['/work/acme', '/work/acme-w1', '/other/x', '/other/y'], { home, env: {} }), ['/other/x', '/other/y']);
+    config({ [home]: { hasTrustDialogAccepted: true } });
+    assert.deepEqual(untrustedByClaude([join(home, 'acme')], { home, env: {} }), [join(home, 'acme')], 'the home folder\'s trust is never recorded');
+    assert.equal(untrustedByClaude(['/work/acme'], { home: join(home, 'none'), env: {} }), undefined);
+    assert.equal(commonFolder(['/work/acme', '/work/acme-w1', '/work/acme-w2']), '/work');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

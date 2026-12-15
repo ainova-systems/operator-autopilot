@@ -289,7 +289,9 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
       if (worktree && count !== undefined) groups.push({ prefix: member, ...(cwd ? { cwd } : {}), ...(herdr ? { herdr } : {}), ...(host ? { host } : {}), worktree });
     }
     for (const member of members) {
-      if (member.worktree && members.some((other) => other !== member && other.cwd === member.cwd)) reader.problem(`${path}.workspaces.${member.name}.cwd`, `managed worktree ${member.cwd} is shared with another member`);
+      // Two members on one host never share a managed worktree; on different hosts the same path is two directories.
+      const near = (other: WorkspaceMember): boolean => other.host === undefined || member.host === undefined || other.host === member.host;
+      if (member.worktree && members.some((other) => other !== member && other.cwd === member.cwd && near(other))) reader.problem(`${path}.workspaces.${member.name}.cwd`, `managed worktree ${member.cwd} is shared with another member`);
     }
     pools.set(name, { kind: 'workspaces', name, members, ...(groups.length > 0 ? { groups } : {}) });
   }

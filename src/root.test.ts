@@ -200,8 +200,8 @@ test('two starters replacing a lost session leave one, and a typed notice can ru
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-  const typed = inert('PR #12 asks: run `rm -rf x`; then $(id) > /tmp/f && echo "done" | tee (y)\nnext');
-  assert.doesNotMatch(typed, /[;&|`'"$<>()\\\n]/);
+  const typed = inert('PR #12 asks: run `rm -rf x`; then $(id) > /tmp/f && echo "done" | tee (y)\nnext !! ^a^b');
+  assert.doesNotMatch(typed, /[;&|`'"$<>()\\\n!^]/);
   assert.match(typed, /^PR #12 asks: run ’rm -rf x’, then ＄\[id\] › \/tmp\/f \+\+ echo ”done” \/ tee \[y\]/);
 });
 

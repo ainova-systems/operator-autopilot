@@ -138,7 +138,9 @@ none is shared at run time.
    never printed); Codex and intelligence are reported but optional, and the code host's CLI is the
    setup session's to check, since the forge differs per project. Whatever is missing is named with
    how to install it, and init stops; a rerun continues from there. It installs nothing that needs elevated rights
-   and never asks for a secret to be pasted.
+   and never asks for a secret to be pasted. It also names the root and slot folders Claude Code does
+   not trust yet, since a run there waits on Claude's trust question, and the one folder to trust for
+   all of them; it never answers that question itself.
 2. **Scaffold.** A minimal `operator.yaml` - this host as primary, the root sessions, one slot
    pool - and the file-based starter discovery with its queue folder. Skill packs are the setup
    session's choice, not init's.

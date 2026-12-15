@@ -42,3 +42,20 @@ test('slots added one after another never share a name', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('an on-demand slot never gets a directory another slot already uses', () => {
+  const crowded = parseManifest(`
+contract: 1
+project: acme
+pools:
+  slot:
+    workspaces:
+      w: { count: 1, cwd: '../acme-{name}', worktree: true }
+      fixed: { cwd: ../acme-wx1, worktree: true }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`, '/work/acme/operator.yaml').manifest;
+  const first = allocateExtraSlot(crowded, [], 'slot', 'task-a', 'host-a');
+  assert.equal(first.name, 'wx2', 'wx1 would be the directory of member fixed');
+  assert.equal(allocateExtraSlot(crowded, [first], 'slot', 'task-b', 'host-a').name, 'wx3');
+});

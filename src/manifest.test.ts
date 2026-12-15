@@ -327,4 +327,6 @@ workflows:
   assert.match(problemsOf(text("w: { count: 1, cwd: ../slot, worktree: true }")), /w\.cwd: a group of managed worktrees needs \{name\} in its cwd/);
   assert.match(problemsOf(text('a: { cwd: ../x, worktree: true }, b: { cwd: ../x, worktree: true }')), /managed worktree .* is shared with another member/);
   assert.equal(parseManifest(text("w: { count: 2, cwd: '../slot-{name}', worktree: true }"), '/repo/operator.yaml').manifest.pools.size, 1);
+  // The same path on two hosts is two directories.
+  assert.equal(parseManifest(text('a: { host: h1, cwd: ../x, worktree: true }, b: { host: h2, cwd: ../x, worktree: true }'), '/repo/operator.yaml').manifest.pools.size, 1);
 });

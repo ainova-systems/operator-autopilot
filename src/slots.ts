@@ -49,16 +49,25 @@ export function allocateExtraSlot(manifest: Manifest, existing: ExtraSlot[], poo
   const group = (pool.groups ?? []).find((candidate) => candidate.host === undefined || candidate.host === host);
   if (!group) throw new OperatorError('NO_TEMPLATE', `pool ${poolName} has no group of managed worktrees (count with worktree: true) on host ${host}`);
   if (!group.cwd) throw new OperatorError('NO_TEMPLATE', `the ${group.prefix} group of pool ${poolName} has no cwd`);
+  // Once hosts are named, the slot belongs to the one host whose daemon creates and removes it.
+  const slotHost = namesHosts(manifest) ? group.host ?? host : undefined;
+  const near = (other?: string): boolean => slotHost === undefined || other === undefined || other === slotHost;
   const taken = new Set([...pool.members.map((member) => member.name), ...existing.filter((slot) => slot.pool === poolName).map((slot) => slot.name)]);
+  // A directory any slot on the same host already uses is never handed out again.
+  const usedDirs = new Set([
+    ...[...manifest.pools.values()].flatMap((other) => other.kind === 'workspaces' ? other.members.filter((member) => near(member.host)).map((member) => member.cwd) : []),
+    ...existing.filter((slot) => near(slot.host)).map((slot) => extraDir(manifest, slot)),
+  ]);
+  const template = group.cwd;
   let index = 1;
-  while (taken.has(`${group.prefix}x${index}`)) index += 1;
+  const free = (candidate: string): boolean => !taken.has(candidate) && !usedDirs.has(resolve(manifest.root, expandHome(template.replaceAll('{name}', candidate))));
+  while (!free(`${group.prefix}x${index}`)) index += 1;
   const name = `${group.prefix}x${index}`;
   return {
     pool: poolName,
     name,
-    // Once hosts are named, the slot belongs to the one host whose daemon creates and removes it.
-    ...(namesHosts(manifest) ? { host: group.host ?? host } : {}),
-    cwd: group.cwd.replaceAll('{name}', name),
+    ...(slotHost !== undefined ? { host: slotHost } : {}),
+    cwd: template.replaceAll('{name}', name),
     herdr: group.herdr?.replaceAll('{name}', name) ?? name,
     clean: group.worktree.clean,
     subject,

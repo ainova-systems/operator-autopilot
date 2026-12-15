@@ -15,7 +15,7 @@ import { createHerdr, listHerdrPanes } from './herdr.ts';
 import { runJobExec } from './job-exec.ts';
 import { enqueue, JobStore, type JobStatus } from './jobs.ts';
 import { createLogger, errorText, type LogLevel } from './log.ts';
-import { declaredHosts, loadManifest, manifestPath, namesHosts, thisHost, type Manifest } from './manifest.ts';
+import { declaredHosts, isLocal, loadManifest, manifestPath, namesHosts, thisHost, type Manifest } from './manifest.ts';
 import { clearPause, CONTROL_COLLECTION, readPause, requestPause } from './pause.ts';
 import { clearCooldown } from './provider-quota.ts';
 import { addQueueItem, getQueueItem, listQueue, QUEUE_COLLECTION, queuePriority, queueSourceKind, queueStatus, takeQueueItem, updateQueueItem, type QueueItem, type QueueWrite } from './queue.ts';
@@ -25,7 +25,7 @@ import { capabilityProblems, checkCapabilities, openState } from './state/open.t
 import type { StateBackend } from './state/types.ts';
 import { fireTrigger } from './triggers.ts';
 import { validateProject } from './validate.ts';
-import { manifestName, preflight, scaffold } from './init.ts';
+import { commonFolder, manifestName, preflight, scaffold, untrustedByClaude } from './init.ts';
 import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION } from './slots.ts';
 import { WaitStore } from './waits.ts';
@@ -418,11 +418,18 @@ async function commandInit(values: Values): Promise<number> {
   const manifest = load({ ...values, manifest: join(dir, 'operator.yaml') });
   if (!manifest.rootSessions) throw new OperatorError('NO_ROOT', 'operator.yaml declares no root sessions (root:); add them, or start the daemon without init');
   if (!isRootHost(manifest, thisHost())) throw new OperatorError('NOT_PRIMARY', `the root sessions run on the primary host ${manifest.primary ?? '(none named)'}, and this is ${thisHost()}: run operator init there`);
-  const backend = openState(manifest, {});
+  const backend = openForCommand(manifest);
   await checkCapabilities(manifest, backend);
+  // Claude Code asks once per folder whether to trust it, and an unattended run there waits on the question.
+  const slotDirs = [...manifest.pools.values()].flatMap((pool) => pool.kind === 'workspaces' ? pool.members.filter((member) => member.worktree && isLocal(member, thisHost())).map((member) => member.cwd) : []);
+  const untrusted = untrustedByClaude([manifest.root, ...slotDirs]);
+  const trustNote = untrusted && untrusted.length > 0
+    ? `Claude Code does not trust ${untrusted.join(', ')} yet: a run there waits on its trust question. Run claude once in ${commonFolder([manifest.root, ...slotDirs])} and trust it; every folder below a trusted one is trusted too.`
+    : undefined;
+  if (trustNote && !values.json) process.stdout.write(`warn  claude trust  ${trustNote}\n`);
   const log = createLogger({ level: (values['log-level'] as LogLevel | undefined) ?? 'warn' });
   const started = await ensureCommunication({ manifest, docs: backend.docs, herdr, host: thisHost(), log }, { first: rootText(manifest, 'setup') });
-  print(values, { checks, written, project, session: started.session, action: started.action }, () => [
+  print(values, { checks, written, project, session: started.session, action: started.action, ...(trustNote ? { trust: trustNote } : {}) }, () => [
     '',
     written.length > 0 ? `wrote ${written.join(', ')}` : 'every starter file existed already; none was changed',
     `${started.action === 'started' ? 'started' : started.action === 'restarted' ? 'restarted' : 'found'} the communication session in herdr workspace ${manifest.herdr.workspace ?? project}, tab "operator: root"`,

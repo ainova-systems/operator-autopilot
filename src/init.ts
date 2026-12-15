@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { Herdr } from './herdr.ts';
 import { packageFile } from './manifest.ts';
@@ -32,6 +32,39 @@ export function manifestName(text: string, fallback: string): string {
 
 export function envFileFor(project: string, home = homedir()): string {
   return join(home, '.config', 'operator', `${project}.env`);
+}
+
+/**
+ * The directories Claude Code would stop in with its trust question: those neither trusted nor below
+ * a trusted folder, as Claude Code records them in its own configuration. The home folder's trust is
+ * never recorded, so it counts for nothing here. Undefined when that configuration cannot be read.
+ */
+export function untrustedByClaude(dirs: string[], deps: { env?: Record<string, string | undefined>; home?: string } = {}): string[] | undefined {
+  const env = deps.env ?? process.env;
+  const home = deps.home ?? homedir();
+  let projects: Record<string, { hasTrustDialogAccepted?: unknown } | undefined>;
+  try {
+    const config = JSON.parse(readFileSync(join(env['CLAUDE_CONFIG_DIR'] ?? home, '.claude.json'), 'utf8')) as { projects?: typeof projects };
+    projects = config.projects ?? {};
+  } catch {
+    return undefined;
+  }
+  const trusted = (dir: string): boolean => {
+    for (let current = dir; ; current = dirname(current)) {
+      if (current !== home && projects[current]?.hasTrustDialogAccepted === true) return true;
+      if (dirname(current) === current) return false;
+    }
+  };
+  return dirs.filter((dir) => !trusted(dir));
+}
+
+/** The deepest folder holding every one of `dirs`: the one to trust once for all of them. */
+export function commonFolder(dirs: string[]): string {
+  const parts = dirs.map((dir) => dir.split(sep));
+  const first = parts[0] ?? [];
+  let length = 0;
+  while (length < first.length && parts.every((other) => other[length] === first[length])) length += 1;
+  return first.slice(0, length).join(sep) || sep;
 }
 
 /**
