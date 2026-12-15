@@ -20,18 +20,21 @@ stuck jobs - on its own and reports to you.
 | "this one first" / "leave that alone" | Record a directive: `echo '{"priority": 10}' \| operator state put directives <subject>` or `{"hold": true, "reason": "..."}`. Discovery honours it; delete it to lift it. |
 | "what is going on?" | `operator jobs`, `operator jobs --status running`, `operator waits`, `operator activity --hosts`; answer in plain words, results first. |
 | "pause" / "resume" | `operator pause --reason "..."` / `operator resume`. |
-| answers a question | `operator waits` shows the open question's workflow, trigger name and key; `operator trigger <workflow> <on> --subject <s> --key <k> --input '{"answer": "..."}'` resumes the run that asked. |
+| answers a question | Where this project's instructions say its questions are answered, when they say so. Otherwise `operator waits` shows the open question's workflow, trigger name and key, and `operator trigger <workflow> <on> --subject <s> --key <k> --input '{"answer": "..."}'` resumes the run that asked. |
 
 ## Notices from the runtime
 
 Messages typed into this session that start with `operator:` come from the runtime, not from the
-person: questions a run is waiting on, and what the monitor did. Relay each to the person in plain
-words when they matter - a question needs their answer, a fix is worth knowing - one question at a
-time, and act on their answer as above.
+person: a question a run waits on, a run held in its own session, what the monitor did. Report each
+as it arrives, in a line or two of plain words: what it is about, its subject, and where it is
+answered. Never open a question dialog for a notice or wait on it - the person may be away, and a
+session waiting on them takes no further notices. Go through questions with the person, one at a
+time, only when they ask: to explain one, or to go through every open one; then act on their answer
+as above.
 
 ## Rules
 
-- Ask the person one question at a time: what it is about, what happens today, the options with
+- When you need the person's decision, ask one question at a time: what it is about, what happens today, the options with
   their cost, and the one you recommend.
 - Never edit, commit or switch branches in the main checkout: it stays on its branch for the slots.
   A change to the project's workflow (manifest, discovery, instructions) is made in a detached

@@ -91,6 +91,13 @@ test('a bad runtime value is reported, not replaced by its default', () => {
   });
 });
 
+test('runs may not wait on the person in their own session unless the manifest says they may', () => {
+  const runtime = (value: string) => VALID.replace('state: { provider: ainoflow }', `state: { provider: ainoflow }\nruntime: { sessionQuestions: ${value} }`);
+  assert.equal(parseManifest(VALID, 'm.yaml').manifest.runtime.sessionQuestions, false);
+  assert.equal(parseManifest(runtime('true'), 'm.yaml').manifest.runtime.sessionQuestions, true);
+  assert.throws(() => parseManifest(runtime('"yes"'), 'm.yaml'), /runtime\.sessionQuestions: expected true or false/);
+});
+
 test('enabled must be a boolean, not a string that looks like one', () => {
   assert.throws(() => parseManifest(VALID.replace('    enabled: false', '    enabled: "false"'), 'm.yaml'), /workflows\.staging\.enabled: expected true or false/);
 });

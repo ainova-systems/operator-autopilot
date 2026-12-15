@@ -35,6 +35,8 @@ export interface CommandContext {
   codexAgent?: CodexAgent;
   /** An interactive run that got its terminal: claude starts a session instead of `-p`. */
   attended?: boolean;
+  /** `runtime.sessionQuestions`: an attended session may ask the person and wait in its terminal. */
+  sessionQuestions?: boolean;
   /** A claude session this run starts under a known id, or resumes when `resume` is set. */
   session?: { id: string; resume: boolean };
   /** The schema's JSON text, which a structured-output claude run passes to `--json-schema`. */
@@ -77,8 +79,10 @@ export function buildCommand(op: OperationSpec, context: CommandContext): Engine
       const structured = op.structuredOutput ? ['--json-schema', context.jsonSchema ?? '', ...(context.claudeAgentPrompt ? ['--append-system-prompt', context.claudeAgentPrompt] : [])] : [];
       // A session takes the prompt as its first message and stays open; -p answers once and exits.
       // A per-subject tab names its session, so the next run of the operation continues it.
+      // An attended session left without the tools that wait in the terminal asks through its result.
+      const noQuestions = context.attended && !context.sessionQuestions ? [NO_SESSION_QUESTIONS] : [];
       const outputArgs = context.attended || op.args.some((arg) => arg === '--output-format' || arg.startsWith('--output-format=')) ? [] : ['--output-format', 'stream-json', '--verbose'];
-      const argv = (session: string[]): string[] => ['claude', ...(context.attended ? [] : ['-p']), prompt, ...session, ...(op.model ? ['--model', op.model] : []), ...structured, ...op.args, ...outputArgs];
+      const argv = (session: string[]): string[] => ['claude', ...(context.attended ? [] : ['-p']), prompt, ...session, ...(op.model ? ['--model', op.model] : []), ...structured, ...noQuestions, ...op.args, ...outputArgs];
       const output = outputPath ? { outputPath } : {};
       // A structured-output run answers once, so it never starts or resumes a session.
       if (!context.session || op.structuredOutput) return { argv: argv([]), ...output };
@@ -126,6 +130,13 @@ export function findCodexThread(output: string): string | undefined {
   }
   return found;
 }
+
+/**
+ * The Claude tools that stop a session until the person answers in its terminal: a question dialog,
+ * and plan mode, whose exit asks for approval. An attended run gets them denied unless
+ * `runtime.sessionQuestions` is on; one `=` argument, so the list cannot swallow the next one.
+ */
+export const NO_SESSION_QUESTIONS = '--disallowedTools=AskUserQuestion,EnterPlanMode,ExitPlanMode';
 
 /** Creates a Codex-compatible task only for an explicitly opted-in Claude operation. */
 export function codexFallback(op: OperationSpec): OperationSpec {

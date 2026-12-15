@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- A run no longer waits in its own session for the person: unless `runtime.sessionQuestions` is on, an interactive Claude session starts without its question dialog and plan mode, so it asks only through a `needs-input` result, and the idle nudge tells a session that asked in plain text to do so. A session still held in its pane (`blocked`), or idle after its nudges, is also reported in the root's communication session.
+- The root's communication session reports each notice in a line or two and never waits on the person for it; it goes through questions with them only when they ask. A question notice no longer tells it to answer with `operator trigger`: the project's instructions say where questions are answered.
+
 ## [0.13.0] - 2026-12-15
 
 - A project can have a root (`root:` in `operator.yaml`, design in `docs/root-sessions.md`): the daemon keeps a Claude communication session open in the main checkout for the person to talk to, types the questions runs ask and the monitor's outcomes into it once it has been idle for a minute, as whole notices a shell could run nothing from, and runs a fresh monitor session for each job that failed after its retries, each job queued past `root.monitor.stuckAfter`, and each event `operator event` raises.
