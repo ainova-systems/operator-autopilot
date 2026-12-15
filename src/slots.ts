@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { normalize, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { OperatorError } from './errors.ts';
 import { expandHome, namesHosts, type Manifest, type WorkspaceMember } from './manifest.ts';
 import type { DocStore } from './state/types.ts';
@@ -8,6 +8,10 @@ import type { DocStore } from './state/types.ts';
 export const EXTRA_SLOTS_COLLECTION = 'extra-slots';
 /** The subject each managed worktree last worked on, so a new task finds it reset. */
 export const SLOT_SUBJECTS_COLLECTION = 'slot-subjects';
+/** The directory each on-demand slot holds, keyed by that directory on its host, taken before the slot is recorded. */
+export const SLOT_DIRS_COLLECTION = 'slot-dirs';
+
+export interface SlotDir { pool: string; name: string; host?: string; dir: string; at: string }
 
 export interface ExtraSlot {
   pool: string;
@@ -32,11 +36,12 @@ export function extraSlotKey(pool: string, name: string): string {
 }
 
 /**
- * The key of an on-demand slot's record: its directory on its host. Recording is create-only, so two
- * slots allocated at the same moment, in one pool or two, can never both be given one directory.
+ * The key of the directory an on-demand slot holds: the directory resolved as its daemon resolves it,
+ * on its host. Taken create-only, like the slot's own pool-and-name record, so two slots added at the
+ * same moment never share a name in one pool, nor a directory in any.
  */
-export function extraSlotRecordKey(slot: Pick<ExtraSlot, 'host' | 'cwd'>): string {
-  return `dir-${createHash('sha256').update(`${slot.host ?? ''}\u0000${normalize(slot.cwd)}`).digest('hex').slice(0, 24)}`;
+export function slotDirKey(manifest: Manifest, slot: ExtraSlot): string {
+  return `d${createHash('sha256').update(`${slot.host ?? ''}\u0000${extraDir(manifest, slot)}`).digest('hex').slice(0, 24)}`;
 }
 
 const MAX_CANDIDATES = 1000;
@@ -54,7 +59,7 @@ export function extraMember(manifest: Manifest, slot: ExtraSlot): WorkspaceMembe
  * The next on-demand slot of a pool on a host: named after the first managed group that runs there,
  * `<prefix>x<n>`, with the smallest `n` neither a member nor another extra slot holds.
  */
-export function allocateExtraSlot(manifest: Manifest, existing: ExtraSlot[], poolName: string, subject: string, host: string, now = new Date()): ExtraSlot {
+export function allocateExtraSlot(manifest: Manifest, existing: ExtraSlot[], poolName: string, subject: string, host: string, now = new Date(), reserved: SlotDir[] = []): ExtraSlot {
   const pool = manifest.pools.get(poolName);
   if (pool?.kind !== 'workspaces') throw new OperatorError('UNKNOWN_POOL', `pool ${poolName} is not a workspaces pool`);
   const group = (pool.groups ?? []).find((candidate) => candidate.host === undefined || candidate.host === host);
@@ -68,6 +73,7 @@ export function allocateExtraSlot(manifest: Manifest, existing: ExtraSlot[], poo
   const usedDirs = new Set([
     ...[...manifest.pools.values()].flatMap((other) => other.kind === 'workspaces' ? other.members.filter((member) => near(member.host)).map((member) => member.cwd) : []),
     ...existing.filter((slot) => near(slot.host)).map((slot) => extraDir(manifest, slot)),
+    ...reserved.filter((taken) => near(taken.host)).map((taken) => taken.dir),
   ]);
   const template = group.cwd;
   let index = 1;
@@ -96,8 +102,13 @@ export async function listExtraSlots(docs: DocStore): Promise<ExtraSlot[]> {
 /** Records a new on-demand slot; the daemon of its host creates its worktree when its first job starts. */
 export async function addExtraSlot(manifest: Manifest, docs: DocStore, poolName: string, subject: string, host: string, by?: string): Promise<ExtraSlot> {
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const slot = { ...allocateExtraSlot(manifest, await listExtraSlots(docs), poolName, subject, host), ...(by ? { by } : {}) };
-    if ((await docs.create(EXTRA_SLOTS_COLLECTION, extraSlotRecordKey(slot), slot)) === 'created') return slot;
+    const reserved = (await docs.list<SlotDir>(SLOT_DIRS_COLLECTION)).map((item) => item.value);
+    const slot = { ...allocateExtraSlot(manifest, await listExtraSlots(docs), poolName, subject, host, new Date(), reserved), ...(by ? { by } : {}) };
+    const dirKey = slotDirKey(manifest, slot);
+    const dir: SlotDir = { pool: slot.pool, name: slot.name, ...(slot.host ? { host: slot.host } : {}), dir: extraDir(manifest, slot), at: slot.createdAt };
+    if ((await docs.create(SLOT_DIRS_COLLECTION, dirKey, dir)) === 'exists') continue;
+    if ((await docs.create(EXTRA_SLOTS_COLLECTION, extraSlotKey(slot.pool, slot.name), slot)) === 'created') return slot;
+    await docs.delete(SLOT_DIRS_COLLECTION, dirKey);
   }
   throw new OperatorError('SLOT_RACE', 'another writer kept taking the next slot name; try again');
 }

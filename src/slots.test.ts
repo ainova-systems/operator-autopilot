@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseManifest } from './manifest.ts';
-import { addExtraSlot, allocateExtraSlot, extraDir, extraMember, listExtraSlots } from './slots.ts';
+import { addExtraSlot, allocateExtraSlot, extraDir, extraMember, listExtraSlots, SLOT_DIRS_COLLECTION } from './slots.ts';
 import { createFileBackend } from './state/file.ts';
 
 const manifest = parseManifest(`
@@ -78,6 +78,46 @@ workflows:
     const dirs = added.map((slot) => extraDir(tangled, slot));
     assert.notEqual(dirs[0], dirs[1]);
     assert.equal((await listExtraSlots(docs)).length, 2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('two slots added at once never share a directory however it is spelled, nor a name in one pool', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-slots-'));
+  try {
+    // One directory, /work/slot-wx1x1, spelled relative in pool a and absolute in pool b.
+    const spelled = parseManifest(`
+contract: 1
+project: acme
+pools:
+  a: { workspaces: { wx1: { count: 1, cwd: '../slot-{name}', worktree: true } } }
+  b: { workspaces: { w: { count: 1, cwd: '/work/slot-{name}x1', worktree: true } } }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`, '/work/acme/operator.yaml').manifest;
+    const docs = createFileBackend(join(dir, 'one'), 'op-acme').docs;
+    const both = await Promise.all([addExtraSlot(spelled, docs, 'a', 'task-a', 'host-a'), addExtraSlot(spelled, docs, 'b', 'task-b', 'host-a')]);
+    assert.notEqual(extraDir(spelled, both[0]), extraDir(spelled, both[1]));
+    // Two hosts adding to one hostless group at once: different directories, still different names.
+    const hosted = parseManifest(`
+contract: 1
+project: acme
+pools:
+  slot:
+    workspaces:
+      f1: { host: h1, cwd: ../f1 }
+      f2: { host: h2, cwd: ../f2 }
+      w: { count: 1, cwd: '../acme-{name}', worktree: true }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`, '/work/acme/operator.yaml').manifest;
+    const other = createFileBackend(join(dir, 'two'), 'op-acme').docs;
+    const named = await Promise.all([addExtraSlot(hosted, other, 'slot', 'task-a', 'h1'), addExtraSlot(hosted, other, 'slot', 'task-b', 'h2')]);
+    assert.notEqual(named[0].name, named[1].name);
+    // A directory left taken by an add that stopped is skipped, not fought over.
+    await other.create(SLOT_DIRS_COLLECTION, 'dleft', { pool: 'slot', name: 'wx9', host: 'h1', dir: '/work/acme-wx3', at: new Date().toISOString() });
+    assert.equal((await addExtraSlot(hosted, other, 'slot', 'task-c', 'h1')).name, 'wx4');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
