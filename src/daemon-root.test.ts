@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import { enqueue } from './jobs.ts';
 import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
-import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraSlotKey, listExtraSlots, type ExtraSlot } from './slots.ts';
+import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotKey, listExtraSlots, type ExtraSlot } from './slots.ts';
 import { createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 
 const projects: TestProject[] = [];
@@ -113,7 +113,8 @@ test('an on-demand slot runs its task and is removed once nothing works in it', 
   assert.equal(extra.name, 'mx1');
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'tidy', subject: 'task-x', input: {}, member: 'mx1', trigger: { id: 'x1', name: 'test', kind: 'manual' } });
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'tidy', 'task-x')).some((job) => job.status === 'done'));
-  assert.ok(existsSync(join(extra.cwd, 'Temp', 'task-x')), 'it ran in the on-demand slot');
+  const dir = extraDir(p.manifest, extra);
+  assert.ok(existsSync(join(dir, 'Temp', 'task-x')), 'it ran in the on-demand slot');
   assert.equal((await jobsBy(daemon, 'tidy', 'task-x'))[0]?.member, 'mx1');
   // Within its grace period and not asked to go, it stays.
   await daemon.poll(new Date(Date.now() + 2 * 60_000));
@@ -122,7 +123,7 @@ test('an on-demand slot runs its task and is removed once nothing works in it', 
   await p.backend.docs.replace<ExtraSlot>(EXTRA_SLOTS_COLLECTION, extraSlotKey('managed', 'mx1'), { ...extra, dispose: true });
   await daemon.poll(new Date(Date.now() + 5 * 60_000));
   assert.deepEqual(await listExtraSlots(p.backend.docs), []);
-  assert.equal(existsSync(extra.cwd), false);
+  assert.equal(existsSync(dir), false);
   assert.doesNotMatch(git(p.root, 'worktree', 'list'), /mx1/);
 });
 
@@ -143,4 +144,22 @@ test('with a primary, a job no workspace binds runs only on the primary', async 
   assert.equal((await jobsBy(vm2, 'free'))[0]?.status, 'queued', 'a worker host leaves it to the primary');
   await pollUntil(vm1, async () => (await jobsBy(vm1, 'free'))[0]?.status === 'done');
   assert.equal((await jobsBy(vm1, 'free'))[0]?.run?.host, 'vm1');
+});
+
+test('with a primary, a job for a pool only a worker serves still runs on that worker', async () => {
+  const p = await project({
+    topLevel: 'primary: vm1',
+    pools: '  host-slot:\n    workspaces:\n      h1: { host: vm1, cwd: . }\n  worker-slot:\n    workspaces:\n      r1: { host: vm2, cwd: . }\n',
+    extraOperations: "      remote: { kind: script, command: 'node \"$(dirname \"$OPERATOR_MANIFEST\")/scripts/free.mjs\"', pool: worker-slot }",
+  });
+  writeFileSync(join(p.root, 'scripts', 'free.mjs'), "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'done' }));\n");
+  const vm1 = p.daemon({ host: 'vm1' });
+  const vm2 = p.daemon({ host: 'vm2' });
+  assert.equal(await vm1.acquireLeader(), true);
+  assert.equal(await vm2.acquireLeader(), true);
+  await enqueue(vm1.jobs, { project: 'demo', workflow: 'demo', operation: 'remote', subject: 's', input: {}, trigger: { id: 'r1', name: 'test', kind: 'manual' } });
+  await vm1.poll();
+  assert.equal((await jobsBy(vm1, 'remote'))[0]?.status, 'queued', 'the primary has no member of that pool');
+  await pollUntil(vm2, async () => (await jobsBy(vm2, 'remote'))[0]?.status === 'done');
+  assert.equal((await jobsBy(vm2, 'remote'))[0]?.run?.host, 'vm2');
 });

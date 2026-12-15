@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { OperatorError } from './errors.ts';
-import { namesHosts, type Manifest, type WorkspaceMember } from './manifest.ts';
+import { expandHome, namesHosts, type Manifest, type WorkspaceMember } from './manifest.ts';
 import type { DocStore } from './state/types.ts';
 
 /** On-demand slots: extra managed worktrees made for one task each, disposed of when it is over. */
@@ -12,6 +12,7 @@ export interface ExtraSlot {
   pool: string;
   name: string;
   host?: string;
+  /** The directory as the manifest's group writes it, relative to the main checkout of the slot's host. */
   cwd: string;
   herdr: string;
   clean: string[];
@@ -29,8 +30,13 @@ export function extraSlotKey(pool: string, name: string): string {
   return `${pool}.${name}`;
 }
 
-export function extraMember(slot: ExtraSlot): WorkspaceMember {
-  return { name: slot.name, cwd: slot.cwd, herdr: slot.herdr, ...(slot.host ? { host: slot.host } : {}), worktree: { clean: slot.clean } };
+/** The slot's directory on this host: resolved against this host's main checkout, like a declared member's. */
+export function extraDir(manifest: Manifest, slot: ExtraSlot): string {
+  return resolve(manifest.root, expandHome(slot.cwd));
+}
+
+export function extraMember(manifest: Manifest, slot: ExtraSlot): WorkspaceMember {
+  return { name: slot.name, cwd: extraDir(manifest, slot), herdr: slot.herdr, ...(slot.host ? { host: slot.host } : {}), worktree: { clean: slot.clean } };
 }
 
 /**
@@ -52,7 +58,7 @@ export function allocateExtraSlot(manifest: Manifest, existing: ExtraSlot[], poo
     name,
     // Once hosts are named, the slot belongs to the one host whose daemon creates and removes it.
     ...(namesHosts(manifest) ? { host: group.host ?? host } : {}),
-    cwd: resolve(manifest.root, group.cwd.replaceAll('{name}', name)),
+    cwd: group.cwd.replaceAll('{name}', name),
     herdr: group.herdr?.replaceAll('{name}', name) ?? name,
     clean: group.worktree.clean,
     subject,

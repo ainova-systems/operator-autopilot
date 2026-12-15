@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -41,9 +41,31 @@ export async function wouldLoseWork(cwd: string, clean: string[] = []): Promise<
   return stray === '' ? undefined : 'it has commits no branch holds';
 }
 
-/** Creates the slot's locked worktree of the main checkout unless its directory exists. */
+/**
+ * Refuses a directory that is not a worktree of the main checkout's repository at its own top: the
+ * main checkout itself, an ordinary directory (git would act on the repository around it), or another
+ * repository. Every change to a slot passes this first.
+ */
+export async function assertSlotWorktree(root: string, cwd: string): Promise<void> {
+  const real = realpathSync(cwd);
+  if (real === realpathSync(root)) throw new Error(`${cwd} is the main checkout, not a slot`);
+  let top: string;
+  let common: string;
+  let rootCommon: string;
+  try {
+    top = realpathSync(await git(cwd, ['rev-parse', '--show-toplevel']));
+    common = realpathSync(resolve(cwd, await git(cwd, ['rev-parse', '--git-common-dir'])));
+    rootCommon = realpathSync(resolve(root, await git(root, ['rev-parse', '--git-common-dir'])));
+  } catch {
+    throw new Error(`${cwd} is not a git worktree`);
+  }
+  if (top !== real) throw new Error(`${cwd} is a directory inside ${top}, not a worktree of its own`);
+  if (common !== rootCommon) throw new Error(`${cwd} belongs to another repository`);
+}
+
+/** Creates the slot's locked worktree of the main checkout unless it exists; an existing one must be a worktree of it. */
 export async function ensureWorktree(root: string, cwd: string): Promise<'exists' | 'created'> {
-  if (existsSync(cwd)) return 'exists';
+  if (existsSync(cwd)) { await assertSlotWorktree(root, cwd); return 'exists'; }
   await mkdir(dirname(cwd), { recursive: true });
   await git(root, ['worktree', 'add', '--quiet', '--lock', '--detach', cwd, await baseRevision(root)]);
   return 'created';
@@ -55,6 +77,7 @@ export async function ensureWorktree(root: string, cwd: string): Promise<'exists
  */
 export async function resetWorktree(root: string, cwd: string, clean: string[]): Promise<{ reset: boolean; reason?: string }> {
   if (!existsSync(cwd)) return { reset: false, reason: 'it does not exist' };
+  await assertSlotWorktree(root, cwd);
   const loses = await wouldLoseWork(cwd, clean);
   if (loses) return { reset: false, reason: loses };
   for (const path of clean) await rm(join(cwd, path), { recursive: true, force: true });
@@ -68,6 +91,7 @@ export async function removeWorktree(root: string, cwd: string, clean: string[] 
     await gitOk(root, ['worktree', 'prune']);
     return { removed: true };
   }
+  await assertSlotWorktree(root, cwd);
   const loses = await wouldLoseWork(cwd, clean);
   if (loses) return { removed: false, reason: loses };
   for (const path of clean) await rm(join(cwd, path), { recursive: true, force: true });

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { claudeSessionExists } from './claude-session.ts';
 import type { JsonObject } from './contract.ts';
 import { HerdrRefusal, shellQuote, type Herdr, type HerdrTab } from './herdr.ts';
-import { enqueue, type JobRecord, type JobStore } from './jobs.ts';
+import { enqueue, stableId, type JobRecord, type JobStore } from './jobs.ts';
 import { errorText, type Logger } from './log.ts';
 import { MONITOR_OPERATION, namesHosts, packageFile, ROOT_WORKFLOW, type Manifest } from './manifest.ts';
 import type { DocStore } from './state/types.ts';
@@ -15,6 +15,9 @@ export const ROOT_SESSIONS_COLLECTION = 'root-sessions';
 /** Notices for the person, delivered into the communication session when it is idle. */
 export const ROOT_INBOX_COLLECTION = 'root-inbox';
 const INBOX_TTL_MS = 14 * 86_400_000;
+/** The events already handed to the monitor, by id, so one is raised once however long its job is kept. */
+export const ROOT_EVENTS_COLLECTION = 'root-events';
+const EVENT_TTL_MS = 30 * 86_400_000;
 /** A communication session that ended is started again at most this often. */
 const RESTART_EVERY_MS = 5 * 60_000;
 const NOTICE_LIMIT = 400;
@@ -33,9 +36,10 @@ export interface RootSession {
 
 export interface InboxItem { text: string; createdAt: string; deliveredAt?: string }
 
-/** Whether this host runs the root sessions: the primary, or the only host when none is named. */
+/** Whether this host runs the root sessions: the primary when one is named, else the one host there is. */
 export function isRootHost(manifest: Manifest, host: string): boolean {
-  return manifest.rootSessions !== undefined && (!namesHosts(manifest) || manifest.primary === host);
+  if (manifest.rootSessions === undefined) return false;
+  return manifest.primary !== undefined ? manifest.primary === host : !namesHosts(manifest);
 }
 
 function fill(template: string, manifest: Manifest): string {
@@ -142,9 +146,16 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
     firstFile = join(dir, 'first.md');
     await writeFile(firstFile, options.first);
   }
-  await deps.herdr.runInPane(tab.paneId, await startLine(deps.manifest, dir, { id: sessionId, resume }, systemFile, firstFile));
   const session: RootSession = { host: deps.host, workspaceId: tab.workspaceId, tabId: tab.tabId, paneId: tab.paneId, sessionId, startedAt: now.toISOString() };
-  await deps.docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', session);
+  // The first session is recorded once-only, before it starts: `operator init` and a daemon starting
+  // it at the same moment leave one session, and the loser closes the tab it opened.
+  if (!record && (await deps.docs.create(ROOT_SESSIONS_COLLECTION, 'communication', session)) === 'exists') {
+    await deps.herdr.closeTab(tab.tabId).catch(() => undefined);
+    const winner = (await deps.docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication'))?.value;
+    return { session: winner ?? session, action: 'running' };
+  }
+  if (record) await deps.docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', session);
+  await deps.herdr.runInPane(tab.paneId, await startLine(deps.manifest, dir, { id: sessionId, resume }, systemFile, firstFile));
   deps.log.info('started the communication session', { pane: tab.paneId, resumed: resume });
   return { session, action: 'started' };
 }
@@ -160,7 +171,10 @@ export const QUIET_BEFORE_NOTICE_MS = 60_000;
 /**
  * Types the undelivered notices into the communication session as one message, only once its agent
  * has read idle for `QUIET_BEFORE_NOTICE_MS`, so a notice rarely lands in a message the person is
- * still writing there. `quiet` is the caller's memory of since when it has read idle.
+ * still writing there, and only while the agent - not the pane's shell - holds the terminal. A
+ * message takes whole notices up to its limit; the rest wait for the next one. Delivery is at least
+ * once: a crash between typing and recording it types the notice again. `quiet` is the caller's
+ * memory of since when the session has read idle.
  */
 export async function deliverInbox(deps: RootDeps, quiet: { idleSince?: number }, now = new Date()): Promise<number> {
   const record = (await deps.docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication'))?.value;
@@ -169,10 +183,18 @@ export async function deliverInbox(deps: RootDeps, quiet: { idleSince?: number }
   if (status !== 'idle' && status !== 'done') { delete quiet.idleSince; return 0; }
   quiet.idleSince ??= now.getTime();
   if (now.getTime() - quiet.idleSince < QUIET_BEFORE_NOTICE_MS) return 0;
-  const pending = (await deps.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).filter((item) => !item.value.deliveredAt).sort((a, b) => a.value.createdAt.localeCompare(b.value.createdAt));
-  if (pending.length === 0) return 0;
-  let message = `operator: ${pending.map((item) => item.value.text.replace(/\s+/g, ' ')).join(' | ')}`;
-  if (message.length > MESSAGE_LIMIT) message = `${message.slice(0, MESSAGE_LIMIT - 40)}… (more: operator state list ${ROOT_INBOX_COLLECTION})`;
+  const waiting = (await deps.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).filter((item) => !item.value.deliveredAt).sort((a, b) => a.value.createdAt.localeCompare(b.value.createdAt));
+  if (waiting.length === 0) return 0;
+  // An agent that exited leaves its last status behind; typed into the shell, a notice would run.
+  if ((await deps.herdr.atShell(record.paneId).catch(() => undefined)) !== false) return 0;
+  const pending: typeof waiting = [];
+  let message = 'operator:';
+  for (const item of waiting) {
+    const next = `${message}${pending.length > 0 ? ' |' : ''} ${item.value.text.replace(/\s+/g, ' ')}`;
+    if (pending.length > 0 && next.length > MESSAGE_LIMIT) break;
+    pending.push(item);
+    message = next;
+  }
   await deps.herdr.runInPane(record.paneId, message);
   for (const item of pending) {
     await deps.docs.replace(ROOT_INBOX_COLLECTION, item.key, { ...item.value, deliveredAt: now.toISOString() }, { ttlMs: INBOX_TTL_MS }).catch((error: unknown) => {
@@ -201,12 +223,16 @@ export function jobSummary(job: JobRecord, status: string, message?: string): Js
 }
 
 /**
- * Queues one monitor run for an event. `id` makes it once-only: the same event raised again, by a
- * restarted daemon say, is the same job. Undefined when the project runs no monitor.
+ * Queues one monitor run for an event. `id` makes it once-only for 30 days: the same event raised
+ * again - by a restarted daemon, or a stuck job still queued after the monitor's job record expired -
+ * is the job already queued. Undefined when the project runs no monitor.
  */
 export async function raiseEvent(jobs: JobStore, manifest: Manifest, event: { name: string; id: string; subject: string; detail: JsonObject }): Promise<{ id: string; created: boolean } | undefined> {
   if (!manifest.rootSessions?.monitor) return undefined;
-  return enqueue(jobs, {
+  const markerKey = stableId('e', event.id);
+  const marker = (await jobs.docs.get<{ job: string }>(ROOT_EVENTS_COLLECTION, markerKey))?.value;
+  if (marker) return { id: marker.job, created: false };
+  const queued = await enqueue(jobs, {
     project: manifest.project,
     workflow: ROOT_WORKFLOW,
     operation: MONITOR_OPERATION,
@@ -214,4 +240,7 @@ export async function raiseEvent(jobs: JobStore, manifest: Manifest, event: { na
     input: { event: event.name, ...event.detail },
     trigger: { id: `event:${event.id}`, name: event.name, kind: 'event' },
   });
+  // Written after the job, so a crash in between raises the event again into the same job.
+  await jobs.docs.create(ROOT_EVENTS_COLLECTION, markerKey, { job: queued.id, event: event.name, at: new Date().toISOString() }, EVENT_TTL_MS);
+  return queued;
 }

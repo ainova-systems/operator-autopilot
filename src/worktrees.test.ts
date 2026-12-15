@@ -79,3 +79,22 @@ test('a slot with only ignored files left is removed', (t) => {
     assert.doesNotMatch(git(root, 'worktree', 'list'), /project-w1/);
   })();
 });
+
+test('only a worktree of this repository at its own top is ever treated as a slot', (t) => {
+  const { root, slot } = repository(t);
+  return (async () => {
+    // The main checkout, an ordinary directory inside it (git would act on the checkout), another repository.
+    await assert.rejects(ensureWorktree(root, root), /is the main checkout/);
+    const inside = join(root, 'plain');
+    mkdirSync(inside);
+    await assert.rejects(ensureWorktree(root, inside), /a directory inside .*, not a worktree of its own/);
+    await assert.rejects(resetWorktree(root, inside, []), /not a worktree of its own/);
+    await assert.rejects(removeWorktree(root, inside), /not a worktree of its own/);
+    const other = join(slot, '..', 'other');
+    execFileSync('git', ['init', '--quiet', other]);
+    await assert.rejects(ensureWorktree(root, other), /belongs to another repository/);
+    assert.equal(git(root, 'symbolic-ref', '--short', 'HEAD'), 'main', 'the main checkout keeps its branch');
+    assert.equal(await ensureWorktree(root, slot), 'created');
+    assert.equal(await ensureWorktree(root, slot), 'exists');
+  })();
+});

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { CONTRACT_VERSION, RESULT_STATUSES, type JsonObject, type ResultStatus } from './contract.ts';
@@ -171,7 +171,7 @@ function isObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function expandHome(path: string): string {
+export function expandHome(path: string): string {
   return path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path;
 }
 
@@ -280,7 +280,9 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
         if (members.some((existing) => existing.name === one)) { reader.problem(memberPath, `workspace ${one} is declared twice`); continue; }
         const fill = (text: string | undefined): string | undefined => text?.replaceAll('{name}', one);
         const dir = fill(cwd);
-        members.push({ name: one, cwd: dir === undefined ? root : resolve(root, expandHome(dir)), herdr: fill(herdr) ?? one, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}) });
+        const memberCwd = dir === undefined ? root : resolve(root, expandHome(dir));
+        if (worktree && memberCwd === root) reader.problem(`${memberPath}.cwd`, 'a managed worktree is never the main checkout itself');
+        members.push({ name: one, cwd: memberCwd, herdr: fill(herdr) ?? one, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}) });
       }
       if (worktree && count !== undefined) groups.push({ prefix: member, ...(cwd ? { cwd } : {}), ...(herdr ? { herdr } : {}), ...(host ? { host } : {}), worktree });
     }
@@ -294,8 +296,9 @@ function readWorktree(reader: Reader, spec: JsonObject, path: string, cwd: strin
   const flag = spec['worktree'];
   if (flag !== undefined && typeof flag !== 'boolean') reader.problem(`${path}.worktree`, 'expected true or false');
   const clean = spec['clean'] ?? [];
-  if (!Array.isArray(clean) || clean.some((entry) => typeof entry !== 'string' || entry === '' || isAbsolute(entry) || entry.split(/[\\/]/).some((part) => part === '..' || part === '.git'))) {
-    reader.problem(`${path}.clean`, 'expected a list of paths inside the worktree (relative, without .. or .git)');
+  // A clean path names something inside the worktree, never the worktree itself: `.` would remove it all.
+  if (!Array.isArray(clean) || clean.some((entry) => typeof entry !== 'string' || isAbsolute(entry) || ['', '.'].includes(normalize(entry).replace(/[\\/]+$/, '')) || normalize(entry).split(/[\\/]/).some((part) => part === '..' || part === '.git'))) {
+    reader.problem(`${path}.clean`, 'expected a list of paths inside the worktree (relative, not . itself, without .. or .git)');
   }
   if (flag !== true) {
     if (spec['clean'] !== undefined) reader.problem(`${path}.clean`, 'clean applies to a managed worktree; set worktree: true');

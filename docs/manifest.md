@@ -25,7 +25,7 @@ Conventions:
 | `state` | mapping | | [State](#state). |
 | `runtime` | mapping | | [Runtime](#runtime). |
 | `herdr` | mapping | | [herdr](#herdr). |
-| `primary` | host name | none | The host that runs the root sessions and every job no host's workspace binds, such as discovery and the monitor. Required with `root` once any member names a `host`; it must be one of the declared hosts. Other hosts run only their own members ([root sessions](root-sessions.md#several-hosts)). |
+| `primary` | host name | none | The host that runs the root sessions and every job no workspace pool binds, such as discovery and the monitor; a job for a workspace pool runs where its members are. Required with `root` once any member names a `host`, and then one of the declared hosts. With no host named, a daemon on another host still runs the jobs but not the root ([root sessions](root-sessions.md#several-hosts)). |
 | `root` | mapping | none | [Root sessions](#root-sessions): the person's communication session and the monitor. |
 | `pools` | mapping of name to pool | `{}` | [Pools](#pools). |
 | `workflows` | mapping of name to workflow | required, at least one | [Workflows](#workflows). |
@@ -105,8 +105,8 @@ A workspace member spec:
 | `herdr` | string | the member's name | The herdr workspace its runs open tabs in. |
 | `host` | name | every host | The one host whose daemon runs this member. A host's name is `OPERATOR_HOST` in its service's env file, else the machine's host name; it must be a valid name, so set `OPERATOR_HOST` where the host name has dots or capitals. Once any member names a host, each host runs its own daemon and places only its own members ([Several hosts](../README.md#several-hosts)). |
 | `count` | integer >= 1 | none | Make the key a prefix: `d: { count: 3 }` declares `d1`, `d2` and `d3`, and `{name}` in `cwd` and `herdr` stands for each member's name. |
-| `worktree` | boolean | `false` | The runtime manages the member's `cwd` as a detached, locked git worktree of the main checkout: it creates it before the first run, and when a run comes for another subject than the last, it checks out the newest base again and removes the `clean` paths - unless that would lose uncommitted changes or commits no branch holds, which keeps the worktree as it is and logs why. Needs `cwd`. A group with `count` and `worktree` is also the template `operator slot add` makes on-demand slots from (`<prefix>x1`, ...). |
-| `clean` | list of relative paths | `[]` | With `worktree: true`: paths removed when the member switches to another subject, such as a scratch directory git ignores. No `..`, no `.git`. |
+| `worktree` | boolean | `false` | The runtime manages the member's `cwd` as a detached, locked git worktree of the main checkout: it creates it before the first run, and when a run comes for another subject than the last, it checks out the newest base again and removes the `clean` paths - unless that would lose uncommitted changes or commits no branch holds, which keeps the worktree as it is and logs why. Needs a `cwd` other than the main checkout; an existing directory there must be a worktree of this repository, never a plain directory. A group with `count` and `worktree` is also the template `operator slot add` makes on-demand slots from (`<prefix>x1`, ...). |
+| `clean` | list of relative paths | `[]` | With `worktree: true`: paths removed when the member switches to another subject, such as a scratch directory; what changed under them never counts as work to keep. Not `.` itself, no `..`, no `.git`. |
 
 ```yaml
 pools:

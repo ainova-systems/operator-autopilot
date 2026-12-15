@@ -30,6 +30,7 @@ workflows:
 
 /** A herdr that records what it was asked and answers from the fields a test sets. */
 function fakeHerdr(): Herdr & { calls: string[]; typed: string[]; shell: boolean; status: string; workspace: string | undefined } {
+  let tabs = 0;
   const fake = {
     ...absentHerdr,
     calls: [] as string[],
@@ -40,7 +41,8 @@ function fakeHerdr(): Herdr & { calls: string[]; typed: string[]; shell: boolean
     available: async () => true,
     findWorkspace: async (label: string) => { fake.calls.push(`find ${label}`); return fake.workspace; },
     createWorkspace: async (cwd: string, label: string) => { fake.calls.push(`workspace ${label} ${cwd}`); fake.workspace = 'w9'; return { workspaceId: 'w9', tabId: 't0', paneId: 'p0' }; },
-    createTab: async (workspaceId: string) => { fake.calls.push(`tab ${workspaceId}`); return { tabId: 't1', paneId: 'p1', workspaceId }; },
+    createTab: async (workspaceId: string) => { tabs += 1; fake.calls.push(`tab ${workspaceId}`); return { tabId: `t${tabs}`, paneId: `p${tabs}`, workspaceId }; },
+    closeTab: async (tabId: string) => { fake.calls.push(`close ${tabId}`); return 'closed' as const; },
     runInPane: async (paneId: string, command: string) => { fake.typed.push(`${paneId}: ${command}`); },
     atShell: async () => fake.shell,
     agentStatus: async () => fake.status,
@@ -62,6 +64,17 @@ test('the communication session resumes its claude session and carries the root 
 test('only the primary runs the root sessions once hosts are named', () => {
   const one = manifestIn('/repo');
   assert.equal(isRootHost(one, 'any-host'), true);
+  const unnamed = parseManifest(`
+contract: 1
+project: acme
+primary: host-a
+herdr: { workspace: acme }
+root: {}
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`, '/repo/operator.yaml').manifest;
+  assert.equal(isRootHost(unnamed, 'host-a'), true, 'a named primary holds the root even with one host');
+  assert.equal(isRootHost(unnamed, 'host-b'), false);
   const named = parseManifest(`
 contract: 1
 project: acme
@@ -151,6 +164,54 @@ test('notices reach the communication session once it has been idle a minute, on
   }
 });
 
+test('two starters at once leave one communication session', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
+  try {
+    const manifest = manifestIn(dir);
+    const docs = createFileBackend(join(dir, '.state'), manifest.state.namespace).docs;
+    const herdr = fakeHerdr();
+    herdr.workspace = 'w1';
+    const deps = { manifest, docs, herdr, host: 'host-a', log };
+    const results = await Promise.all([ensureCommunication(deps), ensureCommunication(deps)]);
+    assert.deepEqual(results.map((result) => result.action).sort(), ['running', 'started']);
+    assert.equal(herdr.typed.length, 1, 'one session was started');
+    assert.equal(herdr.calls.filter((call) => call.startsWith('close ')).length, 1, 'the other tab was closed');
+    const record = (await docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication'))?.value;
+    assert.equal(herdr.typed[0]?.split(':')[0], record?.paneId);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('notices are never typed into a shell, and a long batch leaves whole notices for the next message', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
+  try {
+    const manifest = manifestIn(dir);
+    const docs = createFileBackend(join(dir, '.state'), manifest.state.namespace).docs;
+    const herdr = fakeHerdr();
+    const deps = { manifest, docs, herdr, host: 'host-a', log };
+    await docs.replace(ROOT_SESSIONS_COLLECTION, 'communication', { host: 'host-a', workspaceId: 'w1', tabId: 't1', paneId: 'p7', sessionId: 's', startedAt: '2026-12-15T10:00:00Z' });
+    for (let index = 1; index <= 5; index += 1) await postInbox(docs, `m:j${index}:1`, `${index}${'x'.repeat(378)};echo SHELL`, new Date(Date.parse('2026-12-15T10:00:00Z') + index * 1000));
+    const quiet: { idleSince?: number } = {};
+    const at = (seconds: number): Date => new Date(Date.parse('2026-12-15T10:01:00Z') + seconds * 1000);
+    herdr.status = 'done';
+    herdr.shell = true;
+    await deliverInbox(deps, quiet, at(0));
+    assert.equal(await deliverInbox(deps, quiet, at(70)), 0, 'the agent exited: its last status is left, the shell holds the pane');
+    assert.deepEqual(herdr.typed, []);
+    herdr.shell = false;
+    const first = await deliverInbox(deps, quiet, at(80));
+    assert.ok(first > 0 && first < 5, `a message under the limit takes whole notices (${first})`);
+    assert.ok((herdr.typed[0] ?? '').length <= 'p7: '.length + 1_500);
+    assert.doesNotMatch(herdr.typed[0] ?? '', /…/, 'no notice is cut');
+    await deliverInbox(deps, quiet, at(90));
+    assert.equal(await deliverInbox(deps, quiet, at(160)), 5 - first, 'the rest come in the next message');
+    assert.ok((await docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).every((item) => item.value.deliveredAt));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('an event queues one monitor run per id, and none without a monitor', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
   try {
@@ -166,6 +227,9 @@ test('an event queues one monitor run per id, and none without a monitor', async
     assert.equal(job?.trigger.kind, 'event');
     assert.deepEqual(job?.input, { event: 'failed', job: { id: 'j1' } });
     assert.equal(await raiseEvent(jobs, manifestIn(dir, 'root: { monitor: false }'), { ...event, id: 'other' }), undefined);
+    // The monitor's job record expires long before a job stuck for weeks: the event still is not raised again.
+    await jobs.docs.delete('jobs', raised?.id ?? '');
+    assert.deepEqual(await raiseEvent(jobs, manifest, event), { id: raised?.id, created: false });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

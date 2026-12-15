@@ -19,7 +19,7 @@ import { isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type Opera
 import { lastAssistantMessage } from './activity.ts';
 import { claudeSessionPath } from './claude-session.ts';
 import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent } from './root.ts';
-import { EXTRA_SLOTS_COLLECTION, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, type ExtraSlot } from './slots.ts';
+import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, type ExtraSlot } from './slots.ts';
 import { ensureWorktree, removeWorktree, resetWorktree } from './worktrees.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
 import { Pools } from './pools.ts';
@@ -203,6 +203,7 @@ export class Daemon {
   private lastSlotPass = 0;
   private lastExtrasRead = 0;
   private rootWarned = false;
+  private offPrimaryWarned = false;
   /** Since when the communication session has read idle, for notice delivery. */
   private readonly rootQuiet: { idleSince?: number } = {};
   /** The on-demand slots as the state last recorded them. */
@@ -497,6 +498,9 @@ export class Daemon {
     if (!this.dryRun && isRootHost(this.manifest, this.host) && now.getTime() - this.lastRootPass >= ROOT_PASS_MS) {
       this.lastRootPass = now.getTime();
       await this.rootPass(now).catch((error: unknown) => this.log.warn('the root pass failed; retrying later', { error: errorText(error) }));
+    } else if (this.manifest.rootSessions && this.hostScope === undefined && !this.offPrimaryWarned && !isRootHost(this.manifest, this.host)) {
+      this.offPrimaryWarned = true;
+      this.log.warn('the root sessions run only on the primary host; this daemon runs the jobs but not the root', { primary: this.manifest.primary, host: this.host });
     }
     if (!this.dryRun && now.getTime() - this.lastSlotPass >= SLOT_PASS_MS) {
       this.lastSlotPass = now.getTime();
@@ -528,23 +532,22 @@ export class Daemon {
     }
   }
 
-  /** What the root learns when a job ends: a failure goes to the monitor, a question and the monitor's own outcome to the person. */
+  /**
+   * What the root learns when a job ends: a failure goes to the monitor, a question and the monitor's
+   * own outcome to the person. Each is once-only by its key, so writing it again is harmless.
+   */
   private async afterEnd(job: JobRecord, status: string, message: string | undefined): Promise<void> {
     if (!this.manifest.rootSessions) return;
     const own = job.workflow === ROOT_WORKFLOW;
-    try {
-      if (status === 'failed' && !own) await raiseEvent(this.jobs, this.manifest, { name: 'failed', id: `failed:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, status, message) } });
-      if (status === 'needs-input') await postInbox(this.backend.docs, `q:${job.id}:${job.attempt}`, `${jobTitle(job)} asks the person: ${message ?? 'see the job'} (operator waits lists open questions; answer with operator trigger)`);
-      else if (own && status !== 'noop') await postInbox(this.backend.docs, `m:${job.id}:${job.attempt}`, `monitor ${status}${job.subject ? ` on ${job.subject}` : ''}: ${message ?? 'see the job'}`);
-    } catch (error) {
-      this.log.warn('could not tell the root about an ended job', { job: job.id, status, error: errorText(error) });
-    }
+    if (status === 'failed' && !own) await raiseEvent(this.jobs, this.manifest, { name: 'failed', id: `failed:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, status, message) } });
+    if (status === 'needs-input') await postInbox(this.backend.docs, `q:${job.id}:${job.attempt}`, `${jobTitle(job)} asks the person: ${message ?? 'see the job'} (operator waits lists open questions; answer with operator trigger)`);
+    else if (own && status !== 'noop') await postInbox(this.backend.docs, `m:${job.id}:${job.attempt}`, `monitor ${status}${job.subject ? ` on ${job.subject}` : ''}: ${message ?? 'see the job'}`);
   }
 
   private async readExtraSlots(): Promise<void> {
     this.extraSlots = await listExtraSlots(this.backend.docs);
     const byPool = new Map<string, WorkspaceMember[]>();
-    for (const slot of this.extraSlots) byPool.set(slot.pool, [...(byPool.get(slot.pool) ?? []), extraMember(slot)]);
+    for (const slot of this.extraSlots) byPool.set(slot.pool, [...(byPool.get(slot.pool) ?? []), extraMember(this.manifest, slot)]);
     this.pools.setExtras(byPool);
   }
 
@@ -597,7 +600,7 @@ export class Daemon {
         || subjectTabs.some((tab) => tab.member === slot.name)
         || tabJobs.some((job) => job?.member === slot.name);
       if (inUse) continue;
-      const outcome = await removeWorktree(this.manifest.root, slot.cwd, slot.clean);
+      const outcome = await removeWorktree(this.manifest.root, extraDir(this.manifest, slot), slot.clean).catch((error: unknown) => ({ removed: false, reason: errorText(error) }));
       const key = extraSlotKey(slot.pool, slot.name);
       if (outcome.removed) {
         await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, key);
@@ -608,7 +611,7 @@ export class Daemon {
       if (slot.blocked === outcome.reason) continue;
       await this.backend.docs.replace(EXTRA_SLOTS_COLLECTION, key, { ...slot, blocked: outcome.reason });
       this.log.warn('an on-demand slot stays: removing it would lose work', { pool: slot.pool, member: slot.name, reason: outcome.reason });
-      if (this.manifest.rootSessions) await postInbox(this.backend.docs, `slot:${key}:${outcome.reason ?? ''}`, `on-demand slot ${slot.name} (${slot.subject}) is done but stays: ${outcome.reason}; push or discard its work, then operator slot remove ${slot.name}`).catch(() => undefined);
+      if (this.manifest.rootSessions) await postInbox(this.backend.docs, stableId('s', key, outcome.reason ?? ''), `on-demand slot ${slot.name} (${slot.subject}) is done but stays: ${outcome.reason}; push or discard its work, then operator slot remove ${slot.name}`).catch(() => undefined);
     }
   }
 
@@ -895,16 +898,11 @@ export class Daemon {
   private placementHere(job: JobRecord, op: OperationSpec): 'here' | 'elsewhere' | 'any' {
     if (this.hostScope === undefined) return 'here';
     const pool = op.pool ? this.manifest.pools.get(op.pool) : undefined;
-    let where: 'here' | 'elsewhere' | 'any';
-    if (pool?.kind !== 'workspaces') where = 'any';
-    else {
-      const named = op.pool ? this.pools.findMember(op.pool, job.member) : undefined;
-      if (named) where = isLocal(named, this.host) ? (named.host === undefined ? 'any' : 'here') : 'elsewhere';
-      else where = pool.members.some((member) => isLocal(member, this.host)) ? 'any' : 'elsewhere';
-    }
-    // A primary takes every job no host's workspace binds: discovery, the root's monitor and the like.
-    if (where === 'any' && this.manifest.primary) return this.manifest.primary === this.host ? 'here' : 'elsewhere';
-    return where;
+    // A primary takes every job no workspace pool binds: discovery, the root's monitor and the like.
+    if (pool?.kind !== 'workspaces') return this.manifest.primary ? (this.manifest.primary === this.host ? 'here' : 'elsewhere') : 'any';
+    const named = op.pool ? this.pools.findMember(op.pool, job.member) : undefined;
+    if (named) return isLocal(named, this.host) ? (named.host === undefined ? 'any' : 'here') : 'elsewhere';
+    return pool.members.some((member) => isLocal(member, this.host)) ? 'any' : 'elsewhere';
   }
 
   /** Starts the run, or answers why it waits: its per-subject tab is in use. */
@@ -1511,6 +1509,9 @@ export class Daemon {
 
     const retryCount = job.retryCount ?? job.attempt - 1;
     const retry = result.status === 'failed' && result.failure?.retryable === true && op !== undefined && retryCount < op.retries;
+    // Like the requests and the wait above, written before the job ends: a crash or a failed write
+    // here leaves the job running, and the next poll finishes it again with the same once-only keys.
+    if (!retry) await this.afterEnd(job, result.status, result.message ?? result.failure?.reason);
     await this.releaseRun(job.id, run, result.status === 'noop' ? 0 : op?.keepTabMs ?? 0);
     if (result.endSubjects) {
       try { await this.endSubjects(job, result.endSubjects); } catch (error) { this.log.warn('closing the tabs of ended subjects failed; a later result naming them retries', { job: job.id, error: errorText(error) }); }
@@ -1553,7 +1554,6 @@ export class Daemon {
     else this.log.info('job finished', fields);
     // A scheduled retry is not an end the owner has to act on; its last attempt is.
     if (op && !retry && op.notify.includes(result.status)) await this.notifyOwner(job, result);
-    if (!retry) await this.afterEnd(job, result.status, result.message ?? result.failure?.reason);
   }
 
   /** Tells the owner a run ended in a status its operation names under `notify`; delivery is best effort. */
@@ -1576,9 +1576,10 @@ export class Daemon {
         this.log.warn('stopped the leftover command of an interrupted run', { job: job.id, pid: command.pid });
       }
     }
-    if (job.run) await this.releaseRun(job.id, job.run);
     const interruptions = job.history.filter((entry) => entry.event === 'interrupted').length + 1;
     const giveUp = interruptions >= MAX_INTERRUPTIONS;
+    if (giveUp) await this.afterEnd(job, 'failed', `interrupted ${interruptions} times; last: ${reason}`);
+    if (job.run) await this.releaseRun(job.id, job.run);
     await this.jobs.update(job.id, (current) => {
       if (current.status !== 'running' || current.attempt !== job.attempt) return undefined;
       addHistory(current, 'interrupted', reason);
@@ -1594,7 +1595,6 @@ export class Daemon {
       return current;
     });
     this.log.warn(giveUp ? 'job interrupted too often; failed' : 'job interrupted; it will run again', { job: job.id, operation: job.operation, subject: job.subject, reason, attempt: job.attempt });
-    if (giveUp) await this.afterEnd(job, 'failed', `interrupted ${interruptions} times; last: ${reason}`);
   }
 
   private async finishWithoutRun(job: JobRecord, status: 'failed' | 'noop', message: string): Promise<void> {

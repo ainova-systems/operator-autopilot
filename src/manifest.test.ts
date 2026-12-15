@@ -299,3 +299,17 @@ workflows:
   assert.match(problemsOf(text('w1: { cwd: ../x, clean: [Temp] }')), /w1\.clean: clean applies to a managed worktree/);
   assert.match(problemsOf(text('w1: { cwd: ../x, worktree: true, clean: [../up, .git] }')), /w1\.clean: expected a list of paths inside the worktree/);
 });
+
+test('a clean path never names the worktree itself, and a managed worktree is never the main checkout', () => {
+  const text = (member: string): string => `
+contract: 1
+project: acme
+pools:
+  slot: { workspaces: { ${member} } }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`;
+  for (const clean of ['.', './', 'a/..', '']) assert.match(problemsOf(text(`w1: { cwd: ../x, worktree: true, clean: ['${clean}'] }`)), /w1\.clean: expected a list of paths inside the worktree/, clean);
+  assert.match(problemsOf(text('w1: { cwd: ., worktree: true }')), /w1\.cwd: a managed worktree is never the main checkout itself/);
+  assert.equal(parseManifest(text("w1: { cwd: ../x, worktree: true, clean: ['Temp/', 'build/cache'] }"), '/repo/operator.yaml').manifest.pools.size, 1);
+});
