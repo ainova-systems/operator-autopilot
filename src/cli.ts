@@ -7,7 +7,8 @@ import { parseArgs } from 'node:util';
 import { CLAIMS_COLLECTION, isStateKey, liveClaims, releaseClaim, renewClaim, showClaim, takeClaim, type ClaimResult } from './claims.ts';
 import { isMemberName, type JsonObject } from './contract.ts';
 import { Daemon, HOST_ACTIVITY_COLLECTION, leaderKey, SUBJECT_TABS_COLLECTION, type SubjectTab } from './daemon.ts';
-import { HOST_HEALTH_COLLECTION, type HostHealth } from './health.ts';
+import { healthLine, HOST_HEALTH_COLLECTION, isHealthRecord } from './health.ts';
+import { RUNTIME_VERSION } from './version.ts';
 import { parseDuration } from './duration.ts';
 import { loadEnvFile } from './env.ts';
 import { OperatorError } from './errors.ts';
@@ -31,13 +32,12 @@ import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, RO
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
 import { WaitStore } from './waits.ts';
 
-const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
   EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION]);
 const PAUSE_POLL_MS = 5_000;
 const DEFAULT_CLAIM_TTL = '1h';
 
-const HELP = `operator ${VERSION} - runs a project's workflow operations on timers and triggers
+const HELP = `operator ${RUNTIME_VERSION} - runs a project's workflow operations on timers and triggers
 
 Usage: operator <command> [options]
 
@@ -305,12 +305,6 @@ async function commandWaits(values: Values): Promise<number> {
   return 0;
 }
 
-/** One host's health as its daemon last recorded it. */
-function healthLine(h: HostHealth): string {
-  const used = h.disk.totalBytes > 0 ? Math.round(100 * (1 - h.disk.freeBytes / h.disk.totalBytes)) : undefined;
-  return `${h.host} health (recorded ${h.at}): operator ${h.version}${h.paused ? `, paused: ${h.paused}` : ''}, disk ${used === undefined ? 'unknown' : `${used}% used`}, ${h.errors.lastHour} error(s) in the last hour${h.errors.recent.length > 0 ? `\n  last error: ${h.errors.recent.at(-1)}` : ''}`;
-}
-
 /** What works in a directory on this host: no manifest, no state - read where the directory is. */
 async function commandActivity(values: Values, rest: string[]): Promise<number> {
   if (values.hosts) {
@@ -318,9 +312,9 @@ async function commandActivity(values: Values, rest: string[]): Promise<number> 
     type Activity = { host: string; at: string; runs: { job: string; operation: string; subject: string; member?: string; status?: string; last?: string }[] };
     const docs = openForCommand(manifest).docs;
     const hosts = (await docs.list<Activity>(HOST_ACTIVITY_COLLECTION)).map((item) => item.value).sort((a, b) => a.host.localeCompare(b.host));
-    const health = (await docs.list<HostHealth>(HOST_HEALTH_COLLECTION)).map((item) => item.value).sort((a, b) => a.host.localeCompare(b.host));
+    const health = (await docs.list<unknown>(HOST_HEALTH_COLLECTION)).map((item) => item.value).filter(isHealthRecord).sort((a, b) => a.host.localeCompare(b.host));
     print(values, hosts, () => [
-      ...health.map(healthLine),
+      ...health.map((h) => healthLine(h)),
       ...hosts.map((h) => [
         `${h.host} (recorded ${h.at}): ${h.runs.length === 0 ? 'nothing running' : `${h.runs.length} running`}`,
         ...h.runs.map((r) => `  ${r.job}  ${r.operation}  ${r.subject || '-'}  member ${r.member ?? '-'}  ${r.status ?? '-'}${r.last ? `\n    last: ${r.last}` : ''}`),
@@ -702,7 +696,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   const { values, positionals } = parsed;
   const [command, ...rest] = positionals;
-  if (values.version) { process.stdout.write(`${VERSION}\n`); return 0; }
+  if (values.version) { process.stdout.write(`${RUNTIME_VERSION}\n`); return 0; }
   if (values.help || !command) { process.stdout.write(HELP); return command || values.help ? 0 : 2; }
   try {
     switch (command) {

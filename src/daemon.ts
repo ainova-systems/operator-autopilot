@@ -8,7 +8,8 @@ import type { OperationResult } from './contract.ts';
 import { codexFallback, onProvider } from './engines.ts';
 import { cooldownKey, coolingProvider, PROVIDER_COOLDOWNS, quotaFromLines, readEventTail, rememberQuota, unrunnableProvider, type Provider, type QuotaResume, type QuotaWait } from './provider-quota.ts';
 import { OperatorError } from './errors.ts';
-import { countingErrors, diskUsage, ErrorTally, HEALTH_RECORD_MS, HEALTH_TTL_MS, healthEvents, HOST_HEALTH_COLLECTION, RUNTIME_VERSION, type HostHealth } from './health.ts';
+import { countingErrors, DiskReader, ErrorTally, HEALTH_RECORD_MS, HEALTH_SWEEP_MS, HEALTH_TTL_MS, HealthWatch, HOST_HEALTH_COLLECTION, scrub, type HostHealth } from './health.ts';
+import { RUNTIME_VERSION } from './version.ts';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { addHistory, enqueue, JobStore, stableId, type JobRecord, type JobRun, type SlotHold } from './jobs.ts';
 import { resultProblems, resultWritten, signalCommand } from './job-exec.ts';
@@ -204,8 +205,13 @@ export class Daemon {
   private lastSlotPass = 0;
   private lastExtrasRead = 0;
   private lastHealthRecord = 0;
+  private lastHealthSweep = 0;
   /** The errors this daemon logged, for its health record. */
   private readonly errorTally = new ErrorTally();
+  private readonly diskReader = new DiskReader();
+  /** The primary's judgement of every host's health records, kept between sweeps. */
+  private readonly healthWatch = new HealthWatch();
+  private readonly startedAt = new Date().toISOString();
   private rootWarned = false;
   private offPrimaryWarned = false;
   /** Since when the communication session has read idle, for notice delivery. */
@@ -479,6 +485,7 @@ export class Daemon {
     this.polls += 1;
     await this.ensureLeader();
     await this.refreshPause();
+    await this.healthPass(now);
     const running = await this.jobs.list('running');
     for (const id of this.missingLeases.keys()) if (!running.some((job) => job.id === id)) this.missingLeases.delete(id);
     for (const job of running) {
@@ -506,10 +513,6 @@ export class Daemon {
     }
     if ((this.tabsPending || this.hostScope !== undefined) && now.getTime() >= this.nextTabRetry) {
       await this.retryTabs(now);
-    }
-    if (!this.dryRun && now.getTime() - this.lastHealthRecord >= HEALTH_RECORD_MS) {
-      this.lastHealthRecord = now.getTime();
-      await this.recordHealth(now).catch((error: unknown) => this.log.warn('recording this host\'s health failed; retrying later', { error: errorText(error) }));
     }
     if (!this.dryRun && isRootHost(this.manifest, this.host) && now.getTime() - this.lastRootPass >= ROOT_PASS_MS) {
       this.lastRootPass = now.getTime();
@@ -551,27 +554,57 @@ export class Daemon {
       });
       if (raised?.created) this.log.info('a job waits past root.monitor.stuckAfter; the monitor looks at it', { job: job.id, operation: job.operation, subject: job.subject, waitingFor: job.waitingFor });
     }
-    await this.healthSweep(now);
   }
 
-  /** Hands the monitor what the hosts' health records show: a host gone quiet, a disk running full, repeated errors. */
+  /**
+   * Records this host's health every five minutes, and on the primary hands the monitor what the
+   * hosts' records show. It runs before the rest of the poll, so a step that fails later never keeps
+   * a host from reporting, and whatever the pause: a paused primary still learns of a host gone quiet.
+   */
+  private async healthPass(now: Date): Promise<void> {
+    if (this.dryRun) return;
+    if (now.getTime() - this.lastHealthRecord >= HEALTH_RECORD_MS) {
+      try {
+        await this.recordHealth(now);
+        this.lastHealthRecord = now.getTime();
+      } catch (error) {
+        // Tried again in a minute rather than at the next five-minute mark, so one failed write never reads as a silence.
+        this.lastHealthRecord = now.getTime() - HEALTH_RECORD_MS + 60_000;
+        this.log.warn('recording this host\'s health failed; retrying in a minute', { error: errorText(error) });
+      }
+    }
+    if (!this.manifest.rootSessions?.monitor || !isRootHost(this.manifest, this.host) || now.getTime() - this.lastHealthSweep < HEALTH_SWEEP_MS) return;
+    this.lastHealthSweep = now.getTime();
+    await this.healthSweep(now).catch((error: unknown) => this.log.warn('judging the hosts\' health failed; retrying later', { error: errorText(error) }));
+  }
+
+  /** Hands the monitor what the hosts' health records show: a host gone quiet, a disk running full or unreadable, recurring errors, a restart loop. */
   private async healthSweep(now: Date): Promise<void> {
     const hosts = namesHosts(this.manifest) ? [...new Set([...declaredHosts(this.manifest), ...(this.manifest.primary ? [this.manifest.primary] : [])])] : [this.host];
-    const records = (await this.backend.docs.list<HostHealth>(HOST_HEALTH_COLLECTION)).map((item) => item.value);
-    for (const event of healthEvents(records, hosts, now)) {
+    const records = (await this.backend.docs.list<unknown>(HOST_HEALTH_COLLECTION)).map((item) => item.value);
+    for (const event of this.healthWatch.judge(records, hosts, now)) {
       const raised = await raiseEvent(this.jobs, this.manifest, event);
       if (raised?.created) this.log.warn('a host needs a look; the monitor looks at it', { event: event.name, subject: event.subject });
     }
   }
 
-  /** This host's health for the primary: the runtime's version, the free space where the project lives, and the errors of the last hour. */
+  /** This host's health for the primary: the runtime's version, when the daemon started, the free space where the project lives, and the errors of the last hour. */
   private async recordHealth(now: Date): Promise<void> {
+    let disk: HostHealth['disk'];
+    try {
+      disk = await this.diskReader.read(this.manifest.root);
+    } catch (error) {
+      this.log.error('could not read the free space of the project\'s disk', { error: errorText(error) });
+      disk = { error: scrub(errorText(error)) };
+    }
     const health: HostHealth = {
+      schema: 1,
       host: this.host,
       at: now.toISOString(),
+      startedAt: this.startedAt,
       version: RUNTIME_VERSION,
       ...(this.paused ? { paused: this.paused.reason ?? `paused by ${this.paused.by}` } : {}),
-      disk: diskUsage(this.manifest.root),
+      disk,
       errors: this.errorTally.lastHour(now.getTime()),
     };
     await this.backend.docs.replace(HOST_HEALTH_COLLECTION, this.host, health, { ttlMs: HEALTH_TTL_MS });
