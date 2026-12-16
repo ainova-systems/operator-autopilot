@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- A project's secrets live apart from its service settings: `operator init --state ainoflow` creates `~/.config/operator/<project>.credentials`, readable only by the user and empty until the key is put there, and points the manifest's `envFile` at it, so `~/.config/operator/<project>.env` holds settings only and any tool may rewrite it. A key still in `<project>.env` keeps working; `operator validate` and `operator service install` say how to move it.
+- `operator init` writes no `primary` into `operator.yaml`: a project on one host runs on whichever host runs it, and one on several names logical hosts, each machine setting its own in `OPERATOR_HOST`. `operator validate` warns when `primary` names a host that is neither this machine nor `OPERATOR_HOST`.
+- `operator init`, `operator service install` and `operator run` warn when the user is root or has sudo without a password, since the agents the runtime starts act with that user's rights; `operator run` as root refuses to start unless given `--allow-root`.
+
 ## [0.15.0] - 2026-12-16
 
 - A project on one host keeps its state in a folder there by default, with no Ainoflow account: `state.provider` defaults to `file`, `state.dir` to `~/.local/state/operator/_state`, and `operator init` writes a starter on file state unless given `--state ainoflow`, asking for the Ainoflow key only then. The file store is now fit for a running daemon: the folders it creates are readable by their owner only; the mutex that serialises its writers is taken over once its holder is gone - a restarted process with the same pid, as a container's daemon always has, included - by one process at a time; and the daemon removes what has expired every ten minutes. A project on several hosts still needs Ainoflow: with file state, a manifest that names more than one host is refused when the state is opened or validated, offline too.

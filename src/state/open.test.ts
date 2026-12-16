@@ -49,6 +49,10 @@ test('a manifest naming no provider while an Ainoflow key is in reach is refused
   assert.throws(() => openState(manifest(plain)), unset, 'behind a path from the home folder');
   chmodSync(join(dir, 'home', 'secrets.env'), 0o000);
   assert.throws(() => openState(manifest(plain)), unset, 'in a file that cannot be read');
+  writeFileSync(join(dir, 'home', '.config', 'operator', 'p.env'), 'OPERATOR_MANIFEST=/m\n');
+  writeFileSync(join(dir, 'home', '.config', 'operator', 'p.credentials'), 'AINOFLOW_API_KEY=value-never-read\n');
+  assert.throws(() => openState(manifest(plain)), unset, 'in the project\'s credentials file');
+  rmSync(join(dir, 'home', '.config', 'operator', 'p.credentials'));
   writeFileSync(join(dir, 'home', '.config', 'operator', 'p.env'), `OPERATOR_ENV_FILE=${secrets}\n`);
   writeFileSync(secrets, 'OPENROUTER_API_KEY=x\n');
   assert.equal(openState(manifest(plain)).kind, 'file', 'other keys are no sign of Ainoflow');

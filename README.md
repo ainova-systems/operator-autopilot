@@ -27,7 +27,7 @@ operator init            # --project <name> when the directory name is not the p
 ```
 
 It checks what the project needs and names whatever is missing (git, herdr, Claude Code, the state
-key in `~/.config/operator/<project>.env`; Codex and intelligence are reported, not required), writes
+key in `~/.config/operator/<project>.credentials` when the state is in Ainoflow; Codex and intelligence are reported, not required), writes
 a starter where none exists - `operator.yaml`, a file-based discovery `operator/discover.mjs`, the
 root's instructions `operator/root.md` and a `tasks/` folder - and starts the communication session
 in the herdr workspace named after the project, with fitting the workflow to the repository as its
@@ -53,6 +53,8 @@ Done when:
 - `operator --version` prints the latest release, on a Node version the package supports;
 - the code host's CLI and the agent CLIs I want operations to use are installed and signed in with
   the identity that will push and comment;
+- the runtime runs as a dedicated user without administrator rights - not root, and no sudo without
+  a password - because the agents it starts act on their own with that user's rights;
 - the state backend's key is stored where only my user can read it, outside any repository;
 - user services keep running when I am logged out, if the host supports that;
 - herdr is installed if I want runs visible in terminal tabs (optional).
@@ -273,7 +275,9 @@ pools:
 ```
 
 Each host installs the service with the same manifest and an `OPERATOR_HOST=<name>` line in the
-service's env file (the machine's host name when unset). Once any workspace names a host:
+service's env file (the machine's host name when unset). The names in the manifest are logical -
+`vm1`, `vm2` - so the repository holds no machine's own host name, and each machine says which one
+it is. A project on one host names no host and no `primary` at all: the host it runs on is the primary. Once any workspace names a host:
 
 - every host runs its own daemon under its own leader lease, and all of them read one job queue;
 - a host starts only jobs it can place: one for a workspace of another host is left to that host,
@@ -508,6 +512,7 @@ npm install --global @ainova-systems/operator   # or: npm install && npm run bui
 operator validate --manifest operator.yaml      # manifest, scripts (--describe), skills, schemas, state
 operator run --manifest operator.yaml          # the daemon; one active daemon per project
 operator run --dry-run                          # scripts run, agents are only logged, local state
+operator run --allow-root                       # start even as root (not recommended: see below)
 operator init [--project name]                  # check, write a starter, start the root's communication session
 operator slot add <pool> --subject s [--host h]  |  operator slot list  |  operator slot remove <name>
 operator event <name> [--subject s] [--input json] [--id id]   # one monitor run per event id
@@ -532,7 +537,8 @@ its expired entries every ten minutes. A project on several hosts needs Ainoflow
 share; with file state, a manifest that names more than one host is refused. `operator init --state
 ainoflow` starts a project there. A manifest that names no provider is refused too while an Ainoflow
 key is in reach - in the environment, in `envKeys`, or named in the manifest's `envFile`, the
-project's `~/.config/operator/<project>.env` or the secrets file that one points to - so a project
+project's `~/.config/operator/<project>.credentials`, its `~/.config/operator/<project>.env` or the
+secrets file that one points to - so a project
 that kept its state in Ainoflow before file became the default names it instead of starting afresh.
 
 `AINOFLOW_API_KEY` comes from the environment, or from the manifest's `envFile` /
@@ -550,6 +556,19 @@ folder's writers tell a living process by its pid:
 docker run --rm -v "$PWD:/project" ghcr.io/ainova-systems/operator-autopilot/operator validate
 ```
 
+A project on a host has two files under `~/.config/operator/`, apart the way a tool's configuration
+and its credentials usually are:
+
+- `<project>.env` - the service's settings: the manifest, the secrets file, the `PATH` jobs start
+  with and, with several hosts, `OPERATOR_HOST`. It holds no secret, so any tool that manages the
+  service may rewrite it without losing anything.
+- `<project>.credentials` - the project's secrets, such as `AINOFLOW_API_KEY`, readable only by the
+  user (mode 0600) and touched only by that user and the runtime. `operator init --state ainoflow`
+  creates it empty and points the manifest's `envFile` at it.
+
+A project set up before this split may keep its key in `<project>.env`; it keeps working, and
+`operator validate` and `operator service install` name the line to move and where.
+
 `operator service install` runs the daemon as the systemd user service `operator@<project>` (Linux):
 it writes the unit to `~/.config/systemd/user/` and `~/.config/operator/<project>.env` with the
 manifest, the secrets file and your current `PATH`, which the jobs start with, then enables and starts
@@ -557,6 +576,11 @@ it. An existing env file is kept as it is. Without linger the service stops when
 (`loginctl enable-linger`). `uninstall` stops and disables it, keeps the env file, and removes the unit
 once no other project uses it; running jobs are detached and finish on their own, so `operator pause
 --wait` first lets them end. Elsewhere, run `operator run` under the host's own service manager.
+
+Run the runtime as a dedicated user without administrator rights. The agent CLIs it starts act on
+their own with that user's rights, so under root, or a user with sudo that asks no password, one run
+can change the whole machine. `operator init`, `operator service install` and `operator run` warn
+about both, and `operator run` as root refuses to start unless given `--allow-root`.
 
 **Activity in a directory.** `operator activity [dir]` (default: the current directory) reads, on
 the host it runs on, what works in a directory - a slot, typically: the herdr panes whose working

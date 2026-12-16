@@ -10,6 +10,28 @@ what each one decides and why. They follow the setup steps of
 | 2a. The project's own workflow | at the repository root | a workflow written for this repository alone |
 | 2b. The recommended workflow | at the repository root | the operator packs installed and adapted to this repository |
 
+## On the host: two files per project, and a user of its own
+
+Each project on a host has its settings and its secrets in separate files under
+`~/.config/operator/`, as a tool's configuration and its credentials usually are:
+
+| File | Holds | Who writes it |
+|---|---|---|
+| `<project>.env` | the service's settings: the manifest, the secrets file, the `PATH` jobs start with, `OPERATOR_HOST` with several hosts | `operator service install`, or any tool that manages the service; it holds no secret, so rewriting it loses nothing |
+| `<project>.credentials` | the project's secrets, such as `AINOFLOW_API_KEY`; mode 0600 | the user, once; `operator init --state ainoflow` creates it empty and the manifest's `envFile` points at it |
+
+A key left in `<project>.env` from an earlier setup keeps working; `operator validate` names the line
+to move and the manifest line to change.
+
+Nothing in the repository belongs to one machine. A project on one host names no `primary`: the host
+it runs on is the primary. With several hosts the manifest uses logical names, and each machine sets
+its own in `OPERATOR_HOST` in its `<project>.env`.
+
+The runtime runs as a dedicated user without administrator rights - not root, and no sudo without a
+password - because the agents it starts act on their own with that user's rights. `operator init`,
+`operator service install` and `operator run` warn otherwise, and `operator run` refuses root unless
+given `--allow-root`.
+
 ## Why the prompts work this way
 
 - **Outcomes, not steps.** Each prompt states the state to reach, the limits and how to show it is

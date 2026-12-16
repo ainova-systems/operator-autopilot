@@ -147,7 +147,7 @@ none is shared at run time.
    and never asks for a secret to be pasted. It also names the root and slot folders Claude Code does
    not trust yet, since a run there waits on Claude's trust question, and the one folder to trust for
    all of them; it never answers that question itself.
-2. **Scaffold.** A minimal `operator.yaml` - this host as primary, the root sessions, one slot
+2. **Scaffold.** A minimal `operator.yaml` - no `primary`, so the host it runs on is the primary, the root sessions, one slot
    pool - and the file-based starter discovery with its queue folder. Skill packs are the setup
    session's choice, not init's.
 3. **Root.** The communication session starts (the monitor starts per event once the service runs),

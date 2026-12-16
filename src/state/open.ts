@@ -17,13 +17,13 @@ export interface StateProblem { code: 'FILE_STATE_SEVERAL_HOSTS' | 'STATE_PROVID
 
 /**
  * Whether an Ainoflow key is in reach of this project: in the environment, among the manifest's
- * envKeys, or named in its env file, the one `operator service install` and an earlier `init` wrote,
- * or the secrets file that one points to. Names are read, never values.
+ * envKeys, or named in its env file, its credentials file, the service env file `operator service install`
+ * and an earlier `init` wrote, or the secrets file that one points to. Names are read, never values.
  */
 function ainoflowKeyInReach(manifest: Pick<Manifest, 'project' | 'envFile' | 'envKeys'>, env: Record<string, string | undefined>, home: string): boolean {
   if (env['AINOFLOW_API_KEY'] || manifest.envKeys?.includes('AINOFLOW_API_KEY')) return true;
-  const files = [manifest.envFile, env['OPERATOR_ENV_FILE'], join(home, '.config', 'operator', `${manifest.project}.env`)];
-  for (let index = 0; index < files.length && index < 6; index += 1) {
+  const files = [manifest.envFile, env['OPERATOR_ENV_FILE'], join(home, '.config', 'operator', `${manifest.project}.credentials`), join(home, '.config', 'operator', `${manifest.project}.env`)];
+  for (let index = 0; index < files.length && index < 7; index += 1) {
     const file = files[index]?.replace(/^~(?=\/)/, home);
     if (!file || !existsSync(file)) continue;
     let names: Record<string, string | undefined>;

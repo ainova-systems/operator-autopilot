@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { readCodexAgent } from './codex-agent.ts';
 import type { Herdr } from './herdr.ts';
 import { errorText } from './log.ts';
 import { declaredHosts, isLocal, thisHost, type Manifest, type OperationSpec } from './manifest.ts';
+import { moveSecretsAdvice, secretsIn, servicePaths } from './service.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -20,6 +22,8 @@ export interface ValidateOptions {
   describe: boolean;
   /** Problems reported by the state backend, or undefined when it was not checked. */
   stateProblems?: string[];
+  /** The home folder whose service env file is checked for secrets (default: this user's). */
+  home?: string;
 }
 
 async function onPath(binary: string): Promise<boolean> {
@@ -50,6 +54,15 @@ export async function validateProject(manifest: Manifest, warnings: string[], op
   if (hosts.length > 0 && !hosts.includes(thisHost())) {
     report.warnings.push(`no workspace names host ${thisHost()} (hosts: ${hosts.join(', ')}), so the directories of workspaces on those hosts were not checked; set OPERATOR_HOST to check a host's workspaces`);
   }
+  // A primary that is not this host leaves the root sessions and discovery unstarted here; on a
+  // declared worker that is expected, anywhere else it is a machine's name committed to the repository.
+  if (manifest.primary && manifest.primary !== thisHost() && !hosts.includes(thisHost())) {
+    const operatorHost = process.env['OPERATOR_HOST'];
+    report.warnings.push(`primary names host ${manifest.primary}, which is neither this machine (${hostname()}) nor OPERATOR_HOST${operatorHost ? ` (${operatorHost})` : ''}, so a daemon here stays idle and never starts the root sessions or discovery; a project on one host leaves primary out, and one on several names logical hosts, each machine setting its own in OPERATOR_HOST`);
+  }
+  const paths = servicePaths(options.home ?? homedir(), manifest.project);
+  const secrets = secretsIn(paths.env, manifest.envKeys);
+  if (secrets.length > 0) report.warnings.push(moveSecretsAdvice(paths, manifest.project, secrets));
   const engines = new Set<string>();
   const herdrWorkspaces = new Set<string>();
   for (const workflow of manifest.workflows.values()) {

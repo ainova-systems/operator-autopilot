@@ -21,12 +21,13 @@ import { clearPause, CONTROL_COLLECTION, readPause, requestPause } from './pause
 import { clearCooldown } from './provider-quota.ts';
 import { addQueueItem, getQueueItem, listQueue, QUEUE_COLLECTION, queuePriority, queueSourceKind, queueStatus, takeQueueItem, updateQueueItem, type QueueItem, type QueueWrite } from './queue.ts';
 import { redactTokens } from './redact.ts';
-import { installService, serviceStatus, uninstallService } from './service.ts';
+import { elevatedPrivilege, privilegeWarning, refuseRoot } from './privilege.ts';
+import { installService, moveSecretsAdvice, serviceStatus, uninstallService } from './service.ts';
 import { capabilityProblems, checkCapabilities, fileStateProblem, openState } from './state/open.ts';
 import type { StateBackend } from './state/types.ts';
 import { fireTrigger } from './triggers.ts';
 import { validateProject } from './validate.ts';
-import { manifestName, preflight, scaffold, trustAdvice } from './init.ts';
+import { credentialsFileFor, ensureCredentialsFile, manifestName, preflight, scaffold, trustAdvice } from './init.ts';
 import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
 import { WaitStore } from './waits.ts';
@@ -90,6 +91,7 @@ Options:
   --hosts               activity: every host's health and running jobs
   --status <s>          jobs: only this status
   --dry-run             run: start scripts, never agents, on a separate file state
+  --allow-root          run: start even as root, where every agent could change the whole machine
   --describe            validate: run each script with --describe
   --offline             validate: do not contact the state backend
   --if-match <etag>     state put: write only if unchanged
@@ -132,6 +134,7 @@ const options = {
   hosts: { type: 'boolean' },
   status: { type: 'string' },
   'dry-run': { type: 'boolean' },
+  'allow-root': { type: 'boolean' },
   describe: { type: 'boolean' },
   offline: { type: 'boolean' },
   'if-match': { type: 'string' },
@@ -218,6 +221,9 @@ async function commandValidate(values: Values): Promise<number> {
 async function commandRun(values: Values): Promise<number> {
   const level = (values['log-level'] ?? 'info') as LogLevel;
   if (!['debug', 'info', 'warn', 'error'].includes(level)) throw new UsageError('--log-level must be debug, info, warn or error');
+  const privilege = elevatedPrivilege();
+  refuseRoot(privilege, values['allow-root'] === true);
+  if (privilege) process.stderr.write(`warning: ${privilegeWarning(privilege)}\n`);
   let manifest = load(values);
   const log = createLogger({ level, fields: { project: manifest.project } });
   const dryRun = values['dry-run'] === true;
@@ -421,7 +427,10 @@ async function commandInit(values: Values): Promise<number> {
   const state = values.state ?? 'file';
   if (state !== 'file' && state !== 'ainoflow') throw new UsageError('--state expects file or ainoflow');
   const herdr = createHerdr();
-  const checks = await preflight(dir, project, { herdr, state });
+  // The credentials file exists before the person is asked to put the key in it, private and empty.
+  const credentials = state === 'ainoflow' && ensureCredentialsFile(project) ? credentialsFileFor(project) : undefined;
+  if (credentials && !values.json) process.stdout.write(`created ${credentials}, readable only by you, for the project's secrets\n`);
+  const checks = await preflight(dir, project, { herdr, state, privilege: () => elevatedPrivilege() });
   const failed = checks.filter((check) => check.required && !check.ok);
   if (!values.json) {
     for (const check of checks) process.stdout.write(`${check.ok ? 'ok  ' : check.required ? 'MISS' : 'warn'}  ${check.name.padEnd(13)} ${check.detail}\n`);
@@ -430,7 +439,7 @@ async function commandInit(values: Values): Promise<number> {
     print(values, { checks, ready: false }, () => `\n${failed.length} requirement(s) missing; fix them and run operator init again`);
     return 1;
   }
-  const written = await scaffold(dir, project, thisHost(), state);
+  const written = await scaffold(dir, project, state);
   const manifest = load({ ...values, manifest: join(dir, 'operator.yaml') });
   if (!manifest.rootSessions) throw new OperatorError('NO_ROOT', 'operator.yaml declares no root sessions (root:); add them, or start the daemon without init');
   if (!isRootHost(manifest, thisHost())) throw new OperatorError('NOT_PRIMARY', `the root sessions run on the primary host ${manifest.primary ?? '(none named)'}, and this is ${thisHost()}: run operator init there`);
@@ -446,6 +455,11 @@ async function commandInit(values: Values): Promise<number> {
     '',
     written.length > 0 ? `wrote ${written.join(', ')}` : 'every starter file existed already; none was changed',
     `${started.action === 'started' ? 'started' : started.action === 'restarted' ? 'restarted' : 'found'} the communication session in herdr workspace ${manifest.herdr.workspace ?? project}, tab "operator: root"`,
+    ...(state === 'ainoflow' && written.includes('operator.yaml') ? [
+      'operator.yaml names no host, so this host runs everything. To add hosts, give each a logical name in the manifest',
+      '(a workspace member\'s host, and primary for the one that runs the root sessions) and set OPERATOR_HOST=<that name>',
+      'in each machine\'s service env file; no machine\'s own host name belongs in the repository.',
+    ] : []),
     'Open herdr and continue there: the session walks you through fitting the workflow to this repository.',
   ].join('\n'));
   return 0;
@@ -504,6 +518,8 @@ async function commandService(values: Values, positionals: string[]): Promise<nu
   if (!action || !project) throw new UsageError('usage: operator service <install|uninstall|status> <project>');
   switch (action) {
     case 'install': {
+      const privilege = elevatedPrivilege();
+      if (privilege) process.stderr.write(`warning: ${privilegeWarning(privilege)}\n`);
       const report = installService({
         project,
         manifest: manifestPath(values.manifest),
@@ -513,6 +529,7 @@ async function commandService(values: Values, positionals: string[]): Promise<nu
       print(values, report, () => [
         `${report.instance}: ${report.started ? 'enabled and started' : 'enabled'} (unit ${report.unit}, env file ${report.env}: ${report.envPath})`,
         ...(report.env === 'kept' ? ['the existing env file was kept as it is; edit it to change the manifest or PATH'] : []),
+        ...(report.secrets.length > 0 ? [`warning: ${moveSecretsAdvice({ env: report.envPath, credentials: credentialsFileFor(project) }, project, report.secrets)}`] : []),
         ...(report.linger ? [] : ['linger is off: the service stops when you log out; enable it with `loginctl enable-linger`']),
       ].join('\n'));
       return 0;
