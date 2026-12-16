@@ -19,6 +19,8 @@ const provider = basename(process.argv[1]);
 const args = process.argv.slice(2);
 const input = JSON.parse(readFileSync(process.env.OPERATOR_INPUT, 'utf8'));
 const data = process.env.FAKE_DATA;
+// A provider left waiting ends once the test's data is removed: nothing else would end it.
+setInterval(() => { if (!existsSync(data)) process.exit(0); }, 1000).unref();
 const config = JSON.parse(readFileSync(join(data, 'providers.json'), 'utf8'));
 const setting = config[provider];
 const sessionId = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args.includes('--session-id') ? args[args.indexOf('--session-id') + 1] : undefined;
@@ -95,7 +97,6 @@ async function fixture(options: { live?: boolean; limit?: boolean; timeout?: str
   let sends = 0;
   let rejectSends = 0;
   let status: 'idle' | 'working' | 'blocked' | 'unknown' = 'idle';
-  const children: number[] = [];
   const herdr: Herdr = {
     available: async () => true,
     findWorkspace: async () => 'workspace',
@@ -108,9 +109,7 @@ async function fixture(options: { live?: boolean; limit?: boolean; timeout?: str
         await writeFile(join(p.data, 'continue-' + active!.subject), 'continue');
         status = 'working';
       } else {
-        const child = spawn('/bin/sh', ['-c', command], { detached: true, stdio: 'ignore' });
-        if (child.pid) children.push(child.pid);
-        child.unref();
+        spawn('/bin/sh', ['-c', command], { detached: true, stdio: 'ignore' }).unref();
       }
     },
     setTitle: async () => undefined,
@@ -130,7 +129,6 @@ async function fixture(options: { live?: boolean; limit?: boolean; timeout?: str
       try { return (await readFile(join(p.data, 'provider-calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; }
     },
     cleanup: async () => {
-      for (const pid of children) { try { process.kill(-pid, 'SIGTERM'); } catch { /* already exited */ } }
       if (oldPath === undefined) delete process.env['PATH']; else process.env['PATH'] = oldPath;
       await p.cleanup();
     },

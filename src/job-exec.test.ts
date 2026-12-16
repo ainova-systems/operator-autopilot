@@ -30,11 +30,13 @@ async function runDir(script: string, attended: boolean, keepMs = 0, timeoutMs =
   return { dir, resultPath };
 }
 
+/** Stays open after its result, as a session does, until its run directory is removed with the test's files. */
+const STAY_OPEN = `setInterval(() => { if (!require('node:fs').existsSync(require('node:path').dirname(process.env.OPERATOR_RESULT))) process.exit(0); }, 1000);`;
 const WRITE_RESULT = `require('node:fs').writeFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'done', evidence: [], next: [], message: 'planned' }));`;
 
 test('an attended session that wrote its result is closed, and the run counts as done', async () => {
   // The session stays open after its result, as an interactive claude does until someone types /exit.
-  const { dir } = await runDir(`${WRITE_RESULT} setInterval(() => {}, 1000);`, true);
+  const { dir } = await runDir(`${WRITE_RESULT} ${STAY_OPEN}`, true);
   const code = await runJobExec(dir);
   const exit = await readJsonFile<ExitInfo>(runPath(dir, 'exit'));
   const command = await readJsonFile<CommandInfo>(runPath(dir, 'command'));
@@ -82,7 +84,7 @@ test('a result file counts as written only once it is complete JSON with a statu
 });
 
 test('a noop session closes after its result even when keepTab is set: nothing happened there to ask about', async () => {
-  const noop = `require('node:fs').writeFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'noop', evidence: [], next: [], message: 'nothing to do' })); setInterval(() => {}, 1000);`;
+  const noop = `require('node:fs').writeFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'noop', evidence: [], next: [], message: 'nothing to do' })); ${STAY_OPEN}`;
   const { dir } = await runDir(noop, true, 60_000);
   await runJobExec(dir);
   const exit = await readJsonFile<ExitInfo>(runPath(dir, 'exit'));
@@ -91,7 +93,7 @@ test('a noop session closes after its result even when keepTab is set: nothing h
 });
 
 test('a kept session hands its result over at once and stays open until the runtime ends it', async () => {
-  const { dir } = await runDir(`${WRITE_RESULT} setInterval(() => {}, 1000);`, true, 2500);
+  const { dir } = await runDir(`${WRITE_RESULT} ${STAY_OPEN}`, true, 2500);
   const running = runJobExec(dir);
   let handedOver: ExitInfo | undefined;
   for (let i = 0; i < 40 && !handedOver; i += 1) {
@@ -113,7 +115,7 @@ test('a kept session hands its result over at once and stays open until the runt
 });
 
 test('a session kept after its result outlives the operation timeout, which ended with the hand-over', async () => {
-  const { dir } = await runDir(`${WRITE_RESULT} setInterval(() => {}, 1000);`, true, 60_000, 1500);
+  const { dir } = await runDir(`${WRITE_RESULT} ${STAY_OPEN}`, true, 60_000, 1500);
   const running = runJobExec(dir);
   let handedOver: ExitInfo | undefined;
   for (let i = 0; i < 40 && !handedOver; i += 1) {
