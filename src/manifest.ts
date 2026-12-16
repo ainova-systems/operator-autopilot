@@ -126,7 +126,10 @@ export interface Manifest {
   envFile?: string;
   envKeys?: string[];
   state: {
+    /** `file` keeps the state on this host (the default); `ainoflow` shares it, as several hosts need. */
     provider: 'ainoflow' | 'file';
+    /** Set when the manifest names no provider, so a project that kept its state in Ainoflow is not moved by the default. */
+    providerDefaulted?: true;
     namespace: string;
     dir?: string;
     baseUrl: string;
@@ -548,9 +551,9 @@ export function parseManifest(text: string, path: string): LoadedManifest {
 
   const stateRaw = reader.object(raw, 'state', 'manifest');
   reader.unknownKeys(stateRaw, ['provider', 'namespace', 'dir', 'baseUrl', 'require'], 'state');
-  const provider = stateRaw['provider'] ?? 'ainoflow';
+  const provider = stateRaw['provider'] ?? 'file';
   if (provider !== 'ainoflow' && provider !== 'file') reader.problem('state.provider', 'expected ainoflow or file');
-  const dir = reader.string(stateRaw, 'dir', 'state', { required: provider === 'file' });
+  const dir = reader.string(stateRaw, 'dir', 'state');
   const requireRaw = reader.object(stateRaw, 'require', 'state');
   const require: Record<string, number> = {};
   for (const [key, value] of Object.entries(requireRaw)) {
@@ -598,11 +601,13 @@ export function parseManifest(text: string, path: string): LoadedManifest {
     ...(envFile ? { envFile: resolve(root, expandHome(envFile)) } : {}),
     ...(Array.isArray(envKeys) ? { envKeys: envKeys.map(String) } : {}),
     state: {
-      provider: provider === 'file' ? 'file' : 'ainoflow',
+      provider: provider === 'ainoflow' ? 'ainoflow' : 'file',
+      ...(stateRaw['provider'] === undefined ? { providerDefaulted: true as const } : {}),
       namespace,
       baseUrl: reader.string(stateRaw, 'baseUrl', 'state') ?? 'https://api.ainoflow.io',
       require,
-      ...(dir ? { dir: resolve(root, expandHome(dir)) } : {}),
+      // One folder for every project of this user, so a `shared` pool is counted across them as on Ainoflow.
+      ...(provider === 'ainoflow' ? (dir ? { dir: resolve(root, expandHome(dir)) } : {}) : { dir: dir ? resolve(root, expandHome(dir)) : join(stateHome, 'operator', '_state') }),
     },
     runtime: {
       stateDir: stateDir ? resolve(root, expandHome(stateDir)) : join(stateHome, 'operator', project),

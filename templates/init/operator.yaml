@@ -2,9 +2,7 @@
 # Operator repository's docs/manifest.md.
 contract: 1
 project: __PROJECT__
-# AINOFLOW_API_KEY, the state backend's key, from a file only this user can read.
-envFile: ~/.config/operator/__PROJECT__.env
-envKeys: [AINOFLOW_API_KEY]
+__STATE__
 # The host that runs the root sessions and discovery; others added later run only their own slots.
 primary: __HOST__
 herdr:

@@ -54,6 +54,8 @@ const START_GRACE_MS = 60_000;
 const LEASE_GAP_GRACE_MS = END_MS + RETAKE_WITHIN_MS;
 const MAX_INTERRUPTIONS = 3;
 const WAIT_SWEEP_MS = 60_000;
+/** How often the daemon lets the state backend remove what has expired. */
+const STATE_MAINTENANCE_MS = 10 * 60_000;
 const TAB_RETRY_MS = 60_000;
 // A dispatch the state backend failed is tried again after this, not on every poll.
 const BACKEND_RETRY_MS = 30_000;
@@ -206,6 +208,7 @@ export class Daemon {
   private lastExtrasRead = 0;
   private lastHealthRecord = 0;
   private lastHealthSweep = 0;
+  private lastMaintenance = 0;
   /** The errors this daemon logged, for its health record. */
   private readonly errorTally = new ErrorTally();
   private readonly diskReader = new DiskReader();
@@ -493,6 +496,7 @@ export class Daemon {
     await this.ensureLeader();
     await this.refreshPause();
     await this.healthPass(now);
+    await this.maintenancePass(now);
     const running = await this.jobs.list('running');
     for (const id of this.missingLeases.keys()) if (!running.some((job) => job.id === id)) this.missingLeases.delete(id);
     for (const job of running) {
@@ -561,6 +565,16 @@ export class Daemon {
       });
       if (raised?.created) this.log.info('a job waits past root.monitor.stuckAfter; the monitor looks at it', { job: job.id, operation: job.operation, subject: job.subject, waitingFor: job.waitingFor });
     }
+  }
+
+  /**
+   * Lets the state backend remove what has expired every ten minutes. Nothing waits on it, so a failure
+   * is logged and tried again at the next mark.
+   */
+  private async maintenancePass(now: Date): Promise<void> {
+    if (!this.backend.maintain || now.getTime() - this.lastMaintenance < STATE_MAINTENANCE_MS) return;
+    this.lastMaintenance = now.getTime();
+    await this.backend.maintain().catch((error: unknown) => this.log.warn('removing expired state failed; retrying later', { error: errorText(error) }));
   }
 
   /**

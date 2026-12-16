@@ -11,8 +11,13 @@ const run = promisify(execFile);
 
 export interface InitCheck { name: string; ok: boolean; required: boolean; detail: string }
 
+/** Where the project keeps its state: on this host (`file`, the default), or in Ainoflow, which several hosts share. */
+export type InitState = 'file' | 'ainoflow';
+
 export interface InitDeps {
   herdr: Herdr;
+  /** The state the project starts on; the Ainoflow key is required only for `ainoflow`. */
+  state?: InitState;
   /** Runs a program and answers its output; throws when it is missing or fails. */
   exec?: (file: string, args: string[]) => Promise<string>;
   env?: Record<string, string | undefined>;
@@ -83,7 +88,8 @@ export function trustAdvice(dirs: string[], deps: { env?: Record<string, string 
 
 /**
  * What a project needs on this host before the runtime can run it. Required: a git checkout, herdr
- * (it holds every session), Claude Code (the root sessions run it) and the state backend's key.
+ * (it holds every session), Claude Code (the root sessions run it), and the Ainoflow key when the
+ * project keeps its state there.
  * Codex and intelligence are reported and never required.
  */
 export async function preflight(dir: string, project: string, deps: InitDeps): Promise<InitCheck[]> {
@@ -107,6 +113,10 @@ export async function preflight(dir: string, project: string, deps: InitDeps): P
   checks.push({ name: 'codex', required: false, ok: codex !== undefined, detail: codex ?? 'not installed: operations can use Claude only' });
   const intelligence = await has('intelligence', ['--version']);
   checks.push({ name: 'intelligence', required: false, ok: intelligence !== undefined, detail: intelligence ?? 'not installed: recommended to keep shared skills and rules in step (npm install -g @ainova-systems/intelligence)' });
+  if (deps.state !== 'ainoflow') {
+    checks.push({ name: 'state', required: true, ok: true, detail: 'on this host; a second host needs Ainoflow (operator init --state ainoflow)' });
+    return checks;
+  }
   const file = envFileFor(project, deps.home);
   const inFile = existsSync(file) && /^\s*AINOFLOW_API_KEY\s*=\s*\S/m.test(readFileSync(file, 'utf8'));
   const key = Boolean(env['AINOFLOW_API_KEY']) || inFile;
@@ -129,9 +139,14 @@ function template(name: string): string {
  * Writes the starter - the manifest, the starter discovery, the root sessions' instructions and the
  * task folder - leaving every file that already exists as it is. Answers the files written.
  */
-export async function scaffold(dir: string, project: string, host: string): Promise<string[]> {
+const STATE_BLOCKS: Record<InitState, string> = {
+  file: '# The state - queue, claims, leases - in a folder on this host. A second host needs Ainoflow, which\n# every host shares: docs/manifest.md > state.\nstate: { provider: file }',
+  ainoflow: '# The state - queue, claims, leases - in Ainoflow, so more hosts can join; AINOFLOW_API_KEY, its key,\n# from a file only this user can read.\nstate: { provider: ainoflow }\nenvFile: ~/.config/operator/__PROJECT__.env\nenvKeys: [AINOFLOW_API_KEY]',
+};
+
+export async function scaffold(dir: string, project: string, host: string, state: InitState = 'file'): Promise<string[]> {
   const files: [string, string][] = [
-    ['operator.yaml', template('operator.yaml').replaceAll('__PROJECT__', project).replaceAll('__HOST__', host).replaceAll('__DIR__', basename(dir))],
+    ['operator.yaml', template('operator.yaml').replace('__STATE__', STATE_BLOCKS[state]).replaceAll('__PROJECT__', project).replaceAll('__HOST__', host).replaceAll('__DIR__', basename(dir))],
     [join('operator', 'discover.mjs'), template('discover.mjs')],
     [join('operator', 'root.md'), template('root.md')],
     [join('tasks', '.gitkeep'), ''],
