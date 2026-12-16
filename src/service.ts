@@ -2,11 +2,14 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { parseEnv } from 'node:util';
 import { OperatorError } from './errors.ts';
 
 /**
  * One systemd user template serves every project: `operator@<project>.service` reads
- * ~/.config/operator/<project>.env, which names the manifest and the PATH jobs start with.
+ * ~/.config/operator/<project>.env, which names the manifest and the PATH jobs start with. That file
+ * holds settings only, so any tool may rewrite it; the project's secrets are in
+ * ~/.config/operator/<project>.credentials, which only the user and the runtime touch.
  * The runtime releases its leader lease on SIGTERM and running jobs are detached, so
  * KillMode=process lets a stop or restart leave them running.
  */
@@ -56,14 +59,38 @@ export function systemHost(): ServiceHost {
   };
 }
 
-export interface ServicePaths { unit: string; env: string; instance: string }
+export interface ServicePaths { unit: string; env: string; credentials: string; instance: string }
 
 export function servicePaths(home: string, project: string): ServicePaths {
   return {
     unit: join(home, '.config', 'systemd', 'user', 'operator@.service'),
     env: join(home, '.config', 'operator', `${project}.env`),
+    credentials: credentialsPath(home, project),
     instance: `operator@${project}.service`,
   };
+}
+
+/** The project's credentials file: its secrets, kept apart from the service env file a tool may rewrite. */
+export function credentialsPath(home: string, project: string): string {
+  return join(home, '.config', 'operator', `${project}.credentials`);
+}
+
+/** Variables a service env file only ever holds as settings. */
+const SETTINGS = new Set(['OPERATOR_MANIFEST', 'OPERATOR_ENV_FILE', 'OPERATOR_ENV_KEYS', 'OPERATOR_HOST', 'PATH']);
+
+/**
+ * The secrets an env file holds, by name and never by value: the Ainoflow key, the manifest's
+ * `envKeys`, and any variable whose name says it is a key, token, secret or password.
+ */
+export function secretsIn(file: string, keys: readonly string[] = []): string[] {
+  let names: string[];
+  try { names = Object.keys(parseEnv(readFileSync(file, 'utf8'))); } catch { return []; }
+  return names.filter((name) => !SETTINGS.has(name) && (name === 'AINOFLOW_API_KEY' || keys.includes(name) || /KEY|TOKEN|SECRET|PASSWORD/i.test(name))).sort();
+}
+
+/** How to move secrets out of a project's service env file into its credentials file. */
+export function moveSecretsAdvice(paths: Pick<ServicePaths, 'env' | 'credentials'>, project: string, secrets: readonly string[]): string {
+  return `${paths.env}, the service's env file, holds ${secrets.join(', ')}: a tool that rewrites the service configuration would lose ${secrets.length > 1 ? 'them' : 'it'}. Move ${secrets.length > 1 ? 'those lines' : 'that line'} to ${paths.credentials} (chmod 600) and point the manifest at it: envFile: ~/.config/operator/${project}.credentials`;
 }
 
 function checkProject(project: string): void {
@@ -104,13 +131,16 @@ export interface InstallReport {
   unit: 'written' | 'updated' | 'unchanged';
   env: 'written' | 'kept';
   envPath: string;
+  /** Secrets found in a kept env file, by name: they belong in the credentials file. */
+  secrets: string[];
   started: boolean;
   linger: boolean;
 }
 
 /**
- * Writes the template unit and the project's env file, then enables the instance. An existing env
- * file is kept as it is: it may hold keys the owner added, and rewriting it would lose them.
+ * Writes the template unit and the project's env file, then enables the instance. The env file holds
+ * settings only - the manifest, the secrets file it names, the PATH - never a secret. An existing one
+ * is kept as it is, and a secret found in it is reported so the owner moves it to the credentials file.
  */
 export function installService(options: InstallOptions, host: ServiceHost = systemHost()): InstallReport {
   checkProject(options.project);
@@ -141,7 +171,8 @@ export function installService(options: InstallOptions, host: ServiceHost = syst
 
   systemctl(host, ['daemon-reload']);
   systemctl(host, options.start ? ['enable', '--now', paths.instance] : ['enable', paths.instance]);
-  return { instance: paths.instance, unit, env, envPath: paths.env, started: options.start, linger: lingerEnabled(host) };
+  const secrets = env === 'kept' ? secretsIn(paths.env) : [];
+  return { instance: paths.instance, unit, env, envPath: paths.env, secrets, started: options.start, linger: lingerEnabled(host) };
 }
 
 export interface UninstallReport { instance: string; unitRemoved: boolean; envPath: string }
