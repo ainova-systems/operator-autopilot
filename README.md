@@ -346,7 +346,8 @@ pools:
   errors are not judged within an hour of its failing to write its record: they are the state
   backend's. A host that never recorded its health, one still on an older runtime, is not judged; one
   that stops recording, a rollback included, is reported once. `operator activity
-  --hosts` prints each host's health and the primary's open episodes first.
+  --hosts` prints each host's health and the primary's open episodes first; `--json` keeps printing
+  only the activity.
 - **Managed slots.** A member with `worktree: true` is a detached, locked worktree of the root that
   the runtime creates before its first run, each in a directory of its own (`{name}` in a group's
   `cwd`). When a run comes for another subject than the last, the slot is checked out at the newest
