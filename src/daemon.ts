@@ -8,7 +8,7 @@ import type { OperationResult } from './contract.ts';
 import { codexFallback, onProvider } from './engines.ts';
 import { cooldownKey, coolingProvider, PROVIDER_COOLDOWNS, quotaFromLines, readEventTail, rememberQuota, unrunnableProvider, type Provider, type QuotaResume, type QuotaWait } from './provider-quota.ts';
 import { OperatorError } from './errors.ts';
-import { countingErrors, DiskReader, ErrorTally, HEALTH_RECORD_MS, HEALTH_SWEEP_MS, HEALTH_TTL_MS, HealthWatch, HOST_HEALTH_COLLECTION, scrub, type HostHealth } from './health.ts';
+import { countingErrors, DiskReader, ErrorTally, HEALTH_RECORD_MS, HEALTH_SWEEP_MS, HEALTH_TTL_MS, HEALTH_WINDOW_MS, HealthWatch, HOST_HEALTH_COLLECTION, isHealthRecord, scrub, type HostHealth } from './health.ts';
 import { RUNTIME_VERSION } from './version.ts';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { addHistory, enqueue, JobStore, stableId, type JobRecord, type JobRun, type SlotHold } from './jobs.ts';
@@ -212,6 +212,10 @@ export class Daemon {
   /** The primary's judgement of every host's health records, kept between sweeps. */
   private readonly healthWatch: HealthWatch;
   private readonly startedAt = new Date().toISOString();
+  /** This host's daemon starts of the last hour, carried from the record the previous daemon left; read at the first record. */
+  private recentStarts: string[] | undefined;
+  /** When this daemon last could not write its health record. */
+  private healthWriteFailedAt: string | undefined;
   private rootWarned = false;
   private offPrimaryWarned = false;
   /** Since when the communication session has read idle, for notice delivery. */
@@ -571,6 +575,7 @@ export class Daemon {
       } catch (error) {
         // Tried again in a minute rather than at the next five-minute mark, so one failed write never reads as a silence.
         this.lastHealthRecord = now.getTime() - HEALTH_RECORD_MS + 60_000;
+        this.healthWriteFailedAt = now.toISOString();
         this.log.warn('recording this host\'s health failed; retrying in a minute', { error: errorText(error) });
       }
     }
@@ -589,8 +594,14 @@ export class Daemon {
     }
   }
 
-  /** This host's health for the primary: the runtime's version, when the daemon started, the free space where the project lives, and the errors of the last hour. */
+  /** This host's health for the primary: the runtime's version, its daemon starts, the free space where the project lives, and the errors of the last hour. */
   private async recordHealth(now: Date): Promise<void> {
+    if (this.recentStarts === undefined) {
+      // Read before anything is written, so a daemon that keeps failing to start still adds up to a loop.
+      const previous = (await this.backend.docs.get<unknown>(HOST_HEALTH_COLLECTION, this.host))?.value;
+      this.recentStarts = [...new Set([...(isHealthRecord(previous) ? previous.starts : []), this.startedAt])];
+    }
+    this.recentStarts = this.recentStarts.filter((start) => start === this.startedAt || now.getTime() - Date.parse(start) < HEALTH_WINDOW_MS);
     let disk: HostHealth['disk'];
     try {
       disk = await this.diskReader.read(this.manifest.root);
@@ -608,6 +619,8 @@ export class Daemon {
       ...(this.paused ? { paused: this.paused.reason ?? `paused by ${this.paused.by}` } : {}),
       disk,
       errors: this.errorTally.lastHour(now.getTime()),
+      starts: this.recentStarts.filter((start) => now.getTime() - Date.parse(start) < HEALTH_WINDOW_MS),
+      ...(this.healthWriteFailedAt ? { writeFailedAt: this.healthWriteFailedAt } : {}),
     };
     await this.backend.docs.replace(HOST_HEALTH_COLLECTION, this.host, health, { ttlMs: HEALTH_TTL_MS });
   }

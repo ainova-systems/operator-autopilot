@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Daemon } from './daemon.ts';
 import { enqueue } from './jobs.ts';
 import { requestPause } from './pause.ts';
 import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
@@ -278,7 +279,7 @@ test('the primary hands the monitor a host that went quiet, once per silence, wh
   assert.equal((await jobsBy(vm2, 'monitor')).length, 2, 'a worker judges no host');
 });
 
-test('errors a daemon keeps logging over a quarter of an hour reach the monitor once', async () => {
+test('errors a daemon logs in three five-minute spans of an hour reach the monitor once, a single burst does not', async () => {
   const p = await project({ topLevel: ROOT });
   fakeClaude(p.root, { status: 'noop' });
   const daemon = p.daemon();
@@ -286,21 +287,72 @@ test('errors a daemon keeps logging over a quarter of an hour reach the monitor 
   const start = Date.now();
   const at = (minutes: number): Date => new Date(start + minutes * 60_000);
   await daemon.poll(at(0));
-  daemon.log.error('tick failed; retrying next tick', { error: 'backend answered 500 (token=abc)' });
+  for (let i = 0; i < 40; i += 1) daemon.log.error('tick failed; retrying next tick', { error: 'backend answered 500 (token=abc)' });
   await daemon.poll(at(5));
   const health = await p.backend.docs.get<{ errors: { lastHour: number; recent: string[] } }>('host-health', daemon.host);
-  assert.equal(health?.value.errors.lastHour, 1, "the daemon's own errors reach its record");
-  assert.deepEqual(health?.value.errors.recent, ['tick failed; retrying next tick: backend answered 500 (token=[redacted])']);
-  for (let minute = 10; minute <= 60; minute += 5) await daemon.poll(at(minute));
-  assert.equal((await jobsBy(daemon, 'monitor')).length, 0, 'one burst is not reported');
-  // Errors in three more spans, at the end of the first hour the primary watched.
+  assert.equal(health?.value.errors.lastHour, 40, "the daemon's own errors reach its record");
+  assert.equal(health?.value.errors.recent.at(-1), 'tick failed; retrying next tick: backend answered 500 (token=[redacted])');
+  await daemon.poll(at(10));
+  assert.equal((await jobsBy(daemon, 'monitor')).length, 0, 'one burst, however large, is not reported');
   const tally = daemon['errorTally'];
-  for (const minute of [50, 55, 60]) tally.record('tick failed; retrying next tick: backend answered 500', at(minute).getTime());
-  await daemon.poll(at(65));
+  for (const minute of [12, 17]) tally.record('observing a running job failed', at(minute).getTime());
+  await daemon.poll(at(20));
   const [monitor, ...others] = await jobsBy(daemon, 'monitor');
   assert.equal(others.length, 0);
   assert.equal(monitor?.input['event'], 'errors');
   assert.equal(monitor?.input['spans'], 3);
-  await daemon.poll(at(70));
+  await daemon.poll(at(25));
   assert.equal((await jobsBy(daemon, 'monitor')).length, 1, 'the same episode raises it once');
+});
+
+test('a host whose daemon keeps restarting reaches the monitor once, though the daemon is the primary itself', async () => {
+  const p = await project({ topLevel: ROOT });
+  fakeClaude(p.root, { status: 'noop' });
+  const start = Date.now();
+  const at = (minutes: number): Date => new Date(start + minutes * 60_000);
+  let daemon: Daemon | undefined;
+  /** Stops the running daemon and starts a new one, which records its health at once. */
+  const restart = async (minute: number): Promise<Daemon> => {
+    await daemon?.['releaseLeader']();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    daemon = p.daemon();
+    assert.equal(await daemon.acquireLeader(), true);
+    await daemon.poll(at(minute));
+    return daemon;
+  };
+  await restart(0);
+  await restart(2);
+  const third = await restart(4);
+  const record = await p.backend.docs.get<{ starts: string[] }>('host-health', third.host);
+  assert.equal(record?.value.starts.length, 3, 'each daemon carries the starts its predecessors recorded');
+  await third.poll(at(9));
+  const [loop, ...others] = await jobsBy(third, 'monitor');
+  assert.equal(others.length, 0);
+  assert.equal(loop?.input['event'], 'restarts');
+  const fourth = await restart(11);
+  for (const minute of [16, 21, 26]) await fourth.poll(at(minute));
+  assert.equal((await jobsBy(fourth, 'monitor')).length, 1, 'the loop is one episode across the restarts');
+});
+
+test('a health record the daemon could not write is tried again within a minute, and the next one says so', async () => {
+  const p = await project({ topLevel: ROOT });
+  const daemon = p.daemon();
+  assert.equal(await daemon.acquireLeader(), true);
+  const start = Date.now();
+  const at = (minutes: number): Date => new Date(start + minutes * 60_000);
+  const docs = p.backend.docs;
+  const replace = docs.replace.bind(docs);
+  let failing = true;
+  docs.replace = (async (collection: string, key: string, value: unknown, options?: Parameters<typeof replace>[3]) => {
+    if (collection === 'host-health' && failing) { failing = false; throw new Error('backend answered 503'); }
+    return replace(collection, key, value, options);
+  }) as typeof docs.replace;
+  await daemon.poll(at(0));
+  assert.equal(await docs.get('host-health', daemon.host), undefined);
+  await daemon.poll(at(0.5));
+  assert.equal(await docs.get('host-health', daemon.host), undefined, 'not before the minute is up');
+  await daemon.poll(at(1));
+  const record = await docs.get<{ at: string; writeFailedAt?: string }>('host-health', daemon.host);
+  assert.equal(record?.value.at, at(1).toISOString());
+  assert.equal(record?.value.writeFailedAt, at(0).toISOString());
 });

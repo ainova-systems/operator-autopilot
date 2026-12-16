@@ -29,6 +29,7 @@ function record(host: string, written: Date, overrides: Partial<HostHealth> = {}
     version: '1.0.0',
     disk: { freeBytes: 50, totalBytes: 100 },
     errors: { lastHour: 0, spans: 0, recent: [] },
+    starts: [],
     ...overrides,
   };
 }
@@ -73,15 +74,27 @@ test('a host whose clock runs well behind is judged by when its record changes, 
   assert.deepEqual(await sweep(new HealthWatch(store()), 0, 120, (m) => [record('vm1', at(m)), record('vm2', at(m - 25))]), []);
 });
 
-test('after the primary could not judge for a while, every host starts afresh, and the errors an outage left are not reported', async () => {
+test('after the primary could not judge for a while, every host starts afresh, judged on its content only once it writes anew', async () => {
   const watch = new HealthWatch(store());
   await sweep(watch, 0, 10, (m) => [record('vm1', at(m)), record('vm2', at(m))]);
-  // The state backend was out from minute 10 to 40: nobody wrote, nobody judged, and every daemon logged tick failures.
-  const outage = { lastHour: 400, spans: 7, recent: ['tick failed; retrying next tick: backend unreachable'] };
+  // Nobody could write or judge from minute 10 to 40.
   assert.deepEqual(await watch.judge([{ key: 'vm1', value: record('vm1', at(10)) }, { key: 'vm2', value: record('vm2', at(10)) }], ['vm1', 'vm2'], at(40)), []);
-  assert.deepEqual(await sweep(watch, 45, 95, (m) => [record('vm1', at(m), { errors: outage }), record('vm2', at(m), { errors: outage })]), []);
-  const still = await sweep(watch, 100, 105, (m) => [record('vm1', at(m), { errors: outage })], ['vm1']);
-  assert.deepEqual(unique(still), [`errors:vm1:${at(100).toISOString()}`], 'errors that outlast the hour are reported');
+  assert.deepEqual(await sweep(watch, 45, 50, (m) => [record('vm1', at(m)), record('vm2', at(10))]), []);
+  assert.deepEqual(unique(await sweep(watch, 55, 55, (m) => [record('vm1', at(m)), record('vm2', at(10))])), [`host-silent:vm2:${at(10).toISOString()}`]);
+});
+
+test('errors a host logged within an hour of failing to write its record are the state backend\'s, and are not reported', async () => {
+  const outage = { lastHour: 100, spans: 3, recent: ['tick failed; retrying next tick: backend unreachable'] };
+  // A nine-minute outage: the primary judged at 90 and 99, too short a gap to start afresh.
+  const watch = new HealthWatch(store());
+  await sweep(watch, 0, 90, (m) => [record('vm1', at(m))], ['vm1']);
+  assert.deepEqual(await watch.judge([{ key: 'vm1', value: record('vm1', at(99), { errors: outage, writeFailedAt: at(96).toISOString() }) }], ['vm1'], at(99)), []);
+  const later = await sweep(watch, 104, 164, (m) => [record('vm1', at(m), { errors: outage, writeFailedAt: at(96).toISOString() })], ['vm1']);
+  assert.equal(later[0]?.minute, 159);
+  assert.deepEqual(unique(later), [`errors:vm1:${at(159).toISOString()}`], 'errors that go on an hour after the backend came back are the host\'s');
+  const same = new HealthWatch(store());
+  await sweep(same, 0, 90, (m) => [record('vm1', at(m))], ['vm1']);
+  assert.equal((await same.judge([{ key: 'vm1', value: record('vm1', at(99), { errors: outage }) }], ['vm1'], at(99))).length, 1, 'the same errors with every write landing are reported');
 });
 
 test('a primary that just started gives each host the full limit, and raises an episode another primary opened under the same id', async () => {
@@ -131,11 +144,24 @@ test('errors are reported when they recur over three five-minute spans, not for 
   assert.deepEqual(unique(events), [`errors:vm1:${at(75).toISOString()}`]);
 });
 
-test('a daemon started three times within an hour is a restart loop', async () => {
-  const starts = [at(-1), at(4), at(9), at(14)];
-  const events = await sweep(new HealthWatch(store()), 0, 15, (m) => [record('vm1', at(m), { startedAt: starts[m / 5]?.toISOString() ?? '' })], ['vm1']);
-  assert.deepEqual(events.map((event) => [event.minute, event.name]), [[15, 'restarts']]);
-  assert.deepEqual(await sweep(new HealthWatch(store()), 0, 60, (m) => [record('vm1', at(m))], ['vm1']), [], 'one long-running daemon is no loop');
+test('a host whose daemons started three times within an hour is in a restart loop, raised once across a primary restart', async () => {
+  const docs = store();
+  const starts = (m: number): string[] => [m - 10, m - 5, m].filter((s) => s >= 0).map((s) => at(s).toISOString());
+  const first = await sweep(new HealthWatch(docs), 0, 30, (m) => [record('vm1', at(m), { startedAt: at(m).toISOString(), starts: starts(m) })], ['vm1']);
+  const second = await sweep(new HealthWatch(docs), 40, 70, (m) => [record('vm1', at(m), { startedAt: at(m).toISOString(), starts: starts(m) })], ['vm1']);
+  assert.equal(first[0]?.minute, 10);
+  assert.deepEqual(unique([...first, ...second]), [`restarts:vm1:${at(10).toISOString()}`]);
+  assert.deepEqual(await sweep(new HealthWatch(store()), 0, 60, (m) => [record('vm1', at(m), { starts: [at(0).toISOString()] })], ['vm1']), [], 'one long-running daemon is no loop');
+});
+
+test('a condition that comes and goes is one episode until it has stayed gone for an hour', async () => {
+  const watch = new HealthWatch(store());
+  // Errors that cross the limit every 25 minutes for three hours, then stop; then come back.
+  const errors = (m: number): HostHealth['errors'] => ((m < 180 && m % 25 < 15) || m >= 300 ? { lastHour: 3, spans: 3, recent: ['x'] } : { lastHour: 2, spans: 2, recent: ['x'] });
+  const disk = (m: number): HostHealth['disk'] => (m < 100 && m % 10 === 0 ? { error: 'stale file handle' } : { freeBytes: 50, totalBytes: 100 });
+  const events = await sweep(watch, 0, 320, (m) => [record('vm1', at(m), { errors: errors(m), disk: disk(m) })], ['vm1']);
+  assert.deepEqual(unique(events.filter((event) => event.name === 'errors')), [`errors:vm1:${at(5).toISOString()}`, `errors:vm1:${at(300).toISOString()}`]);
+  assert.deepEqual(unique(events.filter((event) => event.name === 'disk-unreadable')), [`disk-unreadable:vm1:${at(10).toISOString()}`]);
 });
 
 test('records of hosts the manifest no longer names, and records this runtime cannot read, are skipped with one warning', async () => {
@@ -144,20 +170,39 @@ test('records of hosts the manifest no longer names, and records this runtime ca
   const foreign = { host: 'vm1', at: at(0).toISOString(), disk: 'full' };
   assert.equal(isHealthRecord(foreign), false);
   assert.equal(isHealthRecord(record('vm1', at(0))), true);
-  assert.deepEqual(await sweep(watch, 0, 60, () => [record('old', at(-500)), foreign], ['vm1']), []);
-  assert.equal(lines.filter((line) => line.includes('not one this runtime reads')).length, 1);
+  const misfiled = record('vm1', at(-500));
+  let minute = -5;
+  const items = (): { key: string; value: unknown }[] => [{ key: 'old', value: record('old', at(-500)) }, { key: 'vm1', value: foreign }, { key: 'copy', value: misfiled }];
+  for (minute = 0; minute <= 60; minute += 5) assert.deepEqual(await watch.judge(items(), ['vm1'], at(minute)), []);
+  assert.equal(lines.filter((line) => line.includes('not one this runtime reads')).length, 2, 'one warning for each unreadable record, the one under another host\'s key included');
 });
 
 test('error text is scrubbed of credentials before it leaves the host', () => {
-  assert.equal(scrub('GET https://user:pass@example.com/x answered 401 (Authorization: Bearer abc.def)'), 'GET https://[redacted]@example.com/x answered 401 (Authorization: Bearer [redacted])');
-  assert.equal(scrub('api_key=s3cret&page=2 TOKEN=xyz'), 'api_key=[redacted]&page=2 TOKEN=[redacted]');
-  assert.equal(scrub('x-api-key: abc password: hunter2'), 'x-api-key: [redacted] password: [redacted]');
-  assert.equal(scrub('{"apiKey":"abc","password":"x","ok":1}'), '{"apiKey":"[redacted]","password":"[redacted]","ok":1}');
-  assert.equal(scrub('ran tool --token abc --name job'), 'ran tool --token [redacted] --name job');
-  assert.equal(scrub('GET /f?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeef&a=1'), 'GET /f?X-Amz-Credential=[redacted]&X-Amz-Signature=[redacted]&a=1');
-  assert.equal(scrub('Token expired; duplicate key value violates unique constraint'), 'Token expired; duplicate key value violates unique constraint');
-  assert.equal(scrub('Ainoflow POST /api/v1/storage/json/op-demo.jobs/j1 answered 500'), 'Ainoflow POST /api/v1/storage/json/op-demo.jobs/j1 answered 500');
-  assert.equal(scrub('x'.repeat(400)).length, 300);
+  const cases: [string, string][] = [
+    ['GET https://user:pass@example.com/x answered 401 (Authorization: Bearer abc.def)', 'GET https://[redacted]@example.com/x answered 401 (Authorization: [redacted])'],
+    ['https://user:p@ss@host/x failed', 'https://[redacted]@host/x failed'],
+    ['sent Bearer abc.def and Basic dXNlcjpw', 'sent Bearer [redacted] and Basic [redacted]'],
+    ['Authorization: token ghp_x and more', 'Authorization: [redacted]'],
+    ['Cookie: a=b; c=d', 'Cookie: [redacted]'],
+    ['api_key=s3cret&page=2 TOKEN=xyz', 'api_key=[redacted]&page=2 TOKEN=[redacted]'],
+    ['x-api-key: abc password: hunter2 x-auth: q session=s1 sig=zz', 'x-api-key: [redacted] password: [redacted] x-auth: [redacted] session=[redacted] sig=[redacted]'],
+    ['password: "my secret pass" next', 'password: "[redacted]" next'],
+    ['password=ab,cd', 'password=[redacted]'],
+    ['failed: password=hunter2; error: "token=abc"', 'failed: password=[redacted]; error: "token=[redacted]"'],
+    ['{"apiKey":"abc","password":"x","ok":1}', '{"apiKey":"[redacted]","password":"[redacted]","ok":1}'],
+    ['ran tool --token abc --name job', 'ran tool --token [redacted] --name job'],
+    ['GET /f?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeef&a=1', 'GET /f?X-Amz-Credential=[redacted]&X-Amz-Signature=[redacted]&a=1'],
+    ['leaked ghp_abcdefghijklmnopqrstuvwxyz0123 and sk-abcdefghij0123456789xyz', 'leaked [redacted] and [redacted]'],
+    ['body: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 ends', 'body: [redacted] ends'],
+    ['Token expired; duplicate key value violates unique constraint', 'Token expired; duplicate key value violates unique constraint'],
+    ['Ainoflow POST /api/v1/storage/json/op-demo.jobs/j1 answered 500', 'Ainoflow POST /api/v1/storage/json/op-demo.jobs/j1 answered 500'],
+  ];
+  for (const [text, clean] of cases) assert.equal(scrub(text), clean, text);
+  assert.equal(scrub('x '.repeat(400)).length, 300);
+  const started = Date.now();
+  scrub('key'.repeat(20_000));
+  scrub('a'.repeat(100_000));
+  assert.ok(Date.now() - started < 500, 'a huge message costs no time');
 });
 
 test('the error tally counts the last hour per span, keeps the newest three, survives a flood, and sees child loggers', () => {
@@ -213,6 +258,7 @@ test('a disk read that hangs fails after its timeout, and no second read starts 
 test('the health line shows the primary\'s judgement, not the host\'s own clock', () => {
   const line = healthLine(record('vm1', at(0)));
   assert.match(line, /^vm1 health \(recorded .*\): operator 1\.0\.0, started .*, disk 50% used, 0 error\(s\) in the last hour$/);
+  assert.match(healthLine(record('vm1', at(0), { starts: [at(-5).toISOString(), at(0).toISOString()], writeFailedAt: at(-2).toISOString() })), /\(2 starts in the last hour\).*could not record its health at /);
   const episodes: HealthEpisode[] = [{ host: 'vm2', name: 'host-silent', since: at(0).toISOString() }, { host: 'vm2', name: 'disk-low', since: at(-5).toISOString() }];
   const silent = healthLine(record('vm2', at(0)), episodes);
   assert.match(silent, /SILENT since then by the primary's judgement/);
