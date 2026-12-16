@@ -8,6 +8,8 @@ import type { OperationResult } from './contract.ts';
 import { codexFallback, onProvider } from './engines.ts';
 import { cooldownKey, coolingProvider, PROVIDER_COOLDOWNS, quotaFromLines, readEventTail, rememberQuota, unrunnableProvider, type Provider, type QuotaResume, type QuotaWait } from './provider-quota.ts';
 import { OperatorError } from './errors.ts';
+import { countingErrors, DiskReader, ErrorTally, HEALTH_RECORD_MS, HEALTH_SWEEP_MS, HEALTH_TTL_MS, HEALTH_WINDOW_MS, HealthWatch, HOST_HEALTH_COLLECTION, isHealthRecord, scrub, type HostHealth } from './health.ts';
+import { RUNTIME_VERSION } from './version.ts';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { addHistory, enqueue, JobStore, stableId, type JobRecord, type JobRun, type SlotHold } from './jobs.ts';
 import { resultProblems, resultWritten, signalCommand } from './job-exec.ts';
@@ -15,7 +17,7 @@ import { jobTitle, openHerdrTab, prepareRun, runDirFor, startHeadless, startInHe
 import { END_MS, EndingLocks, endOwnedLock, RETAKE_WITHIN_MS, retakeLock } from './locks.ts';
 import { errorText, type Logger } from './log.ts';
 import { hostname } from 'node:os';
-import { isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type OperationSpec, type WorkspaceMember } from './manifest.ts';
+import { declaredHosts, isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type OperationSpec, type WorkspaceMember } from './manifest.ts';
 import { lastAssistantMessage } from './activity.ts';
 import { claudeSessionPath } from './claude-session.ts';
 import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent } from './root.ts';
@@ -208,6 +210,18 @@ export class Daemon {
   private lastStuckSweep = 0;
   private lastSlotPass = 0;
   private lastExtrasRead = 0;
+  private lastHealthRecord = 0;
+  private lastHealthSweep = 0;
+  /** The errors this daemon logged, for its health record. */
+  private readonly errorTally = new ErrorTally();
+  private readonly diskReader = new DiskReader();
+  /** The primary's judgement of every host's health records, kept between sweeps. */
+  private readonly healthWatch: HealthWatch;
+  private readonly startedAt = new Date().toISOString();
+  /** This host's daemon starts of the last hour, carried from the record the previous daemon left; read at the first record. */
+  private recentStarts: string[] | undefined;
+  /** When this daemon last could not write its health record. */
+  private healthWriteFailedAt: string | undefined;
   private rootWarned = false;
   private offPrimaryWarned = false;
   /** Since when the communication session has read idle, for notice delivery. */
@@ -218,7 +232,8 @@ export class Daemon {
   constructor(options: DaemonOptions) {
     this.manifest = options.manifest;
     this.backend = options.backend;
-    this.log = options.log;
+    this.log = countingErrors(options.log, this.errorTally);
+    this.healthWatch = new HealthWatch(options.backend.docs, this.log);
     this.herdr = options.herdr;
     this.dryRun = options.dryRun === true;
     this.host = options.host ?? thisHost();
@@ -267,6 +282,8 @@ export class Daemon {
         } catch (error) {
           if (error instanceof OperatorError && error.code === 'LEADER_LOST') throw error;
           this.log.error('tick failed; retrying next tick', { error: errorText(error) });
+          // A tick that failed while the health record was due could not write it either: the next record says so.
+          if (Date.now() - this.lastHealthRecord >= HEALTH_RECORD_MS) this.healthWriteFailedAt = new Date().toISOString();
         }
         await sleep(this.manifest.runtime.tickMs);
       }
@@ -481,6 +498,7 @@ export class Daemon {
     this.polls += 1;
     await this.ensureLeader();
     await this.refreshPause();
+    await this.healthPass(now);
     const running = await this.jobs.list('running');
     for (const id of this.missingLeases.keys()) if (!running.some((job) => job.id === id)) this.missingLeases.delete(id);
     for (const job of running) {
@@ -549,6 +567,74 @@ export class Daemon {
       });
       if (raised?.created) this.log.info('a job waits past root.monitor.stuckAfter; the monitor looks at it', { job: job.id, operation: job.operation, subject: job.subject, waitingFor: job.waitingFor });
     }
+  }
+
+  /**
+   * Records this host's health every five minutes, and on the primary hands the monitor what the
+   * hosts' records show. It runs before the rest of the poll, so a step that fails later never keeps
+   * a host from reporting, and whatever the pause: a paused primary still learns of a host gone quiet.
+   */
+  private async healthPass(now: Date): Promise<void> {
+    if (this.dryRun) return;
+    let recorded = false;
+    if (now.getTime() - this.lastHealthRecord >= HEALTH_RECORD_MS) {
+      try {
+        await this.recordHealth(now);
+        this.lastHealthRecord = now.getTime();
+        recorded = true;
+      } catch (error) {
+        // Tried again in a minute rather than at the next five-minute mark, so one failed write never reads as a silence.
+        this.lastHealthRecord = now.getTime() - HEALTH_RECORD_MS + 60_000;
+        this.healthWriteFailedAt = now.toISOString();
+        this.log.warn('recording this host\'s health failed; retrying in a minute', { error: errorText(error) });
+      }
+    }
+    if (!this.manifest.rootSessions?.monitor || !isRootHost(this.manifest, this.host) || now.getTime() - this.lastHealthSweep < HEALTH_SWEEP_MS) return;
+    this.lastHealthSweep = now.getTime();
+    await this.healthSweep(now, recorded).catch((error: unknown) => this.log.warn('judging the hosts\' health failed; retrying later', { error: errorText(error) }));
+  }
+
+  /** Hands the monitor what the hosts' health records show: a host gone quiet, a disk running full or unreadable, recurring errors, a restart loop. */
+  private async healthSweep(now: Date, recorded: boolean): Promise<void> {
+    const hosts = namesHosts(this.manifest) ? [...new Set([...declaredHosts(this.manifest), ...(this.manifest.primary ? [this.manifest.primary] : [])])] : [this.host];
+    const records = await this.backend.docs.list<unknown>(HOST_HEALTH_COLLECTION);
+    // Its own record, just written, needs no second sight: a primary that keeps restarting is judged at once.
+    for (const event of await this.healthWatch.judge(records, hosts, now, recorded ? this.host : undefined)) {
+      const raised = await raiseEvent(this.jobs, this.manifest, event);
+      if (raised?.created) this.log.warn('a host needs a look; the monitor looks at it', { event: event.name, subject: event.subject });
+    }
+  }
+
+  /** This host's health for the primary: the runtime's version, its daemon starts, the free space where the project lives, and the errors of the last hour. */
+  private async recordHealth(now: Date): Promise<void> {
+    if (this.recentStarts === undefined) {
+      // Read before anything is written, so daemons that keep failing soon after their start add up to a
+      // loop; one that fails before its first poll leaves the record unchanged, which reads as a silence.
+      const previous = (await this.backend.docs.get<unknown>(HOST_HEALTH_COLLECTION, this.host))?.value;
+      this.recentStarts = [...new Set([...(isHealthRecord(previous) ? previous.starts : []), this.startedAt])];
+    }
+    this.recentStarts = this.recentStarts.filter((start) => start === this.startedAt || now.getTime() - Date.parse(start) < HEALTH_WINDOW_MS);
+    let disk: HostHealth['disk'];
+    try {
+      disk = await this.diskReader.read(this.manifest.root);
+    } catch (error) {
+      // A warning, not an error: the record says it, and the monitor hears of it as one event, not two.
+      this.log.warn('could not read the free space of the project\'s disk', { error: errorText(error) });
+      disk = { error: scrub(errorText(error)) };
+    }
+    const health: HostHealth = {
+      schema: 1,
+      host: this.host,
+      at: now.toISOString(),
+      startedAt: this.startedAt,
+      version: RUNTIME_VERSION,
+      ...(this.paused ? { paused: this.paused.reason ?? `paused by ${this.paused.by}` } : {}),
+      disk,
+      errors: this.errorTally.lastHour(now.getTime()),
+      starts: this.recentStarts.filter((start) => now.getTime() - Date.parse(start) < HEALTH_WINDOW_MS),
+      ...(this.healthWriteFailedAt && now.getTime() - Date.parse(this.healthWriteFailedAt) < HEALTH_WINDOW_MS ? { writeFailedAt: this.healthWriteFailedAt } : {}),
+    };
+    await this.backend.docs.replace(HOST_HEALTH_COLLECTION, this.host, health, { ttlMs: HEALTH_TTL_MS });
   }
 
   /**

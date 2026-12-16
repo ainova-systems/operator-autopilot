@@ -5,6 +5,10 @@
 - A run no longer waits in its own session for the person: unless `runtime.sessionQuestions` is on, an interactive Claude session starts without its question dialog and plan mode, so it asks only through a `needs-input` result, and the idle nudge tells a session that asked in plain text to do so. A session still held in its pane (`blocked`), or idle after its nudges, is also reported in the root's communication session.
 - The root's communication session reports each notice in a line or two and never waits on the person for it; it goes through questions with them only when they ask. A question notice no longer tells it to answer with `operator trigger`: the project's instructions say where questions are answered.
 
+## [0.14.0] - 2026-12-16
+
+- Every daemon records its host's health every five minutes - the runtime's version, the daemon starts of the last hour, the free disk where the root lives and the errors it logged in the last hour - and the primary hands the monitor a host whose record has not changed for 15 minutes, a disk under a tenth free or unreadable, errors in three separate five-minute spans of an hour, and three daemon starts within an hour, each once per episode, kept in the state so a restarted primary raises none again. A stopped host, a filling disk or a restart loop reaches the person without anyone keeping a watch running by hand. `operator activity --hosts` prints each host's health and the primary's judgement first; its `--json` output is unchanged. The state collections `host-health` and `host-health-episodes` are now reserved.
+
 ## [0.13.0] - 2026-12-15
 
 - A project can have a root (`root:` in `operator.yaml`, design in `docs/root-sessions.md`): the daemon keeps a Claude communication session open in the main checkout for the person to talk to, types the questions runs ask and the monitor's outcomes into it once it has been idle for a minute, as whole notices a shell could run nothing from, and runs a fresh monitor session for each job that failed after its retries, each job queued past `root.monitor.stuckAfter`, and each event `operator event` raises.

@@ -1,6 +1,12 @@
 // Shared helpers for the demo operations: read the contract input, write the contract result.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// A stand-in that stays open, as a session does, ends once its project folder is removed: nobody can
+// close it any more, and it must not outlive the tests that started it.
+const self = fileURLToPath(import.meta.url);
+setInterval(() => { if (!existsSync(self)) process.exit(0); }, 1000).unref();
 
 export function describeIfAsked() {
   if (process.argv.includes('--describe')) {

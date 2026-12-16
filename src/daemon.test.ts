@@ -363,7 +363,7 @@ test('a request for a subject a question was opened on during the run waits for 
   await writeFile(join(p.root, 'scripts', 'emit-later.mjs'), [
     "import { existsSync, writeFileSync } from 'node:fs';",
     "if (process.argv.includes('--describe')) { console.log(JSON.stringify({ contract: 1 })); process.exit(0); }",
-    `const timer = setInterval(() => { if (!existsSync(${JSON.stringify(release)})) return; clearInterval(timer);`,
+    `const timer = setInterval(() => { if (!existsSync(${JSON.stringify(release)})) { if (!existsSync(${JSON.stringify(p.root)})) process.exit(0); return; } clearInterval(timer);`,
     "  const next = ['pr-7', 'pr-8', 'pr-9', 'pr-10'].map((subject) => ({ operation: 'sink', subject }));",
     "  writeFileSync(process.env.OPERATOR_RESULT, JSON.stringify({ contract: 1, status: 'done', next, endSubjects: ['pr-10'] })); }, 50);",
   ].join('\n'));
