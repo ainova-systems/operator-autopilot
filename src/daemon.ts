@@ -210,7 +210,7 @@ export class Daemon {
   private readonly errorTally = new ErrorTally();
   private readonly diskReader = new DiskReader();
   /** The primary's judgement of every host's health records, kept between sweeps. */
-  private readonly healthWatch = new HealthWatch();
+  private readonly healthWatch: HealthWatch;
   private readonly startedAt = new Date().toISOString();
   private rootWarned = false;
   private offPrimaryWarned = false;
@@ -223,6 +223,7 @@ export class Daemon {
     this.manifest = options.manifest;
     this.backend = options.backend;
     this.log = countingErrors(options.log, this.errorTally);
+    this.healthWatch = new HealthWatch(options.backend.docs, this.log);
     this.herdr = options.herdr;
     this.dryRun = options.dryRun === true;
     this.host = options.host ?? thisHost();
@@ -581,8 +582,8 @@ export class Daemon {
   /** Hands the monitor what the hosts' health records show: a host gone quiet, a disk running full or unreadable, recurring errors, a restart loop. */
   private async healthSweep(now: Date): Promise<void> {
     const hosts = namesHosts(this.manifest) ? [...new Set([...declaredHosts(this.manifest), ...(this.manifest.primary ? [this.manifest.primary] : [])])] : [this.host];
-    const records = (await this.backend.docs.list<unknown>(HOST_HEALTH_COLLECTION)).map((item) => item.value);
-    for (const event of this.healthWatch.judge(records, hosts, now)) {
+    const records = await this.backend.docs.list<unknown>(HOST_HEALTH_COLLECTION);
+    for (const event of await this.healthWatch.judge(records, hosts, now)) {
       const raised = await raiseEvent(this.jobs, this.manifest, event);
       if (raised?.created) this.log.warn('a host needs a look; the monitor looks at it', { event: event.name, subject: event.subject });
     }
@@ -594,7 +595,8 @@ export class Daemon {
     try {
       disk = await this.diskReader.read(this.manifest.root);
     } catch (error) {
-      this.log.error('could not read the free space of the project\'s disk', { error: errorText(error) });
+      // A warning, not an error: the record says it, and the monitor hears of it as one event, not two.
+      this.log.warn('could not read the free space of the project\'s disk', { error: errorText(error) });
       disk = { error: scrub(errorText(error)) };
     }
     const health: HostHealth = {

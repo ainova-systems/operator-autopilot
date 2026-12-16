@@ -96,8 +96,8 @@ A project may add a session later - a separate quality reviewer, for example - w
   message, when it last moved - so the root sees a worker's runs as it sees its own.
 - Each daemon also records its host's health every five minutes - the runtime's version, when it
   started, the free disk where the root lives, the errors it logged in the last hour - and the
-  primary raises a monitor event, once per episode, for a host whose record stopped changing for 15
-  minutes, a disk under a tenth free or unreadable, recurring errors, or a restart loop. Nobody has
+  primary raises a monitor event, once per episode (kept in the state, so a restarted primary
+  raises none again), for a host whose record stopped changing for 15 minutes, a disk under a tenth free or unreadable, recurring errors, or a restart loop. Nobody has
   to keep a watch running by hand. A primary that is down itself is the one thing no host reports,
   since the root and the monitor run there.
 - While the primary is down, workers finish what they run and nothing new is routed. Fail-over is

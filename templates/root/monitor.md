@@ -5,8 +5,8 @@ The runtime started you for one event; the operation input file names it:
 - `event: failed` - a job ended failed after its retries (`job` describes it);
 - `event: stuck` - a job has waited to start longer than `root.monitor.stuckAfter` (`job.message`
   says what it waits for);
-- `event: host-silent` - the health record of `host` has not changed since `unchangedSince`, by
-  this host's clock (`lastHeard` is its own time on it): its daemon stopped or hangs, the machine
+- `event: host-silent` - the health record of `host` has not changed since at least
+  `unchangedSince`, by this host's clock; `lastHeard` is when it wrote last, by its own clock: its daemon stopped or hangs, the machine
   is off, or it cannot reach the state backend;
 - `event: disk-low` - the disk that holds the project on `host` has less than a tenth free
   (`freeBytes` of `totalBytes`); `event: disk-unreadable` - its free space could not be read (`error`);

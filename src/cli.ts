@@ -7,11 +7,10 @@ import { parseArgs } from 'node:util';
 import { CLAIMS_COLLECTION, isStateKey, liveClaims, releaseClaim, renewClaim, showClaim, takeClaim, type ClaimResult } from './claims.ts';
 import { isMemberName, type JsonObject } from './contract.ts';
 import { Daemon, HOST_ACTIVITY_COLLECTION, leaderKey, SUBJECT_TABS_COLLECTION, type SubjectTab } from './daemon.ts';
-import { healthLine, HOST_HEALTH_COLLECTION, isHealthRecord } from './health.ts';
-import { RUNTIME_VERSION } from './version.ts';
 import { parseDuration } from './duration.ts';
 import { loadEnvFile } from './env.ts';
 import { OperatorError } from './errors.ts';
+import { HEALTH_EPISODES_COLLECTION, healthLine, HOST_HEALTH_COLLECTION, isHealthRecord, type HealthEpisode } from './health.ts';
 import { readActivity } from './activity.ts';
 import { createHerdr, listHerdrPanes } from './herdr.ts';
 import { runJobExec } from './job-exec.ts';
@@ -31,9 +30,10 @@ import { manifestName, preflight, scaffold, trustAdvice } from './init.ts';
 import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
 import { WaitStore } from './waits.ts';
+import { RUNTIME_VERSION } from './version.ts';
 
 const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
-  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION]);
+  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION]);
 const PAUSE_POLL_MS = 5_000;
 const DEFAULT_CLAIM_TTL = '1h';
 
@@ -68,7 +68,8 @@ Commands:
   state <get|put|list|delete> <collection> [key]
                                    Project state for scripts and skills (reserved: jobs, waits, threads, deliveries,
                                    tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue,
-                                   extra-slots, slot-subjects, root-sessions, root-inbox, root-events, host-activity, host-health)
+                                   extra-slots, slot-subjects, root-sessions, root-inbox, root-events, host-activity, host-health,
+                                   host-health-episodes)
   claim <take|renew|release|show> [subject] --run <id> [--ttl 1h]
                                    A compare-and-set lease on an opaque subject; show without a subject lists live claims
   queue <add|list|get|take|update> [id]
@@ -312,9 +313,13 @@ async function commandActivity(values: Values, rest: string[]): Promise<number> 
     type Activity = { host: string; at: string; runs: { job: string; operation: string; subject: string; member?: string; status?: string; last?: string }[] };
     const docs = openForCommand(manifest).docs;
     const hosts = (await docs.list<Activity>(HOST_ACTIVITY_COLLECTION)).map((item) => item.value).sort((a, b) => a.host.localeCompare(b.host));
-    const health = (await docs.list<unknown>(HOST_HEALTH_COLLECTION)).map((item) => item.value).filter(isHealthRecord).sort((a, b) => a.host.localeCompare(b.host));
+    // The hosts the manifest names: a host taken out of it keeps its record for a month, but is no longer watched.
+    const watched = namesHosts(manifest) ? new Set([...declaredHosts(manifest), ...(manifest.primary ? [manifest.primary] : [])]) : undefined;
+    const health = (await docs.list<unknown>(HOST_HEALTH_COLLECTION)).map((item) => item.value).filter(isHealthRecord)
+      .filter((h) => watched === undefined || watched.has(h.host)).sort((a, b) => a.host.localeCompare(b.host));
+    const episodes = (await docs.list<HealthEpisode>(HEALTH_EPISODES_COLLECTION)).map((item) => item.value);
     print(values, hosts, () => [
-      ...health.map((h) => healthLine(h)),
+      ...health.map((h) => healthLine(h, episodes)),
       ...hosts.map((h) => [
         `${h.host} (recorded ${h.at}): ${h.runs.length === 0 ? 'nothing running' : `${h.runs.length} running`}`,
         ...h.runs.map((r) => `  ${r.job}  ${r.operation}  ${r.subject || '-'}  member ${r.member ?? '-'}  ${r.status ?? '-'}${r.last ? `\n    last: ${r.last}` : ''}`),
