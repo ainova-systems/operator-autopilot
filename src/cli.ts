@@ -22,7 +22,7 @@ import { clearCooldown } from './provider-quota.ts';
 import { addQueueItem, getQueueItem, listQueue, QUEUE_COLLECTION, queuePriority, queueSourceKind, queueStatus, takeQueueItem, updateQueueItem, type QueueItem, type QueueWrite } from './queue.ts';
 import { redactTokens } from './redact.ts';
 import { installService, serviceStatus, uninstallService } from './service.ts';
-import { capabilityProblems, checkCapabilities, openState } from './state/open.ts';
+import { capabilityProblems, checkCapabilities, fileStateProblem, openState } from './state/open.ts';
 import type { StateBackend } from './state/types.ts';
 import { fireTrigger } from './triggers.ts';
 import { validateProject } from './validate.ts';
@@ -42,7 +42,8 @@ const HELP = `operator ${RUNTIME_VERSION} - runs a project's workflow operations
 Usage: operator <command> [options]
 
 Commands:
-  init [--project <name>]          Set up this checkout: check what it needs, write a starter manifest and
+  init [--project <name>] [--state file|ainoflow]
+                                   Set up this checkout: check what it needs, write a starter manifest and
                                    discovery where none exists, and start the root's communication session
   validate                         Check the manifest, its scripts, skills, schemas and the state backend
   run                              Run the daemon (one active daemon per project)
@@ -84,13 +85,13 @@ Options:
   --id <id>             Trigger id; the same id twice is one job
   --member <m>          enqueue: the workspace member the job runs in
   --project <name>      init: the project name (default: the checkout's directory name)
+  --state <provider>    init: file keeps the state on this host (default); ainoflow shares it, as more hosts need
   --host <h>            slot add: the host whose slot it is (default: the primary)
   --hosts               activity: every host's health and running jobs
   --status <s>          jobs: only this status
   --dry-run             run: start scripts, never agents, on a separate file state
   --describe            validate: run each script with --describe
   --offline             validate: do not contact the state backend
-  --allow-file-state    run: accept state.provider file (tests only)
   --if-match <etag>     state put: write only if unchanged
   --prefix <p>          state list: key prefix
   --where <k=v>         state list: top-level equality filter (repeatable)
@@ -126,13 +127,13 @@ const options = {
   id: { type: 'string' },
   member: { type: 'string' },
   project: { type: 'string' },
+  state: { type: 'string' },
   host: { type: 'string' },
   hosts: { type: 'boolean' },
   status: { type: 'string' },
   'dry-run': { type: 'boolean' },
   describe: { type: 'boolean' },
   offline: { type: 'boolean' },
-  'allow-file-state': { type: 'boolean' },
   'if-match': { type: 'string' },
   prefix: { type: 'string' },
   where: { type: 'string', multiple: true },
@@ -191,10 +192,12 @@ async function readStdin(): Promise<string> {
 async function commandValidate(values: Values): Promise<number> {
   const { manifest, warnings } = loadManifest(manifestPath(values.manifest));
   if (manifest.envFile) loadEnvFile(manifest.envFile, manifest.envKeys);
-  let stateProblems: string[] | undefined;
-  if (!values.offline) {
+  // Read from the manifest alone, so an offline check reports it too.
+  const fileProblem = fileStateProblem(manifest)?.message;
+  let stateProblems: string[] | undefined = fileProblem ? [fileProblem] : undefined;
+  if (!values.offline && !fileProblem) {
     try {
-      const backend = openState(manifest, { allowFileState: true });
+      const backend = openState(manifest);
       stateProblems = capabilityProblems(manifest, await backend.capabilities());
     } catch (error) {
       stateProblems = [errorText(error)];
@@ -225,7 +228,7 @@ async function commandRun(values: Values): Promise<number> {
     backend = openState(manifest, { fileStateDir: join(stateDir, 'state') });
     log.info('dry run: scripts run, agents are only logged, state is a local file store', { stateDir });
   } else {
-    backend = openState(manifest, { allowFileState: values['allow-file-state'] === true || process.env['OPERATOR_ALLOW_FILE_STATE'] === '1' });
+    backend = openState(manifest);
     await checkCapabilities(manifest, backend);
   }
   const daemon = new Daemon({ manifest, backend, log, herdr: createHerdr(), dryRun });
@@ -237,7 +240,7 @@ async function commandRun(values: Values): Promise<number> {
 }
 
 function openForCommand(manifest: Manifest): StateBackend {
-  return openState(manifest, { allowFileState: true });
+  return openState(manifest);
 }
 
 async function commandTrigger(values: Values, positionals: string[]): Promise<number> {
@@ -415,8 +418,10 @@ async function commandInit(values: Values): Promise<number> {
   const dir = process.cwd();
   const project = values.project ?? manifestName(basename(dir), 'project');
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(project)) throw new UsageError('--project expects lower-case letters, digits and dashes, starting with a letter');
+  const state = values.state ?? 'file';
+  if (state !== 'file' && state !== 'ainoflow') throw new UsageError('--state expects file or ainoflow');
   const herdr = createHerdr();
-  const checks = await preflight(dir, project, { herdr });
+  const checks = await preflight(dir, project, { herdr, state });
   const failed = checks.filter((check) => check.required && !check.ok);
   if (!values.json) {
     for (const check of checks) process.stdout.write(`${check.ok ? 'ok  ' : check.required ? 'MISS' : 'warn'}  ${check.name.padEnd(13)} ${check.detail}\n`);
@@ -425,7 +430,7 @@ async function commandInit(values: Values): Promise<number> {
     print(values, { checks, ready: false }, () => `\n${failed.length} requirement(s) missing; fix them and run operator init again`);
     return 1;
   }
-  const written = await scaffold(dir, project, thisHost());
+  const written = await scaffold(dir, project, thisHost(), state);
   const manifest = load({ ...values, manifest: join(dir, 'operator.yaml') });
   if (!manifest.rootSessions) throw new OperatorError('NO_ROOT', 'operator.yaml declares no root sessions (root:); add them, or start the daemon without init');
   if (!isRootHost(manifest, thisHost())) throw new OperatorError('NOT_PRIMARY', `the root sessions run on the primary host ${manifest.primary ?? '(none named)'}, and this is ${thisHost()}: run operator init there`);

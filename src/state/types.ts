@@ -58,4 +58,6 @@ export interface StateBackend {
   readonly locks: LockStore;
   readonly slots: SlotStore;
   capabilities(): Promise<Capabilities>;
+  /** Removes what has expired, for a backend that keeps it until removed; the daemon calls it every ten minutes. */
+  maintain?(): Promise<void>;
 }

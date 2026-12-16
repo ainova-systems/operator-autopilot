@@ -338,3 +338,13 @@ workflows:
   // The same path on two hosts is two directories.
   assert.equal(parseManifest(text('a: { host: h1, cwd: ../x, worktree: true }, b: { host: h2, cwd: ../x, worktree: true }'), '/repo/operator.yaml').manifest.pools.size, 1);
 });
+
+test('state stays on this host unless the manifest names Ainoflow', () => {
+  const { manifest } = parseManifest(VALID.replace('state: { provider: ainoflow }\n', ''), '/repo/operator.yaml');
+  assert.equal(manifest.state.provider, 'file');
+  assert.equal(manifest.state.providerDefaulted, true);
+  assert.match(manifest.state.dir ?? '', /operator[/\\]_state$/, 'one folder for every project of the user, so shared pools count across them');
+  const named = parseManifest(VALID.replace('state: { provider: ainoflow }', 'state: { provider: file, dir: ~/s }'), '/repo/operator.yaml').manifest;
+  assert.equal(named.state.providerDefaulted, undefined);
+  assert.match(named.state.dir ?? '', /[/\\]s$/);
+});
