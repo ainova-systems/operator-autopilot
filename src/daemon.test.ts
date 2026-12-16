@@ -2059,6 +2059,7 @@ test('the daemon lets the state backend remove what has expired every ten minute
   let fail = true;
   const backend = { ...p.backend, maintain: async (): Promise<void> => { calls.push(Date.now()); if (fail) throw new Error('disk gone'); } };
   const daemon = new Daemon({ manifest: p.manifest, backend, log: p.log, herdr: absentHerdr });
+  assert.equal(await daemon.acquireLeader(), true);
   const start = Date.parse('2026-12-16T12:00:00Z');
   await daemon.poll(new Date(start));
   assert.equal(calls.length, 1);
