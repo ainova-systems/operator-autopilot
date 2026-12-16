@@ -29,8 +29,8 @@ its own in `OPERATOR_HOST` in its `<project>.env`.
 
 The runtime runs as a dedicated user without administrator rights - not root, and no sudo without a
 password - because the agents it starts act on their own with that user's rights. `operator init`,
-`operator service install` and `operator run` warn otherwise, and `operator run` refuses root unless
-given `--allow-root`.
+`operator service install` and `operator run` warn otherwise; `operator run` refuses root unless
+given `--allow-root`, and `operator service install` refuses root.
 
 ## Why the prompts work this way
 

@@ -580,7 +580,8 @@ once no other project uses it; running jobs are detached and finish on their own
 Run the runtime as a dedicated user without administrator rights. The agent CLIs it starts act on
 their own with that user's rights, so under root, or a user with sudo that asks no password, one run
 can change the whole machine. `operator init`, `operator service install` and `operator run` warn
-about both, and `operator run` as root refuses to start unless given `--allow-root`.
+about both; `operator run` as root refuses to start unless given `--allow-root`, and `operator service
+install` as root refuses, since the service it installs would refuse to start.
 
 **Activity in a directory.** `operator activity [dir]` (default: the current directory) reads, on
 the host it runs on, what works in a directory - a slot, typically: the herdr panes whose working

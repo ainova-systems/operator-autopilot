@@ -21,7 +21,7 @@ import { clearPause, CONTROL_COLLECTION, readPause, requestPause } from './pause
 import { clearCooldown } from './provider-quota.ts';
 import { addQueueItem, getQueueItem, listQueue, QUEUE_COLLECTION, queuePriority, queueSourceKind, queueStatus, takeQueueItem, updateQueueItem, type QueueItem, type QueueWrite } from './queue.ts';
 import { redactTokens } from './redact.ts';
-import { elevatedPrivilege, privilegeWarning, refuseRoot } from './privilege.ts';
+import { elevatedPrivilege, privilegeWarning, refuseRoot, refuseRootService } from './privilege.ts';
 import { installService, moveSecretsAdvice, serviceStatus, uninstallService } from './service.ts';
 import { capabilityProblems, checkCapabilities, fileStateProblem, openState } from './state/open.ts';
 import type { StateBackend } from './state/types.ts';
@@ -519,6 +519,7 @@ async function commandService(values: Values, positionals: string[]): Promise<nu
   switch (action) {
     case 'install': {
       const privilege = elevatedPrivilege();
+      refuseRootService(privilege);
       if (privilege) process.stderr.write(`warning: ${privilegeWarning(privilege)}\n`);
       const report = installService({
         project,

@@ -33,6 +33,14 @@ export function privilegeWarning(privilege: Privilege): string {
   return `${who}: the agent CLIs operator starts act on their own with this user's rights, so a run can change the whole machine. Run operator as a dedicated user without sudo`;
 }
 
+/**
+ * `operator service install` as root writes nothing: the service it installs runs `operator run`,
+ * which refuses root, so it would only restart in a loop.
+ */
+export function refuseRootService(privilege: Privilege | undefined): void {
+  if (privilege === 'root') throw new OperatorError('RUNS_AS_ROOT', `${privilegeWarning('root')}; the service runs operator run, which refuses root, so install it as that user instead`);
+}
+
 /** `operator run` as root starts nothing unless the person allowed it explicitly. */
 export function refuseRoot(privilege: Privilege | undefined, allowRoot: boolean): void {
   if (privilege === 'root' && !allowRoot) throw new OperatorError('RUNS_AS_ROOT', `${privilegeWarning('root')}; --allow-root runs it anyway`);

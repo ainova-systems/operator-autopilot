@@ -4,7 +4,7 @@
 
 - A project's secrets live apart from its service settings: `operator init --state ainoflow` creates `~/.config/operator/<project>.credentials`, readable only by the user and empty until the key is put there, and points the manifest's `envFile` at it, so `~/.config/operator/<project>.env` holds settings only and any tool may rewrite it. A key still in `<project>.env` keeps working; `operator validate` and `operator service install` say how to move it.
 - `operator init` writes no `primary` into `operator.yaml`: a project on one host runs on whichever host runs it, and one on several names logical hosts, each machine setting its own in `OPERATOR_HOST`. `operator validate` warns when `primary` names a host that is neither this machine nor `OPERATOR_HOST`.
-- `operator init`, `operator service install` and `operator run` warn when the user is root or has sudo without a password, since the agents the runtime starts act with that user's rights; `operator run` as root refuses to start unless given `--allow-root`.
+- `operator init`, `operator service install` and `operator run` warn when the user is root or has sudo without a password, since the agents the runtime starts act with that user's rights; `operator run` as root refuses to start unless given `--allow-root`, and `operator service install` as root refuses, since that service would never start. Breaking for a daemon that ran as root: it now stops at start until it runs as an ordinary user or with `--allow-root`.
 
 ## [0.15.0] - 2026-12-16
 

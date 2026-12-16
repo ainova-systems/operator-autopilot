@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { elevatedPrivilege, privilegeWarning, refuseRoot } from './privilege.ts';
+import { elevatedPrivilege, privilegeWarning, refuseRoot, refuseRootService } from './privilege.ts';
 
 test('root and passwordless sudo are elevated rights, an ordinary user is not', () => {
   let asked = false;
@@ -21,4 +21,10 @@ test('the daemon refuses root unless allowed, and never refuses an ordinary or s
   refuseRoot('root', true);
   refuseRoot('passwordless-sudo', false);
   refuseRoot(undefined, false);
+});
+
+test('the service is never installed as root, where its daemon would refuse to start and restart in a loop', () => {
+  assert.throws(() => refuseRootService('root'), (error: Error & { code?: string }) => error.code === 'RUNS_AS_ROOT' && /the service runs operator run, which refuses root/.test(error.message));
+  refuseRootService('passwordless-sudo');
+  refuseRootService(undefined);
 });
