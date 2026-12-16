@@ -325,12 +325,12 @@ test('a host whose daemon keeps restarting reaches the monitor once, though the 
   const third = await restart(4);
   const record = await p.backend.docs.get<{ starts: string[] }>('host-health', third.host);
   assert.equal(record?.value.starts.length, 3, 'each daemon carries the starts its predecessors recorded');
-  await third.poll(at(9));
   const [loop, ...others] = await jobsBy(third, 'monitor');
+  // At its first poll: a primary whose every run is short is still seen looping.
   assert.equal(others.length, 0);
   assert.equal(loop?.input['event'], 'restarts');
-  const fourth = await restart(11);
-  for (const minute of [16, 21, 26]) await fourth.poll(at(minute));
+  const fourth = await restart(6);
+  for (const minute of [11, 16, 21]) await fourth.poll(at(minute));
   assert.equal((await jobsBy(fourth, 'monitor')).length, 1, 'the loop is one episode across the restarts');
 });
 
@@ -355,4 +355,61 @@ test('a health record the daemon could not write is tried again within a minute,
   const record = await docs.get<{ at: string; writeFailedAt?: string }>('host-health', daemon.host);
   assert.equal(record?.value.at, at(1).toISOString());
   assert.equal(record?.value.writeFailedAt, at(0).toISOString());
+});
+
+test('a daemon that cannot read the record its predecessor left tries again within a minute, keeping the starts it carries', async () => {
+  const p = await project({ topLevel: ROOT });
+  const start = Date.now();
+  const at = (minutes: number): Date => new Date(start + minutes * 60_000);
+  const earlier = p.daemon();
+  assert.equal(await earlier.acquireLeader(), true);
+  await earlier.poll(at(0));
+  await earlier['releaseLeader']();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const daemon = p.daemon();
+  assert.equal(await daemon.acquireLeader(), true);
+  const docs = p.backend.docs;
+  const get = docs.get.bind(docs);
+  let failing = true;
+  docs.get = (async (collection: string, key: string) => {
+    if (collection === 'host-health' && failing) { failing = false; throw new Error('backend answered 503'); }
+    return get(collection, key);
+  }) as typeof docs.get;
+  await daemon.poll(at(2));
+  await daemon.poll(at(3));
+  const record = await get<{ at: string; starts: string[]; writeFailedAt?: string }>('host-health', daemon.host);
+  assert.equal(record?.value.at, at(3).toISOString());
+  assert.equal(record?.value.starts.length, 2, 'the earlier start is not lost');
+  assert.equal(record?.value.writeFailedAt, at(2).toISOString());
+});
+
+test('a daemon whose ticks fail while its health record is due names that in its next record', async () => {
+  const p = await project({ topLevel: ROOT });
+  const daemon = p.daemon();
+  const docs = p.backend.docs;
+  const get = docs.get.bind(docs);
+  let failing = false;
+  docs.get = (async (collection: string, key: string) => {
+    if (failing) throw new Error('backend unreachable');
+    return get(collection, key);
+  }) as typeof docs.get;
+  const until = async (done: () => boolean | Promise<boolean>): Promise<void> => {
+    const deadline = Date.now() + 20_000;
+    while (!(await done())) {
+      if (Date.now() > deadline) throw new Error('condition not reached');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  const running = daemon.run();
+  await until(async () => (await get('host-health', daemon.host)) !== undefined);
+  // The state backend goes away just as the next record falls due.
+  failing = true;
+  daemon['lastHealthRecord'] = 0;
+  await until(() => p.lines.some((line) => line.includes('tick failed')));
+  failing = false;
+  await until(async () => (await get<{ writeFailedAt?: string }>('host-health', daemon.host))?.value.writeFailedAt !== undefined);
+  daemon.stop();
+  await running;
+  const record = await get<{ writeFailedAt?: string; errors: { lastHour: number } }>('host-health', daemon.host);
+  assert.ok((record?.value.errors.lastHour ?? 0) >= 1, 'the failed ticks are counted, and the record says why they are not the host\'s');
 });

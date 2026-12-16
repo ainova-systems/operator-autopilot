@@ -1,6 +1,6 @@
 import { statfs } from 'node:fs/promises';
 import type { JsonObject } from './contract.ts';
-import type { Logger } from './log.ts';
+import { errorText, type Logger } from './log.ts';
 import type { DocStore } from './state/types.ts';
 
 /**
@@ -68,13 +68,20 @@ export function isHealthRecord(value: unknown): value is HostHealth {
 }
 
 /** A name whose value is a credential. */
-const SECRET_NAME = /key|token|secret|passw(?:or)?d|pwd|signature|credential|session|cookie|authori[sz]ation|(?:^|[-_])(?:auth|sig)$/i;
+const SECRET_NAME = /key|token|secret|passw(?:or)?d|passphrase|pwd|signature|credential|session|cookie|authori[sz]ation|(?:^|[-_])(?:auth|sig|pass)$/i;
 /** `name: value` and `name=value`, JSON's `"name":"value"` included. It starts only at the start of a name, so it costs one pass. */
 const NAMED_VALUE = /(?<![\w-])([\w-]+)("?\s*[:=]\s*)("[^"\r\n]*"?|'[^'\r\n]*'?|[^\s&;"')]+)/g;
-const NAMED_FLAG = /(?<![\w-])(--[\w-]+)(\s+)([^\s-]\S*)/g;
+const NAMED_FLAG = /(?<![\w-])(--[\w-]+)(\s+)("[^"\r\n]*"?|'[^'\r\n]*'?|[^\s-]\S*)/g;
 const HEADER = /(?<![\w-])((?:proxy-)?authori[sz]ation|(?:set-)?cookie)("?\s*[:=]\s*)[^\r\n")]*/gi;
 const KNOWN_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[\w-]{20,}|xox[abpr]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/g;
-const OPAQUE_RUN = /[A-Za-z0-9+=_]{32,}/g;
+const OPAQUE_RUN = /[A-Za-z0-9+/=_-]{32,}/g;
+
+/**
+ * Whether a long run of token characters looks like a secret: one unbroken token of letters and
+ * digits, or - since base64 carries `/` and `-` too - one that mixes upper and lower case with
+ * digits. A path or a slug, lower case and broken by `/` or `-`, stays readable.
+ */
+const opaque = (run: string): boolean => /\d/.test(run) && /[A-Za-z]/.test(run) && (!/[/-]/.test(run) || (/[a-z]/.test(run) && /[A-Z]/.test(run)));
 
 /** Every named value whose name reads as a credential, the names inside another name's value included. */
 function redactNamed(text: string): string {
@@ -103,18 +110,20 @@ const redacted = (value: string): string => {
  * Error text as it may leave the host, at most 300 characters. What a message could carry of a
  * credential is replaced: a URL's user part, an authorization or cookie header, a Bearer or Basic
  * value, the value of a name that reads as a key, token, secret, password, signature, credential or
- * session - as `name=value`, `name: value`, JSON or `--name value` - a token of a well-known shape,
- * and any run of 32 or more letters and digits mixed. The rest stays, because it is what says what failed.
+ * session - as `name=value`, `name: value`, JSON (escaped too) or `--name value`, a value running to
+ * the next space, quote, `&`, `;` or `)` - a token of a well-known shape, and a long opaque run. The rest stays, because it is what says what failed.
  */
 export function scrub(text: string): string {
   const clean = text.slice(0, SCRUB_INPUT_LIMIT)
+    // Escaped JSON reads as JSON, so its names and values are found.
+    .replace(/\\"/g, '"')
     .replace(/:\/\/[^/\s]*@/g, '://[redacted]@')
     .replace(HEADER, '$1$2[redacted]')
     .replace(/\b(Bearer|Basic)\s+[^\s,;)"']+/gi, '$1 [redacted]')
     .replace(/[^]*/, redactNamed)
-    .replace(NAMED_FLAG, (match, name: string, space: string) => (SECRET_NAME.test(name) ? `${name}${space}[redacted]` : match))
+    .replace(NAMED_FLAG, (match, name: string, space: string, value: string) => (SECRET_NAME.test(name) ? `${name}${space}${redacted(value)}` : match))
     .replace(KNOWN_TOKEN, '[redacted]')
-    .replace(OPAQUE_RUN, (run) => (/\d/.test(run) && /[A-Za-z]/.test(run) ? '[redacted]' : run));
+    .replace(OPAQUE_RUN, (run) => (opaque(run) ? '[redacted]' : run));
   return clean.length > ERROR_TEXT_LIMIT ? `${clean.slice(0, ERROR_TEXT_LIMIT - 1)}…` : clean;
 }
 
@@ -244,7 +253,8 @@ export class HealthWatch {
     this.log = log;
   }
 
-  async judge(records: readonly { key: string; value: unknown }[], hosts: readonly string[], now: Date): Promise<HealthEvent[]> {
+  /** `own` names the caller's host when it just wrote that record itself: it needs no second sight to be judged. */
+  async judge(records: readonly { key: string; value: unknown }[], hosts: readonly string[], now: Date, own?: string): Promise<HealthEvent[]> {
     const time = now.getTime();
     const episodes = new Map((await this.docs.list<HealthEpisode>(HEALTH_EPISODES_COLLECTION)).map((item) => [item.key, item.value]));
     // Set only once the state answered, so a sweep that could not read it still counts as a stretch not judged.
@@ -260,43 +270,54 @@ export class HealthWatch {
       this.unreadable.delete(key);
       if (!hosts.includes(record.host)) continue;
       const host = record.host;
-      let seen = this.seen.get(host);
-      if (seen === undefined || afresh) {
-        seen = { at: record.at, seenAt: time, written: false };
-        this.seen.set(host, seen);
-      } else if (seen.at !== record.at) {
-        seen.at = record.at;
-        seen.seenAt = time;
-        seen.written = true;
-      }
-      const subject = `host-${host}`;
-      const raise = async (name: HealthEventName, detail: JsonObject, since: string): Promise<void> => {
-        this.goneSince.delete(episodeKey(name, host));
-        const opened = await this.open(episodes, name, host, since);
-        events.push({ name, id: `${name}:${host}:${opened}`, subject, detail: { host, version: record.version, ...detail } });
-      };
-      if (time - seen.seenAt >= HOST_SILENT_MS) {
-        await raise('host-silent', { lastHeard: record.at, unchangedSince: new Date(seen.seenAt).toISOString() }, record.at);
-        continue;
-      }
-      if (!seen.written) continue;
-      await this.close(episodes, 'host-silent', host);
-      const { disk, errors } = record;
-      const share = 'freeBytes' in disk ? (disk.totalBytes > 0 ? disk.freeBytes / disk.totalBytes : undefined) : undefined;
-      const backendFailing = record.writeFailedAt !== undefined && Date.parse(record.at) - Date.parse(record.writeFailedAt) < HOUR_MS;
-      // Each condition holds, is gone, or - undefined - cannot be judged now, which leaves its episode as it is.
-      const conditions: [HealthEventName, boolean | undefined, JsonObject][] = [
-        ['disk-unreadable', 'error' in disk, 'error' in disk ? { error: disk.error } : {}],
-        ['disk-low', share === undefined ? undefined : share < (episodes.has(episodeKey('disk-low', host)) ? DISK_RECOVERED_SHARE : DISK_LOW_SHARE), 'freeBytes' in disk ? { freeBytes: disk.freeBytes, totalBytes: disk.totalBytes } : {}],
-        ['errors', backendFailing ? undefined : errors.spans >= ERROR_SPANS_REPORTED, { lastHour: errors.lastHour, spans: errors.spans, recent: errors.recent }],
-        ['restarts', record.starts.length >= RESTARTS_REPORTED, { starts: record.starts }],
-      ];
-      for (const [name, holds, detail] of conditions) {
-        if (holds === true) await raise(name, detail, now.toISOString());
-        else if (holds === false) await this.gone(episodes, name, host, time);
+      try {
+        await this.judgeHost(record, episodes, events, time, afresh, host === own);
+      } catch (error) {
+        // One host's failure keeps no other from being judged; this one is judged again at the next sweep.
+        this.log?.warn('judging a host\'s health failed; judged again at the next sweep', { host, error: errorText(error) });
       }
     }
     return events;
+  }
+
+  private async judgeHost(record: HostHealth, episodes: Map<string, HealthEpisode>, events: HealthEvent[], time: number, afresh: boolean, own: boolean): Promise<void> {
+    const host = record.host;
+    const now = new Date(time);
+    let seen = this.seen.get(host);
+    if (seen === undefined || afresh) {
+      seen = { at: record.at, seenAt: time, written: own };
+      this.seen.set(host, seen);
+    } else if (seen.at !== record.at) {
+      seen.at = record.at;
+      seen.seenAt = time;
+      seen.written = true;
+    }
+    const subject = `host-${host}`;
+    const raise = async (name: HealthEventName, detail: JsonObject, since: string): Promise<void> => {
+      this.goneSince.delete(episodeKey(name, host));
+      const opened = await this.open(episodes, name, host, since);
+      events.push({ name, id: `${name}:${host}:${opened}`, subject, detail: { host, version: record.version, ...detail } });
+    };
+    if (time - seen.seenAt >= HOST_SILENT_MS) {
+      await raise('host-silent', { lastHeard: record.at, unchangedSince: new Date(seen.seenAt).toISOString() }, record.at);
+      return;
+    }
+    if (!seen.written) return;
+    await this.close(episodes, 'host-silent', host);
+    const { disk, errors } = record;
+    const share = 'freeBytes' in disk ? (disk.totalBytes > 0 ? disk.freeBytes / disk.totalBytes : undefined) : undefined;
+    const backendFailing = record.writeFailedAt !== undefined && Date.parse(record.at) - Date.parse(record.writeFailedAt) < HOUR_MS;
+    // Each condition holds, is gone, or - undefined - cannot be judged now, which leaves its episode as it is.
+    const conditions: [HealthEventName, boolean | undefined, JsonObject][] = [
+      ['disk-unreadable', 'error' in disk, 'error' in disk ? { error: disk.error } : {}],
+      ['disk-low', share === undefined ? undefined : share < (episodes.has(episodeKey('disk-low', host)) ? DISK_RECOVERED_SHARE : DISK_LOW_SHARE), 'freeBytes' in disk ? { freeBytes: disk.freeBytes, totalBytes: disk.totalBytes } : {}],
+      ['errors', backendFailing ? undefined : errors.spans >= ERROR_SPANS_REPORTED, { lastHour: errors.lastHour, spans: errors.spans, recent: errors.recent }],
+      ['restarts', record.starts.length >= RESTARTS_REPORTED, { starts: record.starts }],
+    ];
+    for (const [name, holds, detail] of conditions) {
+      if (holds === true) await raise(name, detail, now.toISOString());
+      else if (holds === false) await this.gone(episodes, name, host, time);
+    }
   }
 
   /** The episode of a condition: the one already open, or a new one from `since`. Answers when it began. */

@@ -154,6 +154,23 @@ test('a host whose daemons started three times within an hour is in a restart lo
   assert.deepEqual(await sweep(new HealthWatch(store()), 0, 60, (m) => [record('vm1', at(m), { starts: [at(0).toISOString()] })], ['vm1']), [], 'one long-running daemon is no loop');
 });
 
+test('the primary judges its own record, just written, at once: a primary that keeps restarting is seen', async () => {
+  const looping = record('vm1', at(0), { starts: [at(-4), at(-2), at(0)].map((d) => d.toISOString()) });
+  const events = await new HealthWatch(store()).judge([{ key: 'vm1', value: looping }, { key: 'vm2', value: record('vm2', at(0), { starts: looping.starts }) }], ['vm1', 'vm2'], at(0), 'vm1');
+  assert.deepEqual(events.map((event) => event.id), [`restarts:vm1:${at(0).toISOString()}`], 'another host\'s record waits until it is seen written anew');
+});
+
+test('a host whose judgement fails keeps no other host from being judged', async () => {
+  const docs = store();
+  const failing: DocStore = { ...docs, create: async (collection, key, value, ttl) => { if (key.endsWith('.vm1')) throw new Error('backend answered 500'); return docs.create(collection, key, value, ttl); } };
+  const lines: string[] = [];
+  const watch = new HealthWatch(failing, createLogger({ write: (line) => lines.push(line) }));
+  const low = { freeBytes: 1, totalBytes: 100 };
+  const events = await sweep(watch, 0, 5, (m) => [record('vm1', at(m), { disk: low }), record('vm2', at(m), { disk: low })]);
+  assert.deepEqual(unique(events), [`disk-low:vm2:${at(5).toISOString()}`]);
+  assert.equal(lines.filter((line) => line.includes('judging a host')).length, 1);
+});
+
 test('a condition that comes and goes is one episode until it has stayed gone for an hour', async () => {
   const watch = new HealthWatch(store());
   // Errors that cross the limit every 25 minutes for three hours, then stop; then come back.
@@ -189,6 +206,10 @@ test('error text is scrubbed of credentials before it leaves the host', () => {
     ['password: "my secret pass" next', 'password: "[redacted]" next'],
     ['password=ab,cd', 'password=[redacted]'],
     ['failed: password=hunter2; error: "token=abc"', 'failed: password=[redacted]; error: "token=[redacted]"'],
+    ['{\\"password\\":\\"hunter2\\",\\"ok\\":1}', '{"password":"[redacted]","ok":1}'],
+    ['ran --password "two words" --pass x passphrase=y', 'ran --password "[redacted]" --pass [redacted] passphrase=[redacted]'],
+    ['key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY and eyJhbGciOi-J9_abcDEF0123456789xyzXYZ7', 'key [redacted] and [redacted]'],
+    ['GET /api/v1/storage/json/operator-demo-namespace/jobs-and-more-12 for job 3f2b8c1e-9a4d-4c2b-8e1f-0a1b2c3d4e5f', 'GET /api/v1/storage/json/operator-demo-namespace/jobs-and-more-12 for job 3f2b8c1e-9a4d-4c2b-8e1f-0a1b2c3d4e5f'],
     ['{"apiKey":"abc","password":"x","ok":1}', '{"apiKey":"[redacted]","password":"[redacted]","ok":1}'],
     ['ran tool --token abc --name job', 'ran tool --token [redacted] --name job'],
     ['GET /f?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeef&a=1', 'GET /f?X-Amz-Credential=[redacted]&X-Amz-Signature=[redacted]&a=1'],
@@ -199,10 +220,11 @@ test('error text is scrubbed of credentials before it leaves the host', () => {
   ];
   for (const [text, clean] of cases) assert.equal(scrub(text), clean, text);
   assert.equal(scrub('x '.repeat(400)).length, 300);
-  const started = Date.now();
-  scrub('key'.repeat(20_000));
-  scrub('a'.repeat(100_000));
-  assert.ok(Date.now() - started < 500, 'a huge message costs no time');
+  for (const unit of ['key', 'a', 'a=', 'eyJ-', 'eyJa.', ' ', 'Bearer ', '://', '--token ', 'password: "', '\\"', 'x'.repeat(31) + ' ']) {
+    const started = performance.now();
+    scrub(unit.repeat(50_000));
+    assert.ok(performance.now() - started < 100, `${JSON.stringify(unit)} repeated costs no time`);
+  }
 });
 
 test('the error tally counts the last hour per span, keeps the newest three, survives a flood, and sees child loggers', () => {

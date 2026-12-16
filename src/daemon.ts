@@ -276,6 +276,8 @@ export class Daemon {
         } catch (error) {
           if (error instanceof OperatorError && error.code === 'LEADER_LOST') throw error;
           this.log.error('tick failed; retrying next tick', { error: errorText(error) });
+          // A tick that failed while the health record was due could not write it either: the next record says so.
+          if (Date.now() - this.lastHealthRecord >= HEALTH_RECORD_MS) this.healthWriteFailedAt = new Date().toISOString();
         }
         await sleep(this.manifest.runtime.tickMs);
       }
@@ -568,10 +570,12 @@ export class Daemon {
    */
   private async healthPass(now: Date): Promise<void> {
     if (this.dryRun) return;
+    let recorded = false;
     if (now.getTime() - this.lastHealthRecord >= HEALTH_RECORD_MS) {
       try {
         await this.recordHealth(now);
         this.lastHealthRecord = now.getTime();
+        recorded = true;
       } catch (error) {
         // Tried again in a minute rather than at the next five-minute mark, so one failed write never reads as a silence.
         this.lastHealthRecord = now.getTime() - HEALTH_RECORD_MS + 60_000;
@@ -581,14 +585,15 @@ export class Daemon {
     }
     if (!this.manifest.rootSessions?.monitor || !isRootHost(this.manifest, this.host) || now.getTime() - this.lastHealthSweep < HEALTH_SWEEP_MS) return;
     this.lastHealthSweep = now.getTime();
-    await this.healthSweep(now).catch((error: unknown) => this.log.warn('judging the hosts\' health failed; retrying later', { error: errorText(error) }));
+    await this.healthSweep(now, recorded).catch((error: unknown) => this.log.warn('judging the hosts\' health failed; retrying later', { error: errorText(error) }));
   }
 
   /** Hands the monitor what the hosts' health records show: a host gone quiet, a disk running full or unreadable, recurring errors, a restart loop. */
-  private async healthSweep(now: Date): Promise<void> {
+  private async healthSweep(now: Date, recorded: boolean): Promise<void> {
     const hosts = namesHosts(this.manifest) ? [...new Set([...declaredHosts(this.manifest), ...(this.manifest.primary ? [this.manifest.primary] : [])])] : [this.host];
     const records = await this.backend.docs.list<unknown>(HOST_HEALTH_COLLECTION);
-    for (const event of await this.healthWatch.judge(records, hosts, now)) {
+    // Its own record, just written, needs no second sight: a primary that keeps restarting is judged at once.
+    for (const event of await this.healthWatch.judge(records, hosts, now, recorded ? this.host : undefined)) {
       const raised = await raiseEvent(this.jobs, this.manifest, event);
       if (raised?.created) this.log.warn('a host needs a look; the monitor looks at it', { event: event.name, subject: event.subject });
     }
@@ -597,7 +602,8 @@ export class Daemon {
   /** This host's health for the primary: the runtime's version, its daemon starts, the free space where the project lives, and the errors of the last hour. */
   private async recordHealth(now: Date): Promise<void> {
     if (this.recentStarts === undefined) {
-      // Read before anything is written, so a daemon that keeps failing to start still adds up to a loop.
+      // Read before anything is written, so daemons that keep failing soon after their start add up to a
+      // loop; one that fails before its first poll leaves the record unchanged, which reads as a silence.
       const previous = (await this.backend.docs.get<unknown>(HOST_HEALTH_COLLECTION, this.host))?.value;
       this.recentStarts = [...new Set([...(isHealthRecord(previous) ? previous.starts : []), this.startedAt])];
     }
@@ -620,7 +626,7 @@ export class Daemon {
       disk,
       errors: this.errorTally.lastHour(now.getTime()),
       starts: this.recentStarts.filter((start) => now.getTime() - Date.parse(start) < HEALTH_WINDOW_MS),
-      ...(this.healthWriteFailedAt ? { writeFailedAt: this.healthWriteFailedAt } : {}),
+      ...(this.healthWriteFailedAt && now.getTime() - Date.parse(this.healthWriteFailedAt) < HEALTH_WINDOW_MS ? { writeFailedAt: this.healthWriteFailedAt } : {}),
     };
     await this.backend.docs.replace(HOST_HEALTH_COLLECTION, this.host, health, { ttlMs: HEALTH_TTL_MS });
   }
