@@ -394,22 +394,27 @@ test('a daemon whose ticks fail while its health record is due names that in its
     return get(collection, key);
   }) as typeof docs.get;
   const until = async (done: () => boolean | Promise<boolean>): Promise<void> => {
-    const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + 10_000;
     while (!(await done())) {
       if (Date.now() > deadline) throw new Error('condition not reached');
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   };
   const running = daemon.run();
-  await until(async () => (await get('host-health', daemon.host)) !== undefined);
-  // The state backend goes away just as the next record falls due.
-  failing = true;
-  daemon['lastHealthRecord'] = 0;
-  await until(() => p.lines.some((line) => line.includes('tick failed')));
-  failing = false;
-  await until(async () => (await get<{ writeFailedAt?: string }>('host-health', daemon.host))?.value.writeFailedAt !== undefined);
-  daemon.stop();
-  await running;
+  try {
+    await until(async () => (await get('host-health', daemon.host)) !== undefined);
+    // The state backend goes away just as the next record falls due.
+    failing = true;
+    daemon['lastHealthRecord'] = 0;
+    await until(() => p.lines.some((line) => line.includes('tick failed')));
+    failing = false;
+    await until(async () => (await get<{ writeFailedAt?: string }>('host-health', daemon.host))?.value.writeFailedAt !== undefined);
+  } finally {
+    // Stopped whatever happened, so a failure ends the test instead of leaving the daemon running.
+    failing = false;
+    daemon.stop();
+    await running;
+  }
   const record = await get<{ writeFailedAt?: string; errors: { lastHour: number } }>('host-health', daemon.host);
   assert.ok((record?.value.errors.lastHour ?? 0) >= 1, 'the failed ticks are counted, and the record says why they are not the host\'s');
 });
