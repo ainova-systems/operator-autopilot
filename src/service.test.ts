@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { installService, SERVICE_UNIT, serviceStatus, uninstallService, type CommandResult, type ServiceHost } from './service.ts';
+import { credentialsPath, installService, moveSecretsAdvice, secretsIn, SERVICE_UNIT, servicePaths, serviceStatus, uninstallService, type CommandResult, type ServiceHost } from './service.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'operator-service-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -43,7 +43,8 @@ test('install writes the unit and a private env file, then enables and starts th
   const host = fakeHost({}, { 'loginctl show-user me --property=Linger': { code: 0, stdout: 'Linger=yes\n', stderr: '' } });
   const manifest = manifestIn(host.home);
   const report = installService({ project: 'demo', manifest, start: true }, host);
-  assert.deepEqual(report, { instance: 'operator@demo.service', unit: 'written', env: 'written', envPath: envPath(host, 'demo'), started: true, linger: true });
+  assert.deepEqual(report, { instance: 'operator@demo.service', unit: 'written', env: 'written', envPath: envPath(host, 'demo'), secrets: [], started: true, linger: true });
+  assert.doesNotMatch(readFileSync(envPath(host, 'demo'), 'utf8'), /KEY|TOKEN|SECRET/, 'the env file it writes holds settings only');
   assert.equal(readFileSync(unitPath(host), 'utf8'), SERVICE_UNIT);
   assert.equal(readFileSync(envPath(host, 'demo'), 'utf8'), `OPERATOR_MANIFEST=${manifest}\nPATH=/opt/bin:/usr/bin\n`);
   assert.equal(statSync(envPath(host, 'demo')).mode & 0o777, 0o600);
@@ -137,4 +138,27 @@ test('status reports what systemd says about the instance', () => {
   });
   installService({ project: 'demo', manifest: manifestIn(host.home), start: true }, host);
   assert.deepEqual(serviceStatus('demo', host), { instance: 'operator@demo.service', enabled: 'enabled', active: 'inactive', unit: true, env: true, linger: false });
+});
+
+test('a kept env file that holds a secret is reported by name, so the owner moves it to the credentials file', () => {
+  const host = fakeHost();
+  const manifest = manifestIn(host.home);
+  mkdirSync(join(host.home, '.config', 'operator'), { recursive: true });
+  writeFileSync(envPath(host, 'demo'), 'OPERATOR_MANIFEST=/x.yaml\nOPERATOR_HOST=vm1\nAINOFLOW_API_KEY=secret-value\nGH_TOKEN=t\n');
+  const report = installService({ project: 'demo', manifest, start: true }, host);
+  assert.deepEqual(report.secrets, ['AINOFLOW_API_KEY', 'GH_TOKEN']);
+  assert.match(readFileSync(envPath(host, 'demo'), 'utf8'), /AINOFLOW_API_KEY=secret-value/, 'nothing is moved or lost behind the owner\'s back');
+  const advice = moveSecretsAdvice(servicePaths(host.home, 'demo'), 'demo', report.secrets);
+  assert.match(advice, /demo\.env, the service's env file, holds AINOFLOW_API_KEY, GH_TOKEN: a tool that rewrites the service configuration would lose them\. Move those lines to .*demo\.credentials \(chmod 600\) and point the manifest at it: envFile: ~\/\.config\/operator\/demo\.credentials/);
+  assert.doesNotMatch(advice, /secret-value/);
+});
+
+test('secrets are told from settings by name, and a missing file holds none', () => {
+  const dir = mkdtempSync(join(root, 'secrets-'));
+  const file = join(dir, 'x.env');
+  writeFileSync(file, 'OPERATOR_MANIFEST=/m\nOPERATOR_ENV_FILE=/c\nOPERATOR_ENV_KEYS=A_KEY\nOPERATOR_HOST=vm1\nPATH=/bin\nDB_PASSWORD=p\nCUSTOM=v\n');
+  assert.deepEqual(secretsIn(file), ['DB_PASSWORD']);
+  assert.deepEqual(secretsIn(file, ['CUSTOM']), ['CUSTOM', 'DB_PASSWORD'], 'a manifest envKeys name counts as a secret');
+  assert.deepEqual(secretsIn(join(dir, 'none.env')), []);
+  assert.equal(credentialsPath('/home/u', 'demo'), '/home/u/.config/operator/demo.credentials');
 });
