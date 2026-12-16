@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Every daemon records its host's health every five minutes - the runtime's version, when the daemon started, the free disk where the root lives and the errors it logged in the last hour - and the primary hands the monitor a host whose record has not changed for 15 minutes, a disk under a tenth free or unreadable, errors in three separate five-minute spans of an hour, and three daemon starts within an hour, each once per episode, kept in the state so a restarted primary raises none again. A stopped host, a filling disk or a restart loop reaches the person without anyone keeping a watch running by hand. `operator activity --hosts` prints each host's health and the primary's judgement first. The state collections `host-health` and `host-health-episodes` are now reserved.
+- Every daemon records its host's health every five minutes - the runtime's version, the daemon starts of the last hour, the free disk where the root lives and the errors it logged in the last hour - and the primary hands the monitor a host whose record has not changed for 15 minutes, a disk under a tenth free or unreadable, errors in three separate five-minute spans of an hour, and three daemon starts within an hour, each once per episode, kept in the state so a restarted primary raises none again. A stopped host, a filling disk or a restart loop reaches the person without anyone keeping a watch running by hand. `operator activity --hosts` prints each host's health and the primary's judgement first. The state collections `host-health` and `host-health-episodes` are now reserved.
 
 ## [0.13.0] - 2026-12-15
 

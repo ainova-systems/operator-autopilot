@@ -330,20 +330,22 @@ pools:
   detached worktree, or asks the person (`needs-input`, answered with `operator trigger root answer`).
   Its runs are ordinary jobs, so `operator jobs` shows them.
 - **Host health.** Every daemon records its host's health every five minutes, in the collection
-  `host-health`: the runtime's version, when the daemon started, the free space of the disk that
-  holds the root, the errors it logged in the last hour (their text scrubbed of credentials), and a
-  pause. The primary judges the records every five minutes, paused or not, and hands the monitor a
+  `host-health`: the runtime's version, the host's daemon starts of the last hour (each daemon carries
+  its predecessors'), the free space of the disk that holds the root, the errors it logged in the last
+  hour (their text scrubbed of credentials), when it last could not write its record, and a pause. The primary judges the records every five minutes, paused or not, and hands the monitor a
   host whose record it has not seen change for 15 minutes (`host-silent`), a disk with less than a
   tenth free (`disk-low`) or one it cannot read (`disk-unreadable`), errors in three separate
   five-minute spans of an hour (`errors`), and three daemon starts within an hour (`restarts`) - each
   once per episode. Open episodes are kept in `host-health-episodes`, so a restarted primary raises
-  none of them again; a low disk ends at 12% free, so one hovering at the limit does not flap. Ages
-  are measured on the primary's clock, so a host whose clock runs off is not taken for silent. After
-  a stretch in which the primary could not judge - its own restart, a state backend outage - every
-  host gets the full 15 minutes again, a record is judged on its content only once the host has
-  written anew, and errors only after an hour, as after a host's own silence, since an outage leaves
-  errors on every host. A host that never recorded its health, one still on an older runtime, is not
-  judged; one that stops recording, a rollback included, is reported once. `operator activity
+  none of them again. A silence ends when the host writes again, a low disk once it has 12% free, and
+  the other conditions once they have stayed gone for an hour, so one that comes and goes is one
+  episode; a condition still holding after 30 days is raised again. Ages are measured on the
+  primary's clock, so a host whose clock runs off is not taken for silent. After a stretch in which
+  the primary could not judge - its own restart, a state backend outage - every host gets the full 15
+  minutes again, and a record is judged on its content only once the host has written anew. A host's
+  errors are not judged within an hour of its failing to write its record: they are the state
+  backend's. A host that never recorded its health, one still on an older runtime, is not judged; one
+  that stops recording, a rollback included, is reported once. `operator activity
   --hosts` prints each host's health and the primary's open episodes first.
 - **Managed slots.** A member with `worktree: true` is a detached, locked worktree of the root that
   the runtime creates before its first run, each in a directory of its own (`{name}` in a group's
