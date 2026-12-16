@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { Herdr } from './herdr.ts';
 import { packageFile } from './manifest.ts';
+import { privilegeWarning, type Privilege } from './privilege.ts';
+import { credentialsPath } from './service.ts';
 
 const run = promisify(execFile);
 
@@ -22,6 +24,8 @@ export interface InitDeps {
   exec?: (file: string, args: string[]) => Promise<string>;
   env?: Record<string, string | undefined>;
   home?: string;
+  /** The rights this user holds over the machine; agents should run without any. */
+  privilege?: () => Privilege | undefined;
 }
 
 const defaultExec = async (file: string, args: string[]): Promise<string> => (await run(file, args, { timeout: 15_000 })).stdout.trim();
@@ -35,9 +39,34 @@ export function manifestName(text: string, fallback: string): string {
   return NAME.test(`${fallback}-${name}`) ? `${fallback}-${name}`.replace(/-+$/, '') : fallback;
 }
 
+/** The service's env file: settings only, which `operator service install` or any other tool may rewrite. */
 export function envFileFor(project: string, home = homedir()): string {
   return join(home, '.config', 'operator', `${project}.env`);
 }
+
+/** The project's credentials file: its secrets, which only the user and the runtime touch. */
+export function credentialsFileFor(project: string, home = homedir()): string {
+  return credentialsPath(home, project);
+}
+
+const CREDENTIALS_HEADER = (project: string): string => `# Secrets of the operator project ${project}, readable only by you. Add each on its own line,
+# such as AINOFLOW_API_KEY=<your key>. Never commit this file or paste a value into a chat.
+`;
+
+/**
+ * Creates the project's credentials file, readable only by this user, when there is none. It never
+ * holds a value until the person writes one; an existing file is left as it is. Answers whether it was created.
+ */
+export function ensureCredentialsFile(project: string, home = homedir()): boolean {
+  const file = credentialsFileFor(project, home);
+  if (existsSync(file)) return false;
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, CREDENTIALS_HEADER(project), { mode: 0o600, flag: 'wx' });
+  chmodSync(file, 0o600);
+  return true;
+}
+
+const hasKey = (file: string): boolean => existsSync(file) && /^\s*AINOFLOW_API_KEY\s*=\s*\S/m.test(readFileSync(file, 'utf8'));
 
 /**
  * The directories Claude Code would stop in with its trust question: those neither trusted nor below
@@ -113,20 +142,30 @@ export async function preflight(dir: string, project: string, deps: InitDeps): P
   checks.push({ name: 'codex', required: false, ok: codex !== undefined, detail: codex ?? 'not installed: operations can use Claude only' });
   const intelligence = await has('intelligence', ['--version']);
   checks.push({ name: 'intelligence', required: false, ok: intelligence !== undefined, detail: intelligence ?? 'not installed: recommended to keep shared skills and rules in step (npm install -g @ainova-systems/intelligence)' });
+  const privilege = (deps.privilege ?? (() => undefined))();
+  checks.push({ name: 'user', required: false, ok: privilege === undefined, detail: privilege ? privilegeWarning(privilege) : 'no administrator rights' });
   if (deps.state !== 'ainoflow') {
     checks.push({ name: 'state', required: true, ok: true, detail: 'on this host; a second host needs Ainoflow (operator init --state ainoflow)' });
     return checks;
   }
-  const file = envFileFor(project, deps.home);
-  const inFile = existsSync(file) && /^\s*AINOFLOW_API_KEY\s*=\s*\S/m.test(readFileSync(file, 'utf8'));
-  const key = Boolean(env['AINOFLOW_API_KEY']) || inFile;
-  const open = inFile && (statSync(file).mode & 0o077) !== 0;
+  const file = credentialsFileFor(project, deps.home);
+  const legacy = envFileFor(project, deps.home);
+  const inFile = hasKey(file);
+  // A key from before the credentials file: it keeps working for a manifest that already names it.
+  const inLegacy = !inFile && hasKey(legacy);
+  const where = inLegacy ? legacy : file;
+  const key = Boolean(env['AINOFLOW_API_KEY']) || inFile || inLegacy;
+  const open = (inFile || inLegacy) && (statSync(where).mode & 0o077) !== 0;
+  const move = `move the AINOFLOW_API_KEY line from ${legacy}, the service's env file a tool may rewrite, to ${file} (chmod 600) and set envFile: ~/.config/operator/${project}.credentials in operator.yaml`;
+  const newManifest = !existsSync(join(dir, 'operator.yaml'));
   checks.push({
     name: 'state key',
     required: true,
-    ok: key && !open,
+    ok: key && !open && !(inLegacy && newManifest && !env['AINOFLOW_API_KEY']),
     detail: !key ? `put AINOFLOW_API_KEY=<your key> into ${file}, readable only by you (chmod 600); never paste it into a chat`
-      : open ? `${file} is readable by others: chmod 600 ${file}` : inFile ? `in ${file}` : 'in the environment',
+      : open ? `${where} is readable by others: chmod 600 ${where}`
+        : inLegacy ? move
+          : inFile ? `in ${file}` : 'in the environment',
   });
   return checks;
 }
@@ -141,12 +180,12 @@ function template(name: string): string {
  */
 const STATE_BLOCKS: Record<InitState, string> = {
   file: '# The state - queue, claims, leases - in a folder on this host. A second host needs Ainoflow, which\n# every host shares: docs/manifest.md > state.\nstate: { provider: file }',
-  ainoflow: '# The state - queue, claims, leases - in Ainoflow, so more hosts can join; AINOFLOW_API_KEY, its key,\n# from a file only this user can read.\nstate: { provider: ainoflow }\nenvFile: ~/.config/operator/__PROJECT__.env\nenvKeys: [AINOFLOW_API_KEY]',
+  ainoflow: '# The state - queue, claims, leases - in Ainoflow, so more hosts can join; AINOFLOW_API_KEY, its key,\n# from the credentials file only this user can read, apart from the service\'s settings.\nstate: { provider: ainoflow }\nenvFile: ~/.config/operator/__PROJECT__.credentials\nenvKeys: [AINOFLOW_API_KEY]',
 };
 
-export async function scaffold(dir: string, project: string, host: string, state: InitState = 'file'): Promise<string[]> {
+export async function scaffold(dir: string, project: string, state: InitState = 'file'): Promise<string[]> {
   const files: [string, string][] = [
-    ['operator.yaml', template('operator.yaml').replace('__STATE__', STATE_BLOCKS[state]).replaceAll('__PROJECT__', project).replaceAll('__HOST__', host).replaceAll('__DIR__', basename(dir))],
+    ['operator.yaml', template('operator.yaml').replace('__STATE__', STATE_BLOCKS[state]).replaceAll('__PROJECT__', project).replaceAll('__DIR__', basename(dir))],
     [join('operator', 'discover.mjs'), template('discover.mjs')],
     [join('operator', 'root.md'), template('root.md')],
     [join('tasks', '.gitkeep'), ''],

@@ -85,3 +85,35 @@ test('a host no workspace names is warned that the workspaces of the named hosts
     if (saved === undefined) delete process.env['OPERATOR_HOST']; else process.env['OPERATOR_HOST'] = saved;
   }
 });
+
+test('a primary that is neither this machine nor OPERATOR_HOST is warned about, a declared worker is not', async () => {
+  const saved = process.env['OPERATOR_HOST'];
+  try {
+    delete process.env['OPERATOR_HOST'];
+    const p = await createTestProject({ topLevel: 'primary: elsewhere-host' });
+    projects.push(p);
+    const warned = (await validateProject(p.manifest, [], { herdr: absentHerdr, describe: false, home: p.root })).warnings;
+    assert.ok(warned.some((warning) => /primary names host elsewhere-host, which is neither this machine \(.*\) nor OPERATOR_HOST, so a daemon here stays idle/.test(warning)), warned.join('\n'));
+    process.env['OPERATOR_HOST'] = 'elsewhere-host';
+    assert.ok(!(await validateProject(p.manifest, [], { herdr: absentHerdr, describe: false, home: p.root })).warnings.some((warning) => warning.startsWith('primary names')));
+    const two = await createTestProject({ topLevel: 'primary: vm1', pools: '  far:\n    workspaces:\n      d1: { host: vm1 }\n      a1: { host: vm2 }' });
+    projects.push(two);
+    process.env['OPERATOR_HOST'] = 'vm2';
+    assert.ok(!(await validateProject(two.manifest, [], { herdr: absentHerdr, describe: false, home: two.root })).warnings.some((warning) => warning.startsWith('primary names')), 'a worker host expects the primary elsewhere');
+  } finally {
+    if (saved === undefined) delete process.env['OPERATOR_HOST'];
+    else process.env['OPERATOR_HOST'] = saved;
+  }
+});
+
+test('a secret in the service env file is warned about with how to move it, and never shown', async () => {
+  const p = await createTestProject();
+  projects.push(p);
+  const quiet = await validateProject(p.manifest, [], { herdr: absentHerdr, describe: false, home: p.root });
+  assert.ok(!quiet.warnings.some((warning) => warning.includes("service's env file")));
+  await mkdir(join(p.root, '.config', 'operator'), { recursive: true });
+  await writeFile(join(p.root, '.config', 'operator', `${p.manifest.project}.env`), 'OPERATOR_MANIFEST=/m\nAINOFLOW_API_KEY=secret-value\n');
+  const warned = (await validateProject(p.manifest, [], { herdr: absentHerdr, describe: false, home: p.root })).warnings.find((warning) => warning.includes("service's env file"));
+  assert.match(warned ?? '', /holds AINOFLOW_API_KEY: .*Move that line to .*\.credentials \(chmod 600\)/);
+  assert.doesNotMatch(warned ?? '', /secret-value/);
+});

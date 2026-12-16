@@ -3,8 +3,8 @@ root session of project {{project}}: make the Operator workflow fit this reposit
 
 What init wrote (only what did not exist):
 
-- `operator.yaml` - this host as the primary, the root sessions, one pool of slots (worktrees of this
-  checkout the runtime creates when needed), and a `tasks` workflow: discovery every 5 minutes and a
+- `operator.yaml` - the root sessions on the host the runtime runs on (no machine's name is written
+  into it), one pool of slots (worktrees of this checkout the runtime creates when needed), and a `tasks` workflow: discovery every 5 minutes and a
   `work` operation that does one task in a slot and opens a change for it;
 - `operator/discover.mjs` - the starter discovery: every Markdown file in `tasks/` is a task;
 - `operator/root.md` - this project's instructions for the root sessions, still to be written.

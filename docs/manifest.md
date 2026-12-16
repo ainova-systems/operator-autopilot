@@ -20,12 +20,12 @@ Conventions:
 |---|---|---|---|
 | `contract` | `1` | required | The run contract this manifest speaks. A runtime refuses any other value. |
 | `project` | name | required | The project's name: the systemd unit is `operator@<project>`, and the state namespace and state directory default from it. |
-| `envFile` | path | `OPERATOR_ENV_FILE` | A dotenv file the runtime and each run read for variables the environment lacks, such as `AINOFLOW_API_KEY`. Keep it outside version control. |
+| `envFile` | path | `OPERATOR_ENV_FILE` | A dotenv file the runtime and each run read for variables the environment lacks, such as `AINOFLOW_API_KEY`. Keep it outside version control: `~/.config/operator/<project>.credentials`, readable only by the user, which `operator init --state ainoflow` writes here, and never the service's settings file `<project>.env`, which a tool may rewrite ([README > Use](../README.md#use)). |
 | `envKeys` | list of variable names | `OPERATOR_ENV_KEYS`, else every variable | Only these are taken from `envFile`, so a shared project env file does not leak into every run. A missing file is fine when the environment already holds every one of them. |
 | `state` | mapping | | [State](#state). |
 | `runtime` | mapping | | [Runtime](#runtime). |
 | `herdr` | mapping | | [herdr](#herdr). |
-| `primary` | host name | none | The host that runs the root sessions and every job no workspace pool binds, such as discovery and the monitor; a job for a workspace pool runs where its members are. Required with `root` once any member names a `host`, and then one of the declared hosts. With no host named, a daemon on any other host stays idle ([root sessions](root-sessions.md#several-hosts)). |
+| `primary` | host name | none | The host that runs the root sessions and every job no workspace pool binds, such as discovery and the monitor; a job for a workspace pool runs where its members are. Required with `root` once any member names a `host`, and then one of the declared hosts. A project on one host leaves it out, and the host it runs on is the primary; with several hosts the names are logical and each machine sets its own in `OPERATOR_HOST`, so no machine's host name is committed. With no host named, a daemon on any other host stays idle, and `operator validate` warns when `primary` is neither this machine nor `OPERATOR_HOST` ([root sessions](root-sessions.md#several-hosts)). |
 | `root` | mapping | none | [Root sessions](#root-sessions): the person's communication session and the monitor. |
 | `pools` | mapping of name to pool | `{}` | [Pools](#pools). |
 | `workflows` | mapping of name to workflow | required, at least one | [Workflows](#workflows). |
@@ -36,7 +36,7 @@ Where the runtime keeps jobs, waits, leases and claims.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `state.provider` | `file` or `ainoflow` | `file` | `file` keeps the state in a folder on this host; a manifest that names more than one host is refused with it. `ainoflow` shares the state between hosts and needs `AINOFLOW_API_KEY`. Left out while an Ainoflow key is in reach (the environment, `envKeys`, or a key named in `envFile`, `~/.config/operator/<project>.env` or the secrets file that one points to), the manifest is refused, so a project whose state is in Ainoflow names it. `operator run --dry-run` uses a file store of its own whatever this says. |
+| `state.provider` | `file` or `ainoflow` | `file` | `file` keeps the state in a folder on this host; a manifest that names more than one host is refused with it. `ainoflow` shares the state between hosts and needs `AINOFLOW_API_KEY`. Left out while an Ainoflow key is in reach (the environment, `envKeys`, or a key named in `envFile`, `~/.config/operator/<project>.credentials`, `~/.config/operator/<project>.env` or the secrets file that one points to), the manifest is refused, so a project whose state is in Ainoflow names it. `operator run --dry-run` uses a file store of its own whatever this says. |
 | `state.namespace` | name | `op-<project>` | The namespace in the state backend. Hosts that run the same project share it. |
 | `state.dir` | path | `~/.local/state/operator/_state` (`$XDG_STATE_HOME/operator/_state`) | The `file` provider's folder. Every project of the user shares the default, each in its namespace, so a `shared` limit counts across them. |
 | `state.baseUrl` | URL | `https://api.ainoflow.io` | The Ainoflow API address. |
