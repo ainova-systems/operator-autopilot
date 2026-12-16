@@ -79,7 +79,7 @@ communication session as notices once it has been idle for a minute. The design:
 | `root.instructions` | path | none | The project's own instructions for both root sessions: where tasks live, what discovery reads, what the person decided. Must exist. |
 | `root.args` | list of strings | `[]` | Extra Claude arguments for both root sessions, such as `['--permission-mode', 'auto']`. |
 | `root.model` | string | the CLI's | Passed as `--model` to both root sessions. |
-| `root.monitor` | mapping, `true` or `false` | on | `false` runs no monitor: failures and stuck jobs then reach nobody but the log. |
+| `root.monitor` | mapping, `true` or `false` | on | `false` runs no monitor: failures, stuck jobs and hosts that need a look then reach nobody but the log. |
 | `root.monitor.stuckAfter` | duration | `2h` | A job queued this long without starting is reported to the monitor once per attempt. |
 | `root.monitor.timeout` | duration | `1h` | How long one monitor run may take. |
 

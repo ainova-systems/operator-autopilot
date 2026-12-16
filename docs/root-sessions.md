@@ -57,7 +57,7 @@ wait for the monitor.
 | Session | Role | Lifetime |
 |---|---|---|
 | communication | The person's chat: their commands, and the project's questions to them, one at a time | persistent: the conversation's context matters |
-| monitor | Events from the runtime: a job failed after its retries (a run interrupted too often or past its timeout included), a job queued past `stuckAfter`, or an event a script or person raises; fixes what is the runtime's or the workflow's to fix | a fresh session per event, so its context never fills with logs |
+| monitor | Events from the runtime: a job failed after its retries (a run interrupted too often or past its timeout included), a job queued past `stuckAfter`, a host gone quiet, its disk running full or unreadable, its daemon logging errors or restarting in a loop, or an event a script or person raises; fixes what is the runtime's or the workflow's to fix | a fresh session per event, so its context never fills with logs |
 
 Rules that keep them from colliding:
 
@@ -94,6 +94,12 @@ A project may add a session later - a separate quality reviewer, for example - w
   host is never the channel between hosts.
 - Each daemon records a short snapshot of its running jobs - pane status, the session's last
   message, when it last moved - so the root sees a worker's runs as it sees its own.
+- Each daemon also records its host's health every five minutes - the runtime's version, when it
+  started, the free disk where the root lives, the errors it logged in the last hour - and the
+  primary raises a monitor event, once per episode (kept in the state, so a restarted primary
+  raises none again), for a host whose record stopped changing for 15 minutes, a disk under a tenth free or unreadable, recurring errors, or a restart loop. Nobody has
+  to keep a watch running by hand. A primary that is down itself is the one thing no host reports,
+  since the root and the monitor run there.
 - While the primary is down, workers finish what they run and nothing new is routed. Fail-over is
   left out until a project needs it.
 
