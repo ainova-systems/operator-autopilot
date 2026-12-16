@@ -246,10 +246,14 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   (default `needs-input` and `failed` for agent and interactive operations, none for scripts); a
   scheduled retry is not final.
 - **herdr.** `placement: herdr` opens a tab of the runtime's own in the target workspace and runs the
-  wrapper there. Screen state is only a hint; a `blocked` agent raises a notification and is never
-  answered by the runtime. An interactive session whose pane reads `done` or `idle` for
+  wrapper there. Screen state is only a hint; a `blocked` agent raises a notification (and a notice in
+  the root's communication session) and is never answered by the runtime. A run asks the person only
+  through its result: unless `runtime.sessionQuestions` is on, an interactive Claude session starts
+  without its question dialog and plan mode, so nothing in it waits on an answer nobody is there to
+  give. An interactive session whose pane reads `done` or `idle` for
   `runtime.idleNudge` (default 20m, `off` to disable) without a result is asked, in the session, to
-  write its result or say what it waits for; after two such nudges the owner is notified once. A
+  write its result or say what it waits for - and, with session questions off, told that a question
+  goes into a `needs-input` result; after two such nudges the owner is notified once. A
   session waiting on its own background work answers and keeps waiting. A session that goes idle
   after writing a result the contract rejects is told at once what is wrong, once per distinct set of
   problems, whatever nudges were already spent, since nothing reads that file; one it ignores is

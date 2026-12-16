@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- A run no longer waits in its own session for the person: unless `runtime.sessionQuestions` is on, an interactive Claude session starts without its question dialog and plan mode, so it asks only through a `needs-input` result, and the idle nudge tells a session that asked in plain text to do so. A session still held in its pane (`blocked`), or idle after its nudges, is also reported in the root's communication session.
+- The root's communication session reports each notice in a line or two and never waits on the person for it; it goes through questions with them only when they ask. A question notice no longer tells it to answer with `operator trigger`: the project's instructions say where questions are answered.
+
 ## [0.16.0] - 2026-12-16
 
 - A project's secrets live apart from its service settings: `operator init --state ainoflow` creates `~/.config/operator/<project>.credentials`, readable only by the user and empty until the key is put there, and points the manifest's `envFile` at it, so `~/.config/operator/<project>.env` holds settings only and any tool may rewrite it. A key still in `<project>.env` keeps working; `operator validate` and `operator service install` say how to move it.

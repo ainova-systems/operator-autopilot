@@ -68,9 +68,13 @@ const TAB_RECORD_TTL_MS = 7 * 86_400_000;
 /** Nudges an idle interactive session gets before the owner is told. */
 const IDLE_NUDGES = 2;
 
-/** What an idle session is asked; it is typed into the session as the operator's next message. */
-export function idleNudgeText(minutes: number): string {
-  return `operator: this run has been idle for ${minutes} min without a result. If the work is finished, write your result now. If you are waiting on a subagent or a background task, reply in one line with what you wait for and keep waiting.`;
+/**
+ * What an idle session is asked; it is typed into the session as the operator's next message. Unless
+ * the session may ask the person itself (`runtime.sessionQuestions`), it is told where a question goes.
+ */
+export function idleNudgeText(minutes: number, sessionQuestions = false): string {
+  const ask = sessionQuestions ? '' : ' Nobody answers questions in this session: if you need the person\'s decision, end the run with a needs-input result as your instructions describe, and the question reaches them there.';
+  return `operator: this run has been idle for ${minutes} min without a result. If the work is finished, write your result now. If you are waiting on a subagent or a background task, reply in one line with what you wait for and keep waiting.${ask}`;
 }
 /** What an idle session that wrote a result the contract rejects is told, so it rewrites it. */
 export function invalidResultNudgeText(problems: string[]): string {
@@ -184,6 +188,8 @@ export class Daemon {
   private readonly localRuns = new Map<string, { jobId: string; attempt: number }>();
   private localRunsScanned = false;
   private readonly notified = new Set<string>();
+  /** Root notices the state has accepted, by their once-only key. */
+  private readonly rootNoticed = new Set<string>();
   /** Interactive sessions seen idle without a result: since when, and how often they were nudged. */
   private readonly idle = new Map<string, { since?: number; nudges: number; warned: boolean; invalid?: string }>();
   private tabsPending = true;
@@ -653,7 +659,7 @@ export class Daemon {
     if (!this.manifest.rootSessions) return;
     const own = job.workflow === ROOT_WORKFLOW;
     if (status === 'failed' && !own) await raiseEvent(this.jobs, this.manifest, { name: 'failed', id: `failed:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, status, message) } });
-    if (status === 'needs-input') await postInbox(this.backend.docs, `q:${job.id}:${job.attempt}`, `${jobTitle(job)} asks the person: ${message ?? 'see the job'} (operator waits lists open questions; answer with operator trigger)`);
+    if (status === 'needs-input') await postInbox(this.backend.docs, `q:${job.id}:${job.attempt}`, `${jobTitle(job)} asks the person: ${message ?? 'see the job'} (operator waits lists open questions; the project's instructions say where they are answered)`);
     else if (own && status !== 'noop') await postInbox(this.backend.docs, `m:${job.id}:${job.attempt}`, `monitor ${status}${job.subject ? ` on ${job.subject}` : ''}: ${message ?? 'see the job'}`);
   }
 
@@ -1440,6 +1446,7 @@ export class Daemon {
       this.log.warn('agent pane is blocked; the runtime never answers it', { job: job.id, pane: paneId });
       await this.herdr.notify(`operator: ${jobTitle(job)} is blocked`, `pane ${paneId} needs the owner`).catch(() => undefined);
     }
+    if (status === 'blocked') await this.rootNotice(`b:${job.id}:${job.attempt}`, `${jobTitle(job)} is blocked in its session (pane ${paneId}): it waits there for an answer or an approval, and holds its slot until someone gives it`);
     const limit = this.manifest.runtime.idleNudgeMs;
     if (limit <= 0 || this.operation(job)?.kind !== 'interactive') return;
     // A session whose result is written is handing it over, not stopping short.
@@ -1471,15 +1478,17 @@ export class Daemon {
       state.nudges += 1;
       state.since = now;
       this.log.info('nudged an idle session that has no result yet', { job: job.id, pane: paneId, idleMinutes: minutes, nudge: state.nudges });
-      await this.herdr.runInPane(paneId, idleNudgeText(minutes)).catch((error: unknown) => {
+      await this.herdr.runInPane(paneId, idleNudgeText(minutes, this.manifest.runtime.sessionQuestions)).catch((error: unknown) => {
         this.log.warn('could not nudge an idle session', { job: job.id, pane: paneId, error: errorText(error) });
       });
       return;
     }
-    if (state.warned) return;
-    state.warned = true;
-    this.log.warn('an idle session still has no result after being nudged', { job: job.id, pane: paneId, nudges: state.nudges });
-    await this.herdr.notify(`operator: ${jobTitle(job)} is idle`, `pane ${paneId} has no result after ${state.nudges} nudges`).catch(() => undefined);
+    if (!state.warned) {
+      state.warned = true;
+      this.log.warn('an idle session still has no result after being nudged', { job: job.id, pane: paneId, nudges: state.nudges });
+      await this.herdr.notify(`operator: ${jobTitle(job)} is idle`, `pane ${paneId} has no result after ${state.nudges} nudges`).catch(() => undefined);
+    }
+    await this.rootNotice(`i:${job.id}:${job.attempt}`, `${jobTitle(job)} is idle without a result after ${state.nudges} nudges (pane ${paneId}) and holds its slot`);
   }
 
   /** Keeps a quota-limited live session in place; only a safe, idle pane receives continuation. */
@@ -1749,7 +1758,24 @@ export class Daemon {
       }
       return current;
     });
+    // The next attempt is a new run: what was observed of this one, and reported, starts over.
+    this.notified.delete(job.id);
+    this.idle.delete(job.id);
     this.log.warn(giveUp ? 'job interrupted too often; failed' : 'job interrupted; it will run again', { job: job.id, operation: job.operation, subject: job.subject, reason, attempt: job.attempt });
+  }
+
+  /**
+   * One notice to the root's communication session, kept until the state accepts it: a failed write is
+   * tried again on the next poll, and the once-only key makes a repeated write harmless.
+   */
+  private async rootNotice(key: string, text: string): Promise<void> {
+    if (!this.manifest.rootSessions || this.rootNoticed.has(key)) return;
+    try {
+      await postInbox(this.backend.docs, key, text);
+      this.rootNoticed.add(key);
+    } catch (error) {
+      this.log.warn('could not leave a notice for the root; trying again', { key, error: errorText(error) });
+    }
   }
 
   private async finishWithoutRun(job: JobRecord, status: 'failed' | 'noop', message: string): Promise<void> {

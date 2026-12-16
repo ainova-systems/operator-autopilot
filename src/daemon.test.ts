@@ -12,6 +12,8 @@ import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { processAlive, processIdentity, readJsonFile, runPath, type CommandInfo, type WrapperInfo } from './runfiles.ts';
 import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 import { fireTrigger } from './triggers.ts';
+import { idleNudgeText } from './daemon.ts';
+import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
 import { parseManifest } from './manifest.ts';
 import { Daemon } from './daemon.ts';
 import { clearPause, readPause, requestPause } from './pause.ts';
@@ -969,8 +971,8 @@ test('a pause ends when the service starts again', async () => {
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'discover'))[0]?.status === 'noop');
 });
 
-async function idleSessionProject(): Promise<TestProject> {
-  const p = await project({ extraOperations: '      idle:     { kind: interactive, engine: command, command: node scripts/idle.mjs, placement: herdr, timeout: 5m }' });
+async function idleSessionProject(topLevel?: string): Promise<TestProject> {
+  const p = await project({ ...(topLevel ? { topLevel } : {}), extraOperations: '      idle:     { kind: interactive, engine: command, command: node scripts/idle.mjs, placement: herdr, timeout: 5m }' });
   await writeFile(join(p.root, 'scripts', 'idle.mjs'), [
     "import { existsSync } from 'node:fs';",
     "import { join } from 'node:path';",
@@ -997,13 +999,58 @@ test('an idle interactive session without a result is nudged twice, then the own
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: 'idle-1', name: 'test', kind: 'manual' } });
   await pollUntil(daemon, async () => notes.some((note) => note.includes('is idle')), 30_000);
   assert.equal(typed.length, 2);
-  assert.match(typed[0] ?? '', /idle for \d+ min without a result.*write your result now.*waiting on a subagent/);
+  assert.match(typed[0] ?? '', /idle for \d+ min without a result.*write your result now.*waiting on a subagent.*end the run with a needs-input result/);
   assert.equal(notes.filter((note) => note.includes('is idle')).length, 1);
   assert.ok(p.lines.some((line) => line.includes('nudged an idle session that has no result yet')));
   assert.ok(p.lines.some((line) => line.includes('an idle session still has no result after being nudged')));
   for (let i = 0; i < 5; i += 1) { await daemon.poll(); await sleep(500); }
   assert.equal(typed.length, 2);
   assert.equal(notes.filter((note) => note.includes('is idle')).length, 1);
+  await writeFile(join(p.data, 'release'), '1');
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
+});
+
+test('the idle nudge says where a question goes only while sessions may not ask', () => {
+  assert.match(idleNudgeText(20), /Nobody answers questions in this session.*needs-input result/);
+  assert.doesNotMatch(idleNudgeText(20, true), /needs-input/);
+});
+
+test('a run held in its pane, and one still idle after its nudges, are each reported to the root once', async () => {
+  const p = await idleSessionProject('root: { monitor: false }');
+  let status: 'blocked' | 'done' = 'blocked';
+  const base = hostingHerdr();
+  const daemon = p.daemon({ herdr: {
+    ...base,
+    // The communication session is a tab of its own, never started for real in a test.
+    createTab: async (_workspace, _cwd, label) => (label === 'operator: root' ? { tabId: 'wT:tR', paneId: 'wT:pR', workspaceId: 'wT' } : base.createTab('wT', '', label)),
+    agentStatus: async (pane) => (pane === 'wT:pR' ? 'working' : status),
+    runInPane: async (pane, command) => { if (pane !== 'wT:pR' && !command.startsWith('operator:')) await base.runInPane(pane, command); },
+  } });
+  // The state refuses the first notice; the next poll leaves it again.
+  const create = daemon.backend.docs.create.bind(daemon.backend.docs);
+  let refusals = 1;
+  daemon.backend.docs.create = (async (collection: string, key: string, ...rest: unknown[]) => {
+    if (collection === ROOT_INBOX_COLLECTION && key.startsWith('b:') && refusals > 0) { refusals -= 1; throw new Error('state unavailable'); }
+    return (create as (...args: unknown[]) => Promise<unknown>)(collection, key, ...rest);
+  }) as typeof daemon.backend.docs.create;
+  await daemon.acquireLeader();
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: 'idle-1', name: 'test', kind: 'manual' } });
+  const notices = async (prefix: string) => (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).filter((item) => item.key.startsWith(`${prefix}:`));
+  await pollUntil(daemon, async () => (await notices('b')).length > 0, 30_000);
+  assert.equal(refusals, 0);
+  assert.ok(p.lines.some((line) => line.includes('could not leave a notice for the root; trying again')));
+  for (let i = 0; i < 3; i += 1) { await daemon.poll(); await sleep(200); }
+  assert.equal((await notices('b')).length, 1);
+  assert.match((await notices('b'))[0]?.value.text ?? '', /^pr-9 op:idle is blocked in its session \(pane wT:p1\)/);
+  // A run that loses its wrapper runs again, and a block of the new attempt is reported again.
+  const first = (await jobsBy(daemon, 'idle', 'pr-9'))[0];
+  const wrapper = await readJsonFile<WrapperInfo>(runPath(first?.run?.runDir ?? '', 'wrapper'));
+  process.kill(wrapper?.pid ?? 0, 'SIGKILL');
+  await pollUntil(daemon, async () => (await notices('b')).length === 2, 30_000);
+  assert.deepEqual((await notices('b')).map((item) => item.key.split(':').at(-1)).sort(), ['1', '2']);
+  status = 'done';
+  await pollUntil(daemon, async () => (await notices('i')).length > 0, 30_000);
+  assert.match((await notices('i'))[0]?.value.text ?? '', /^pr-9 op:idle is idle without a result after 2 nudges/);
   await writeFile(join(p.data, 'release'), '1');
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
 });
