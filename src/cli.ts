@@ -193,7 +193,7 @@ async function commandValidate(values: Values): Promise<number> {
   const { manifest, warnings } = loadManifest(manifestPath(values.manifest));
   if (manifest.envFile) loadEnvFile(manifest.envFile, manifest.envKeys);
   // Read from the manifest alone, so an offline check reports it too.
-  const fileProblem = fileStateProblem(manifest);
+  const fileProblem = fileStateProblem(manifest)?.message;
   let stateProblems: string[] | undefined = fileProblem ? [fileProblem] : undefined;
   if (!values.offline && !fileProblem) {
     try {

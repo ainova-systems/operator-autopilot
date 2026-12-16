@@ -269,3 +269,14 @@ test('cooldown clear ends this host\'s provider cooldown, once, and only for a h
   assert.equal(await coolingProvider(p.backend.docs, 'codex', Date.now(), 'vm1'), undefined);
   assert.match((await cli(['cooldown', 'clear', 'codex', '--manifest', manifest], { OPERATOR_HOST: 'vm1' })).stdout, /^codex is not cooling down\n$/);
 });
+
+test('validate refuses file state on a manifest naming several hosts, offline too', async () => {
+  const p = await createTestProject({ pools: '  far:\n    workspaces:\n      d1: { host: vm1 }\n      a1: { host: vm2 }', topLevel: 'primary: vm1' });
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  for (const extra of [[], ['--offline']]) {
+    const validated = await cli(['validate', '--manifest', manifest, ...extra]);
+    assert.notEqual(validated.code, 0, `validate ${extra.join(' ')} passed`);
+    assert.match(validated.stdout + validated.stderr, /file state stays on one host, and this manifest names several \(vm1, vm2\)/);
+  }
+});

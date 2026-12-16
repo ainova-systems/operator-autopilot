@@ -607,7 +607,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
       baseUrl: reader.string(stateRaw, 'baseUrl', 'state') ?? 'https://api.ainoflow.io',
       require,
       // One folder for every project of this user, so a `shared` pool is counted across them as on Ainoflow.
-      ...(provider === 'ainoflow' ? (dir ? { dir: resolve(root, expandHome(dir)) } : {}) : { dir: dir ? resolve(root, expandHome(dir)) : join(stateHome, 'operator', 'state') }),
+      ...(provider === 'ainoflow' ? (dir ? { dir: resolve(root, expandHome(dir)) } : {}) : { dir: dir ? resolve(root, expandHome(dir)) : join(stateHome, 'operator', '_state') }),
     },
     runtime: {
       stateDir: stateDir ? resolve(root, expandHome(stateDir)) : join(stateHome, 'operator', project),

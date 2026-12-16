@@ -36,9 +36,9 @@ Where the runtime keeps jobs, waits, leases and claims.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `state.provider` | `file` or `ainoflow` | `file` | `file` keeps the state in a folder on this host; a manifest that names more than one host is refused with it. `ainoflow` shares the state between hosts and needs `AINOFLOW_API_KEY`. Left out while `AINOFLOW_API_KEY` is set, it is refused, so a project whose state is in Ainoflow names it. `operator run --dry-run` uses a file store of its own whatever this says. |
+| `state.provider` | `file` or `ainoflow` | `file` | `file` keeps the state in a folder on this host; a manifest that names more than one host is refused with it. `ainoflow` shares the state between hosts and needs `AINOFLOW_API_KEY`. Left out while an Ainoflow key is in reach (the environment, `envKeys`, or a key named in `envFile`, `~/.config/operator/<project>.env` or the secrets file that one points to), the manifest is refused, so a project whose state is in Ainoflow names it. `operator run --dry-run` uses a file store of its own whatever this says. |
 | `state.namespace` | name | `op-<project>` | The namespace in the state backend. Hosts that run the same project share it. |
-| `state.dir` | path | `~/.local/state/operator/state` (`$XDG_STATE_HOME/operator/state`) | The `file` provider's folder. Every project of the user shares the default, each in its namespace, so a `shared` limit counts across them. |
+| `state.dir` | path | `~/.local/state/operator/_state` (`$XDG_STATE_HOME/operator/_state`) | The `file` provider's folder. Every project of the user shares the default, each in its namespace, so a `shared` limit counts across them. |
 | `state.baseUrl` | URL | `https://api.ainoflow.io` | The Ainoflow API address. |
 | `state.require` | mapping of limit name to number | `{}` | Minimums checked against the account's plan at start. The built-in ones are `shieldLocksMonthly: 5000` and, when the manifest has a limit pool or names hosts and has an `exclusive` operation, `guardChecksMonthly: 5000`; an entry here with the same name replaces it, and `0` skips a check. |
 

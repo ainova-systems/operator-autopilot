@@ -526,13 +526,14 @@ operator service status <project>  |  operator service uninstall <project>
 ```
 
 A project keeps its state - queue, claims, leases, slots - in a folder on its host unless the manifest
-says `state: { provider: ainoflow }`: `~/.local/state/operator/state`, one folder for every project of
-the user so a `shared` limit is counted across them, readable by its owner only, its expired entries
-removed every ten minutes. A project on several hosts needs Ainoflow, which they all share; with file
-state, a manifest that names more than one host is refused. `operator init --state ainoflow` starts a
-project there. A manifest that names no provider while `AINOFLOW_API_KEY` is set is refused too, so
-a project that kept its state in Ainoflow before file became the default names it instead of
-starting afresh.
+says `state: { provider: ainoflow }`: `~/.local/state/operator/_state`, one folder for every project
+of the user so a `shared` limit is counted across them, readable by its owner only; the daemon removes
+its expired entries every ten minutes. A project on several hosts needs Ainoflow, which they all
+share; with file state, a manifest that names more than one host is refused. `operator init --state
+ainoflow` starts a project there. A manifest that names no provider is refused too while an Ainoflow
+key is in reach - in the environment, in `envKeys`, or named in the manifest's `envFile`, the
+project's `~/.config/operator/<project>.env` or the secrets file that one points to - so a project
+that kept its state in Ainoflow before file became the default names it instead of starting afresh.
 
 `AINOFLOW_API_KEY` comes from the environment, or from the manifest's `envFile` /
 `OPERATOR_ENV_FILE` (`envKeys` / `OPERATOR_ENV_KEYS` limit what is taken, and a missing file is fine

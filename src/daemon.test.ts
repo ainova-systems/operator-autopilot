@@ -13,6 +13,7 @@ import { processAlive, processIdentity, readJsonFile, runPath, type CommandInfo,
 import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 import { fireTrigger } from './triggers.ts';
 import { parseManifest } from './manifest.ts';
+import { Daemon } from './daemon.ts';
 import { clearPause, readPause, requestPause } from './pause.ts';
 
 const VALID_ON_SUBJECT = `
@@ -2050,4 +2051,21 @@ test('a daemon stopping while it takes a dropped leader lease back gives the lea
   await new Promise((resolve) => setTimeout(resolve, 1200));
   p.backend.locks.acquire = acquire;
   assert.equal((await p.backend.locks.acquire('leader', 60_000, 'next')).acquired, true, 'the given-back lease lapses for the next daemon');
+});
+
+test('the daemon lets the state backend remove what has expired every ten minutes, and a failure only warns', async () => {
+  const p = await project();
+  const calls: number[] = [];
+  let fail = true;
+  const backend = { ...p.backend, maintain: async (): Promise<void> => { calls.push(Date.now()); if (fail) throw new Error('disk gone'); } };
+  const daemon = new Daemon({ manifest: p.manifest, backend, log: p.log, herdr: absentHerdr });
+  const start = Date.parse('2026-12-16T12:00:00Z');
+  await daemon.poll(new Date(start));
+  assert.equal(calls.length, 1);
+  assert.ok(p.lines.some((line) => line.includes(' WARN ') && line.includes('removing expired state failed') && line.includes('disk gone')), 'logged, and the poll went on');
+  fail = false;
+  await daemon.poll(new Date(start + 9 * 60_000));
+  assert.equal(calls.length, 1, 'not again within ten minutes');
+  await daemon.poll(new Date(start + 10 * 60_000));
+  assert.equal(calls.length, 2);
 });
