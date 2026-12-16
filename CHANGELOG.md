@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- A project on one host keeps its state in a folder there by default, with no Ainoflow account: `state.provider` defaults to `file`, `state.dir` to `~/.local/state/operator/state`, and `operator init` writes a starter on file state unless given `--state ainoflow`, asking for the Ainoflow key only then. The file store is now fit for a running daemon: its folders are readable by their owner only, a lock its holder left unfinished is taken over, and what has expired is removed every ten minutes. A project on several hosts still needs Ainoflow: with file state, a manifest that names more than one host is refused when the state is opened or validated.
+- Breaking: a manifest that names no `state.provider` used Ainoflow and now uses a folder on the host. While `AINOFLOW_API_KEY` is set such a manifest is refused, so a project whose state is in Ainoflow - one `operator init` wrote before this release included - adds `state: { provider: ainoflow }`. `--allow-file-state` and `OPERATOR_ALLOW_FILE_STATE` are gone; file state needs neither.
+
 ## [0.14.0] - 2026-12-16
 
 - Every daemon records its host's health every five minutes - the runtime's version, the daemon starts of the last hour, the free disk where the root lives and the errors it logged in the last hour - and the primary hands the monitor a host whose record has not changed for 15 minutes, a disk under a tenth free or unreadable, errors in three separate five-minute spans of an hour, and three daemon starts within an hour, each once per episode, kept in the state so a restarted primary raises none again. A stopped host, a filling disk or a restart loop reaches the person without anyone keeping a watch running by hand. `operator activity --hosts` prints each host's health and the primary's judgement first; its `--json` output is unchanged. The state collections `host-health` and `host-health-episodes` are now reserved.

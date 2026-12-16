@@ -16,7 +16,7 @@ test('a project name is made from the directory name', () => {
   assert.equal(manifestName('___', 'project'), 'project');
 });
 
-test('the preflight requires git, herdr, claude and the state key, and only reports codex and intelligence', async () => {
+test('the preflight requires git, herdr and claude, the Ainoflow key only for Ainoflow state, and only reports codex and intelligence', async () => {
   const home = mkdtempSync(join(tmpdir(), 'operator-init-'));
   try {
     const installed = new Set(['git', 'claude']);
@@ -26,11 +26,14 @@ test('the preflight requires git, herdr, claude and the state key, and only repo
     };
     const names = (checks: { name: string; ok: boolean }[], ok: boolean): string[] => checks.filter((check) => check.ok === ok).map((check) => check.name);
     let checks = await preflight(home, 'acme', { herdr, exec, env: {}, home });
+    assert.deepEqual(names(checks, false), ['codex', 'intelligence'], 'state on this host needs no key');
+    assert.match(checks.find((check) => check.name === 'state')?.detail ?? '', /on this host/);
+    checks = await preflight(home, 'acme', { herdr, exec, env: {}, home, state: 'ainoflow' });
     assert.deepEqual(names(checks, false), ['codex', 'intelligence', 'state key']);
     assert.ok(checks.filter((check) => !check.ok && check.required).every((check) => check.name === 'state key'));
     assert.match(checks.find((check) => check.name === 'state key')?.detail ?? '', /AINOFLOW_API_KEY=<your key> into .*acme\.env/);
 
-    checks = await preflight(home, 'acme', { herdr, exec, env: { AINOFLOW_API_KEY: 'x' }, home });
+    checks = await preflight(home, 'acme', { herdr, exec, env: { AINOFLOW_API_KEY: 'x' }, home, state: 'ainoflow' });
     assert.equal(checks.find((check) => check.name === 'state key')?.ok, true);
     assert.doesNotMatch(JSON.stringify(checks), /"x"/, 'the key is never echoed');
 
@@ -38,10 +41,10 @@ test('the preflight requires git, herdr, claude and the state key, and only repo
     mkdirSync(join(home, '.config', 'operator'), { recursive: true });
     writeFileSync(file, 'AINOFLOW_API_KEY=secret-value\n');
     chmodSync(file, 0o644);
-    checks = await preflight(home, 'acme', { herdr, exec, env: {}, home });
+    checks = await preflight(home, 'acme', { herdr, exec, env: {}, home, state: 'ainoflow' });
     assert.match(checks.find((check) => check.name === 'state key')?.detail ?? '', /readable by others: chmod 600/);
     chmodSync(file, 0o600);
-    checks = await preflight(home, 'acme', { herdr: absentHerdr, exec, env: {}, home });
+    checks = await preflight(home, 'acme', { herdr: absentHerdr, exec, env: {}, home, state: 'ainoflow' });
     assert.deepEqual(checks.filter((check) => check.required && !check.ok).map((check) => check.name), ['herdr']);
     assert.doesNotMatch(JSON.stringify(checks), /secret-value/);
   } finally {
@@ -63,11 +66,27 @@ test('the starter is written once, parses, and runs its tasks in managed worktre
     assert.equal(manifest.project, 'acme');
     assert.equal(manifest.primary, 'host-a');
     assert.equal(manifest.herdr.workspace, 'acme');
+    assert.equal(manifest.state.provider, 'file', 'a new project keeps its state on this host');
+    assert.equal(manifest.state.providerDefaulted, undefined, 'and says so, so an Ainoflow key set later never moves it');
+    assert.equal(manifest.envFile, undefined);
     assert.equal(manifest.rootSessions?.instructions, join(repo, 'operator', 'root.md'));
     assert.ok(manifest.workflows.get('root')?.operations.has('monitor'));
     const pool = manifest.pools.get('slot');
     assert.equal(pool?.kind, 'workspaces');
     if (pool?.kind === 'workspaces') assert.deepEqual(pool.members.map((member) => [member.name, member.cwd, member.herdr, Boolean(member.worktree)]), [['w1', join(dir, 'acme-w1'), 'acme', true], ['w2', join(dir, 'acme-w2'), 'acme', true]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a starter for several hosts keeps its state in Ainoflow, its key read from a private file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'operator-init-'));
+  try {
+    await scaffold(dir, 'acme', 'host-a', 'ainoflow');
+    const { manifest } = parseManifest(readFileSync(join(dir, 'operator.yaml'), 'utf8'), join(dir, 'operator.yaml'));
+    assert.equal(manifest.state.provider, 'ainoflow');
+    assert.equal(manifest.envFile, envFileFor('acme'));
+    assert.deepEqual(manifest.envKeys, ['AINOFLOW_API_KEY']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,21 +1,30 @@
 import { OperatorError } from '../errors.ts';
-import { namesHosts, type Manifest } from '../manifest.ts';
+import { declaredHosts, namesHosts, type Manifest } from '../manifest.ts';
 import { createAinoflowBackend } from './ainoflow.ts';
 import { createFileBackend } from './file.ts';
 import type { Capabilities, StateBackend } from './types.ts';
 
 export interface OpenOptions {
-  /** The file driver is for tests and dry runs; a live daemon refuses it unless this is set. */
-  allowFileState?: boolean;
   /** Overrides the manifest provider, e.g. a dry run that must not write live state. */
   fileStateDir?: string;
+}
+
+/** Why this manifest cannot keep its state in a folder, if it cannot: such state stays on one host, and the manifest names several. */
+export function fileStateProblem(manifest: Pick<Manifest, 'state' | 'pools' | 'primary'>): string | undefined {
+  if (manifest.state.provider !== 'file') return undefined;
+  const hosts = [...new Set([...declaredHosts(manifest), ...(manifest.primary ? [manifest.primary] : [])])];
+  return hosts.length > 1 ? `state.provider: file state stays on one host, and this manifest names several (${hosts.join(', ')}): set state.provider: ainoflow, which every host shares` : undefined;
 }
 
 export function openState(manifest: Manifest, options: OpenOptions = {}): StateBackend {
   if (options.fileStateDir) return createFileBackend(options.fileStateDir, manifest.state.namespace);
   if (manifest.state.provider === 'file') {
-    if (!options.allowFileState) {
-      throw new OperatorError('FILE_STATE_REFUSED', 'state.provider is file, which is for tests only; pass --allow-file-state (or OPERATOR_ALLOW_FILE_STATE=1) to run on it');
+    const problem = fileStateProblem(manifest);
+    if (problem) throw new OperatorError('FILE_STATE_SEVERAL_HOSTS', problem);
+    // A project that kept its state in Ainoflow before file became the default would start afresh on an
+    // empty store, its queue and claims left behind: it names its provider instead.
+    if (manifest.state.providerDefaulted && process.env['AINOFLOW_API_KEY']) {
+      throw new OperatorError('STATE_PROVIDER_UNSET', 'the manifest names no state.provider, which now means file - state on this host - while an AINOFLOW_API_KEY is set: add state.provider: ainoflow to keep the state already in Ainoflow, or state.provider: file to start afresh on this host');
     }
     return createFileBackend(manifest.state.dir ?? `${manifest.runtime.stateDir}/file-state`, manifest.state.namespace);
   }

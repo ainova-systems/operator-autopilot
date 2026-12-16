@@ -71,7 +71,7 @@ test('kill -9 of the daemon mid-job: the restart adopts the run and launches not
   await p.drop('slow.work', '4');
   const output: string[] = [];
   const start = (): ChildProcess => {
-    const child = spawn(process.execPath, [CLI_ENTRY, 'run', '--manifest', manifest, '--allow-file-state'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CLI_ENTRY, 'run', '--manifest', manifest], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout?.on('data', (chunk: Buffer) => output.push(chunk.toString()));
     child.stderr?.on('data', (chunk: Buffer) => output.push(chunk.toString()));
     children.push(child);

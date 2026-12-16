@@ -1,9 +1,9 @@
 # Operator
 
 A small, generic runtime that runs a project's workflow operations - deterministic scripts and
-agent CLIs (Claude Code, Codex) - on timers and named triggers, keeps its state in
-[Ainoflow](https://ainoflow.io), and can place runs in [herdr](https://herdr.dev) tabs so a person
-sees them working, or attends an interactive session there.
+agent CLIs (Claude Code, Codex) - on timers and named triggers, keeps its state in a folder on the
+host or, for a project on several hosts, in [Ainoflow](https://ainoflow.io), and can place runs in
+[herdr](https://herdr.dev) tabs so a person sees them working, or attends an interactive session there.
 
 The runtime knows operations, triggers, pools, state and delivery. It does not know milestones,
 labels, pull requests or merge rules: those live in the project's own scripts and skills, which
@@ -258,7 +258,8 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
 
 ## Several hosts
 
-One project can run on several hosts that share its state namespace. Give each workspace the host
+One project can run on several hosts that share its state namespace in Ainoflow
+(`state: { provider: ainoflow }`). Give each workspace the host
 that runs it; a key with `count` declares a group, numbered from 1, whose `{name}` fills in the
 directory and the herdr workspace:
 
@@ -524,15 +525,24 @@ operator service install <project> --manifest operator.yaml [--env-file secrets.
 operator service status <project>  |  operator service uninstall <project>
 ```
 
+A project keeps its state - queue, claims, leases, slots - in a folder on its host unless the manifest
+says `state: { provider: ainoflow }`: `~/.local/state/operator/state`, one folder for every project of
+the user so a `shared` limit is counted across them, readable by its owner only, its expired entries
+removed every ten minutes. A project on several hosts needs Ainoflow, which they all share; with file
+state, a manifest that names more than one host is refused. `operator init --state ainoflow` starts a
+project there. A manifest that names no provider while `AINOFLOW_API_KEY` is set is refused too, so
+a project that kept its state in Ainoflow before file became the default names it instead of
+starting afresh.
+
 `AINOFLOW_API_KEY` comes from the environment, or from the manifest's `envFile` /
 `OPERATOR_ENV_FILE` (`envKeys` / `OPERATOR_ENV_KEYS` limit what is taken, and a missing file is fine
-once the environment already holds every one of them). The file state provider is
-for tests and dry runs only.
+once the environment already holds every one of them).
 
 The same CLI ships as an image, `ghcr.io/ainova-systems/operator-autopilot/operator`, for hosts
 that run it in a container. The image carries no agent CLIs, so it suits script operations or a
 base image that adds them; it runs as the `node` user, which must be able to read the mounted
-project:
+project, and a daemon there on file state keeps it in a mounted volume (`XDG_STATE_HOME`, or
+`state.dir`):
 
 ```bash
 docker run --rm -v "$PWD:/project" ghcr.io/ainova-systems/operator-autopilot/operator validate

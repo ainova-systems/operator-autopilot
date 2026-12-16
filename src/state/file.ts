@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir as mkdirAny, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Acquired, Capabilities, DocStore, LockStore, SlotGrant, SlotStore, StateBackend, StoredDoc } from './types.ts';
@@ -10,6 +10,15 @@ interface SlotFile { leases: Record<string, number> }
 
 const COMPLETED_RETENTION_MS = 30 * 86_400_000;
 const LOCK_LIFETIME_MS = 86_400_000;
+/** A mutex whose holder never wrote its pid - it died between the two steps - is taken over after this. */
+const MUTEX_ORPHAN_MS = 10_000;
+/** How often a store removes what has expired; reads skip it meanwhile. */
+const SWEEP_EVERY_MS = 10 * 60_000;
+/** A temporary file this old was left by a write that never finished. */
+const TEMP_ORPHAN_MS = 3_600_000;
+
+// Owner-only, like the files: the keys name subjects and the locks hold the tokens that renew them.
+const mkdir = (path: string, options: { recursive?: boolean } = {}): Promise<string | undefined> => mkdirAny(path, { ...options, mode: 0o700 });
 
 function encode(key: string): string {
   return encodeURIComponent(key).replaceAll('.', '%2E');
@@ -36,8 +45,9 @@ async function writeJson(path: string, value: unknown): Promise<void> {
 }
 
 /**
- * A file-backed driver with the same semantics as the Ainoflow one, for tests and dry runs only.
- * Processes on one host serialise through a directory mutex.
+ * One host's state in a folder, with the same semantics as the Ainoflow driver: the default for a
+ * project on one host, and the store of tests and dry runs. Processes on the host serialise through a
+ * directory mutex, writes replace a file whole, and what has expired is removed every ten minutes.
  */
 export function createFileBackend(dir: string, namespace: string): StateBackend {
   const base = join(dir, encode(namespace));
@@ -56,7 +66,9 @@ export function createFileBackend(dir: string, namespace: string): StateBackend 
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         const holder = Number(await readFile(owner, 'utf8').catch(() => ''));
-        if (Number.isInteger(holder) && holder > 0 && !alive(holder)) await rm(mutexPath, { recursive: true, force: true });
+        const orphaned = !(Number.isInteger(holder) && holder > 0)
+          && Date.now() - ((await stat(mutexPath).catch(() => undefined))?.mtimeMs ?? Date.now()) > MUTEX_ORPHAN_MS;
+        if ((Number.isInteger(holder) && holder > 0 && !alive(holder)) || orphaned) await rm(mutexPath, { recursive: true, force: true });
         await sleep(5);
       }
     }
@@ -65,6 +77,37 @@ export function createFileBackend(dir: string, namespace: string): StateBackend 
     } finally {
       await rm(mutexPath, { recursive: true, force: true });
     }
+  }
+
+  let lastSweep = 0;
+  /** Removes expired documents, locks and slot leases and abandoned temporary files, re-reading each under the mutex. */
+  async function sweep(now = Date.now()): Promise<void> {
+    if (now - lastSweep < SWEEP_EVERY_MS) return;
+    lastSweep = now;
+    const files = async (folder: string): Promise<string[]> => {
+      try { return (await readdir(folder)).map((name) => join(folder, name)); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
+      }
+    };
+    const docFolders = await files(join(base, 'docs'));
+    const paths = [...(await Promise.all(docFolders.map(files))).flat(), ...(await files(join(base, 'locks'))), ...(await files(join(base, 'slots')))];
+    await exclusive(async () => {
+      for (const path of paths) {
+        if (path.endsWith('.tmp')) {
+          const age = now - ((await stat(path).catch(() => undefined))?.mtimeMs ?? now);
+          if (age > TEMP_ORPHAN_MS) await rm(path, { force: true });
+          continue;
+        }
+        if (!path.endsWith('.json')) continue;
+        const content = await readJson<Partial<DocFile<unknown> & LockFile & SlotFile>>(path);
+        if (!content) continue;
+        const expired = content.leases !== undefined
+          ? Object.values(content.leases).every((expiresAt) => expiresAt <= now)
+          : typeof content.expiresAt === 'number' && content.expiresAt <= now;
+        if (expired) await rm(path, { force: true });
+      }
+    });
   }
 
   const docPath = async (collection: string, key: string): Promise<string> => {
@@ -81,21 +124,25 @@ export function createFileBackend(dir: string, namespace: string): StateBackend 
       return doc ? { key, value: doc.value, etag: doc.etag } : undefined;
     },
     async create<T>(collection: string, key: string, value: T, ttlMs?: number): Promise<'created' | 'exists'> {
-      return exclusive(async () => {
+      const result = await exclusive(async (): Promise<'created' | 'exists'> => {
         const path = await docPath(collection, key);
         if (live(await readJson<DocFile<T>>(path))) return 'exists';
         await writeJson(path, { value, etag: newEtag(), expiresAt: ttlMs ? Date.now() + ttlMs : null });
         return 'created';
       });
+      await sweep();
+      return result;
     },
     async replace<T>(collection: string, key: string, value: T, options: { etag?: string; ttlMs?: number; missingIsConflict?: boolean } = {}): Promise<'written' | 'conflict'> {
-      return exclusive(async () => {
+      const result = await exclusive(async (): Promise<'written' | 'conflict'> => {
         const path = await docPath(collection, key);
         const current = live(await readJson<DocFile<T>>(path));
         if (options.etag !== undefined && current?.etag !== options.etag) return 'conflict';
         await writeJson(path, { value, etag: newEtag(), expiresAt: options.ttlMs ? Date.now() + options.ttlMs : null });
         return 'written';
       });
+      await sweep();
+      return result;
     },
     async list<T>(collection: string, filter: { prefix?: string; where?: Record<string, string> } = {}): Promise<{ key: string; value: T }[]> {
       const folder = join(base, 'docs', encode(collection));

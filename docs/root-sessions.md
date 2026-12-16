@@ -89,7 +89,7 @@ A project may add a session later - a separate quality reviewer, for example - w
   binds, discovery and the monitor included. Other hosts are **workers**: they run only their own slots, and their main
   checkout is just the base of those worktrees. With `primary` set and no host named, a daemon on any
   other host stays idle.
-- Work reaches a worker through the shared state, as it does today: a job for a worker's slot is
+- Work reaches a worker through the shared state - Ainoflow, since a folder on one host is no shared state: a job for a worker's slot is
   that host's daemon to start, and its result, waits and status come back the same way. The code
   host is never the channel between hosts.
 - Each daemon records a short snapshot of its running jobs - pane status, the session's last
