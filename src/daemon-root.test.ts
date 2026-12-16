@@ -234,3 +234,57 @@ test('on-demand slots given one directory: the first one used keeps it, a job fo
   assert.ok((await listExtraSlots(p.backend.docs))[0]?.adoptedAt);
   assert.ok(existsSync(join(p.root, 'wt', 'shared', 'Temp', 'task-mx1')), 'the directory and the first task\'s scratch are intact');
 });
+
+const TWO_HOSTS = '  host-slot:\n    workspaces:\n      h1: { host: vm1, cwd: . }\n  worker-slot:\n    workspaces:\n      r1: { host: vm2, cwd: . }\n';
+
+test('the primary hands the monitor a host that went quiet, once per silence', async () => {
+  const p = await project({ topLevel: `${ROOT}\nprimary: vm1`, pools: TWO_HOSTS });
+  fakeClaude(p.root, { status: 'done', message: 'looked at it' });
+  const vm1 = p.daemon({ host: 'vm1' });
+  const vm2 = p.daemon({ host: 'vm2' });
+  assert.equal(await vm1.acquireLeader(), true);
+  assert.equal(await vm2.acquireLeader(), true);
+  const start = Date.now();
+  const at = (minutes: number): Date => new Date(start + minutes * 60_000);
+  await vm2.poll(at(0));
+  await vm1.poll(at(0));
+  const health = await p.backend.docs.get<{ version: string; disk: { totalBytes: number } }>('host-health', 'vm2');
+  assert.match(health?.value.version ?? '', /^\d+\.\d+\.\d+/);
+  assert.ok((health?.value.disk.totalBytes ?? 0) > 0);
+  assert.equal((await jobsBy(vm1, 'monitor')).length, 0, 'both hosts were just heard from');
+  await vm1.poll(at(20));
+  const [silent, ...others] = await jobsBy(vm1, 'monitor');
+  assert.equal(others.length, 0);
+  assert.equal(silent?.input['event'], 'host-silent');
+  assert.equal(silent?.input['host'], 'vm2');
+  assert.equal(silent?.subject, 'host-vm2');
+  await vm1.poll(at(30));
+  assert.equal((await jobsBy(vm1, 'monitor')).length, 1, 'one silence is reported once');
+  await vm2.poll(at(31));
+  await vm1.poll(at(40));
+  assert.equal((await jobsBy(vm1, 'monitor')).length, 1, 'a host heard from again raises nothing');
+  await vm1.poll(at(55));
+  assert.equal((await jobsBy(vm1, 'monitor')).length, 2, 'a new silence is a new event');
+  await vm2.poll(at(60));
+  await vm2.poll(at(90));
+  assert.equal((await jobsBy(vm2, 'monitor')).length, 2, 'a worker judges no host');
+});
+
+test('errors a daemon keeps logging reach the monitor once a day', async () => {
+  const p = await project({ topLevel: ROOT });
+  fakeClaude(p.root, { status: 'noop' });
+  const daemon = p.daemon();
+  assert.equal(await daemon.acquireLeader(), true);
+  const start = Date.now();
+  await daemon.poll(new Date(start));
+  for (let i = 0; i < 3; i += 1) daemon.log.error('tick failed; retrying next tick', { error: `backend answered 500 (${i})` });
+  await daemon.poll(new Date(start + 6 * 60_000));
+  const [monitor, ...others] = await jobsBy(daemon, 'monitor');
+  assert.equal(others.length, 0);
+  assert.equal(monitor?.input['event'], 'errors');
+  assert.equal(monitor?.input['lastHour'], 3);
+  assert.deepEqual(monitor?.input['recent'], ['tick failed; retrying next tick: backend answered 500 (0)', 'tick failed; retrying next tick: backend answered 500 (1)', 'tick failed; retrying next tick: backend answered 500 (2)']);
+  daemon.log.error('tick failed; retrying next tick', { error: 'once more' });
+  await daemon.poll(new Date(start + 12 * 60_000));
+  assert.equal((await jobsBy(daemon, 'monitor')).length, 1, 'the same day raises it once');
+});

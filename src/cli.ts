@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { CLAIMS_COLLECTION, isStateKey, liveClaims, releaseClaim, renewClaim, showClaim, takeClaim, type ClaimResult } from './claims.ts';
 import { isMemberName, type JsonObject } from './contract.ts';
 import { Daemon, HOST_ACTIVITY_COLLECTION, leaderKey, SUBJECT_TABS_COLLECTION, type SubjectTab } from './daemon.ts';
+import { HOST_HEALTH_COLLECTION, type HostHealth } from './health.ts';
 import { parseDuration } from './duration.ts';
 import { loadEnvFile } from './env.ts';
 import { OperatorError } from './errors.ts';
@@ -32,7 +33,7 @@ import { WaitStore } from './waits.ts';
 
 const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
-  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION]);
+  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION]);
 const PAUSE_POLL_MS = 5_000;
 const DEFAULT_CLAIM_TTL = '1h';
 
@@ -53,7 +54,7 @@ Commands:
   tabs                             List per-subject herdr tabs: subject, operation, member, tab and session
   activity [dir]                   What works in a directory on this host (default: the current one): its herdr
                                    panes and their status, its newest Claude sessions and the last message
-  activity --hosts                 What every host's running jobs are doing, as each host last recorded it
+  activity --hosts                 Each host's health and what its running jobs are doing, as each host last recorded it
   slot add <pool> --subject <s>    An on-demand slot for one task, removed once the task is over [--host h]
   slot list                        The on-demand slots
   slot remove <name>               Remove an on-demand slot as soon as nothing works in it
@@ -67,7 +68,7 @@ Commands:
   state <get|put|list|delete> <collection> [key]
                                    Project state for scripts and skills (reserved: jobs, waits, threads, deliveries,
                                    tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue,
-                                   extra-slots, slot-subjects, root-sessions, root-inbox, root-events, host-activity)
+                                   extra-slots, slot-subjects, root-sessions, root-inbox, root-events, host-activity, host-health)
   claim <take|renew|release|show> [subject] --run <id> [--ttl 1h]
                                    A compare-and-set lease on an opaque subject; show without a subject lists live claims
   queue <add|list|get|take|update> [id]
@@ -83,7 +84,7 @@ Options:
   --member <m>          enqueue: the workspace member the job runs in
   --project <name>      init: the project name (default: the checkout's directory name)
   --host <h>            slot add: the host whose slot it is (default: the primary)
-  --hosts               activity: every host's running jobs
+  --hosts               activity: every host's health and running jobs
   --status <s>          jobs: only this status
   --dry-run             run: start scripts, never agents, on a separate file state
   --describe            validate: run each script with --describe
@@ -304,16 +305,27 @@ async function commandWaits(values: Values): Promise<number> {
   return 0;
 }
 
+/** One host's health as its daemon last recorded it. */
+function healthLine(h: HostHealth): string {
+  const used = h.disk.totalBytes > 0 ? Math.round(100 * (1 - h.disk.freeBytes / h.disk.totalBytes)) : undefined;
+  return `${h.host} health (recorded ${h.at}): operator ${h.version}${h.paused ? `, paused: ${h.paused}` : ''}, disk ${used === undefined ? 'unknown' : `${used}% used`}, ${h.errors.lastHour} error(s) in the last hour${h.errors.recent.length > 0 ? `\n  last error: ${h.errors.recent.at(-1)}` : ''}`;
+}
+
 /** What works in a directory on this host: no manifest, no state - read where the directory is. */
 async function commandActivity(values: Values, rest: string[]): Promise<number> {
   if (values.hosts) {
     const manifest = load(values);
     type Activity = { host: string; at: string; runs: { job: string; operation: string; subject: string; member?: string; status?: string; last?: string }[] };
-    const hosts = (await openForCommand(manifest).docs.list<Activity>(HOST_ACTIVITY_COLLECTION)).map((item) => item.value).sort((a, b) => a.host.localeCompare(b.host));
-    print(values, hosts, () => hosts.map((h) => [
-      `${h.host} (recorded ${h.at}): ${h.runs.length === 0 ? 'nothing running' : `${h.runs.length} running`}`,
-      ...h.runs.map((r) => `  ${r.job}  ${r.operation}  ${r.subject || '-'}  member ${r.member ?? '-'}  ${r.status ?? '-'}${r.last ? `\n    last: ${r.last}` : ''}`),
-    ].join('\n')).join('\n') || 'no host has recorded its activity in the last 10 minutes');
+    const docs = openForCommand(manifest).docs;
+    const hosts = (await docs.list<Activity>(HOST_ACTIVITY_COLLECTION)).map((item) => item.value).sort((a, b) => a.host.localeCompare(b.host));
+    const health = (await docs.list<HostHealth>(HOST_HEALTH_COLLECTION)).map((item) => item.value).sort((a, b) => a.host.localeCompare(b.host));
+    print(values, hosts, () => [
+      ...health.map(healthLine),
+      ...hosts.map((h) => [
+        `${h.host} (recorded ${h.at}): ${h.runs.length === 0 ? 'nothing running' : `${h.runs.length} running`}`,
+        ...h.runs.map((r) => `  ${r.job}  ${r.operation}  ${r.subject || '-'}  member ${r.member ?? '-'}  ${r.status ?? '-'}${r.last ? `\n    last: ${r.last}` : ''}`),
+      ].join('\n')),
+    ].join('\n') || 'no host has recorded its activity in the last 10 minutes');
     return 0;
   }
   const activity = await readActivity(rest[0] ?? process.cwd(), { panes: () => listHerdrPanes(), env: process.env });
