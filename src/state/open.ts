@@ -24,10 +24,11 @@ function ainoflowKeyInReach(manifest: Pick<Manifest, 'project' | 'envFile' | 'en
   if (env['AINOFLOW_API_KEY'] || manifest.envKeys?.includes('AINOFLOW_API_KEY')) return true;
   const files = [manifest.envFile, env['OPERATOR_ENV_FILE'], join(home, '.config', 'operator', `${manifest.project}.env`)];
   for (let index = 0; index < files.length && index < 6; index += 1) {
-    const file = files[index];
+    const file = files[index]?.replace(/^~(?=\/)/, home);
     if (!file || !existsSync(file)) continue;
     let names: Record<string, string | undefined>;
-    try { names = parseEnv(readFileSync(file, 'utf8')); } catch { continue; }
+    // A file that is there but cannot be read may hold the key: refused, the remedy being one line.
+    try { names = parseEnv(readFileSync(file, 'utf8')); } catch { return true; }
     if ('AINOFLOW_API_KEY' in names) return true;
     if (names['OPERATOR_ENV_FILE']) files.push(names['OPERATOR_ENV_FILE']);
   }

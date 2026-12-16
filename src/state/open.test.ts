@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseManifest } from '../manifest.ts';
@@ -44,6 +44,12 @@ test('a manifest naming no provider while an Ainoflow key is in reach is refused
   mkdirSync(join(dir, 'home', '.config', 'operator'), { recursive: true });
   writeFileSync(join(dir, 'home', '.config', 'operator', 'p.env'), `OPERATOR_MANIFEST=${join(dir, 'operator.yaml')}\nOPERATOR_ENV_FILE=${secrets}\n`);
   assert.throws(() => openState(manifest(plain)), unset, 'behind the service\'s env file');
+  writeFileSync(join(dir, 'home', '.config', 'operator', 'p.env'), 'OPERATOR_ENV_FILE=~/secrets.env\n');
+  writeFileSync(join(dir, 'home', 'secrets.env'), 'AINOFLOW_API_KEY=value-never-read\n');
+  assert.throws(() => openState(manifest(plain)), unset, 'behind a path from the home folder');
+  chmodSync(join(dir, 'home', 'secrets.env'), 0o000);
+  assert.throws(() => openState(manifest(plain)), unset, 'in a file that cannot be read');
+  writeFileSync(join(dir, 'home', '.config', 'operator', 'p.env'), `OPERATOR_ENV_FILE=${secrets}\n`);
   writeFileSync(secrets, 'OPENROUTER_API_KEY=x\n');
   assert.equal(openState(manifest(plain)).kind, 'file', 'other keys are no sign of Ainoflow');
   assert.doesNotMatch(fileStateProblem(manifest(`${plain}envKeys: [AINOFLOW_API_KEY]\n`))?.message ?? '', /value-never-read/);

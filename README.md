@@ -543,7 +543,8 @@ The same CLI ships as an image, `ghcr.io/ainova-systems/operator-autopilot/opera
 that run it in a container. The image carries no agent CLIs, so it suits script operations or a
 base image that adds them; it runs as the `node` user, which must be able to read the mounted
 project, and a daemon there on file state keeps it in a mounted volume (`XDG_STATE_HOME`, or
-`state.dir`):
+`state.dir`) that every CLI command reaches through the same container (`docker exec`), since the
+folder's writers tell a living process by its pid:
 
 ```bash
 docker run --rm -v "$PWD:/project" ghcr.io/ainova-systems/operator-autopilot/operator validate

@@ -568,11 +568,6 @@ export class Daemon {
   }
 
   /**
-   * Records this host's health every five minutes, and on the primary hands the monitor what the
-   * hosts' records show. It runs before the rest of the poll, so a step that fails later never keeps
-   * a host from reporting, and whatever the pause: a paused primary still learns of a host gone quiet.
-   */
-  /**
    * Lets the state backend remove what has expired every ten minutes. Nothing waits on it, so a failure
    * is logged and tried again at the next mark.
    */
@@ -582,6 +577,11 @@ export class Daemon {
     await this.backend.maintain().catch((error: unknown) => this.log.warn('removing expired state failed; retrying later', { error: errorText(error) }));
   }
 
+  /**
+   * Records this host's health every five minutes, and on the primary hands the monitor what the
+   * hosts' records show. It runs before the rest of the poll, so a step that fails later never keeps
+   * a host from reporting, and whatever the pause: a paused primary still learns of a host gone quiet.
+   */
   private async healthPass(now: Date): Promise<void> {
     if (this.dryRun) return;
     let recorded = false;

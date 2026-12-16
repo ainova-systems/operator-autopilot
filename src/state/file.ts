@@ -53,6 +53,70 @@ async function writeJson(path: string, value: unknown): Promise<void> {
 }
 
 /**
+ * Whether the mutex at `mutexPath` was left by a holder that will never remove it. Pids are judged in
+ * this process's pid namespace, so every process that uses one folder runs in the same one: a CLI
+ * beside a daemon in a container runs in that container.
+ */
+async function stale(mutexPath: string): Promise<boolean> {
+  const info = await stat(mutexPath).catch(() => undefined);
+  if (!info) return false;
+  const age = Date.now() - info.mtimeMs;
+  if (age > MUTEX_STALE_MS) return true;
+  const mark = (await readFile(join(mutexPath, 'pid'), 'utf8').catch(() => '')).trim();
+  const pid = Number(mark.split(' ')[0]);
+  if (!(Number.isInteger(pid) && pid > 0)) return age > MUTEX_ORPHAN_MS;
+  if (pid === process.pid) return mark !== PROCESS_MARK;
+  return !alive(pid);
+}
+
+/**
+ * Removes a stale mutex. One process at a time decides, behind a gate of its own, and judges the
+ * mutex again there: two processes that both found it stale would otherwise each remove it, the
+ * second removing the mutex the first had just taken.
+ */
+async function takeOver(root: string, mutexPath: string): Promise<void> {
+  const gate = join(root, '.mutex-takeover');
+  try {
+    await mkdir(gate);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    // A takeover is two file operations; a gate this old was left by a process that died in one.
+    const info = await stat(gate).catch(() => undefined);
+    if (info && Date.now() - info.mtimeMs > MUTEX_STALE_MS) await rm(gate, { recursive: true, force: true });
+    return;
+  }
+  try {
+    if (await stale(mutexPath)) await rm(mutexPath, { recursive: true, force: true });
+  } finally {
+    await rm(gate, { recursive: true, force: true });
+  }
+}
+
+/** Runs `work` holding the directory mutex of `root`, which every process on the host honours. */
+export async function withMutex<T>(root: string, work: () => Promise<T>): Promise<T> {
+  const mutexPath = join(root, '.mutex');
+  await mkdir(root, { recursive: true });
+  for (;;) {
+    try {
+      await mkdir(mutexPath);
+      await writeFile(join(mutexPath, 'pid'), PROCESS_MARK, { mode: 0o600 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if (await stale(mutexPath)) await takeOver(root, mutexPath);
+      await sleep(5);
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    // Only while it is still this process's: a holder stalled past the takeover bound finds its successor's.
+    const mark = await readFile(join(mutexPath, 'pid'), 'utf8').catch(() => undefined);
+    if (mark === PROCESS_MARK) await rm(mutexPath, { recursive: true, force: true });
+  }
+}
+
+/**
  * One host's state in a folder, with the same semantics as the Ainoflow driver: the default for a
  * project on one host, and the store of tests and dry runs. Processes on the host serialise through a
  * directory mutex, writes replace a file whole, and `maintain` removes what has expired.
@@ -61,67 +125,12 @@ export function createFileBackend(dir: string, namespace: string): StateBackend 
   const base = join(dir, encode(namespace));
   const globalBase = join(dir, '_global');
 
-  /** Whether the mutex at `mutexPath` was left by a holder that will never remove it. */
-  async function stale(mutexPath: string): Promise<boolean> {
-    const info = await stat(mutexPath).catch(() => undefined);
-    if (!info) return false;
-    const age = Date.now() - info.mtimeMs;
-    if (age > MUTEX_STALE_MS) return true;
-    const mark = (await readFile(join(mutexPath, 'pid'), 'utf8').catch(() => '')).trim();
-    const pid = Number(mark.split(' ')[0]);
-    if (!(Number.isInteger(pid) && pid > 0)) return age > MUTEX_ORPHAN_MS;
-    if (pid === process.pid) return mark !== PROCESS_MARK;
-    return !alive(pid);
-  }
-
-  /**
-   * Removes a stale mutex. One process at a time decides, behind a gate of its own, and judges the
-   * mutex again there: two processes that both found it stale would otherwise each remove it, the
-   * second removing the mutex the first had just taken.
-   */
-  async function takeOver(root: string, mutexPath: string): Promise<void> {
-    const gate = join(root, '.mutex-takeover');
-    try {
-      await mkdir(gate);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      // A takeover is two file operations; a gate this old was left by a process that died in one.
-      const info = await stat(gate).catch(() => undefined);
-      if (info && Date.now() - info.mtimeMs > MUTEX_STALE_MS) await rm(gate, { recursive: true, force: true });
-      return;
-    }
-    try {
-      if (await stale(mutexPath)) await rm(mutexPath, { recursive: true, force: true });
-    } finally {
-      await rm(gate, { recursive: true, force: true });
-    }
-  }
-
-  /** Runs `work` holding the directory mutex of `root`, which every process on the host honours. */
-  async function exclusive<T>(work: () => Promise<T>, root: string = base): Promise<T> {
-    const mutexPath = join(root, '.mutex');
-    await mkdir(root, { recursive: true });
-    for (;;) {
-      try {
-        await mkdir(mutexPath);
-        await writeFile(join(mutexPath, 'pid'), PROCESS_MARK, { mode: 0o600 });
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        if (await stale(mutexPath)) await takeOver(root, mutexPath);
-        await sleep(5);
-      }
-    }
-    try {
-      return await work();
-    } finally {
-      await rm(mutexPath, { recursive: true, force: true });
-    }
-  }
+  const exclusive = <T>(work: () => Promise<T>, root: string = base): Promise<T> => withMutex(root, work);
 
   /**
    * Removes expired documents, locks and slot files, and temporary files a write never finished. Each
-   * is read first without the mutex, so the pass holds it only to re-read and remove what expired.
+   * is read first without the mutex, so the pass holds it only to re-read and remove what expired. A
+   * file that cannot be read is passed over and named once the pass has seen every other.
    */
   async function maintain(): Promise<void> {
     const now = Date.now();
@@ -138,16 +147,22 @@ export function createFileBackend(dir: string, namespace: string): StateBackend 
       [base, [...(await Promise.all((await files(join(base, 'docs'))).map(files))).flat(), ...(await files(join(base, 'locks'))), ...(await files(join(base, 'slots')))]],
       [globalBase, await files(join(globalBase, 'slots'))],
     ];
+    const unreadable: string[] = [];
     for (const [root, paths] of roots) {
       for (const path of paths) {
-        if (path.endsWith('.tmp')) {
-          const age = now - ((await stat(path).catch(() => undefined))?.mtimeMs ?? now);
-          if (age > TEMP_ORPHAN_MS) await rm(path, { force: true });
-        } else if (path.endsWith('.json') && expired(await readJson(path))) {
-          await exclusive(async () => { if (expired(await readJson(path))) await rm(path, { force: true }); }, root);
+        try {
+          if (path.endsWith('.tmp')) {
+            const age = now - ((await stat(path).catch(() => undefined))?.mtimeMs ?? now);
+            if (age > TEMP_ORPHAN_MS) await rm(path, { force: true });
+          } else if (path.endsWith('.json') && expired(await readJson(path))) {
+            await exclusive(async () => { if (expired(await readJson(path))) await rm(path, { force: true }); }, root);
+          }
+        } catch (error) {
+          unreadable.push(`${path}: ${(error as Error).message}`);
         }
       }
     }
+    if (unreadable.length > 0) throw new Error(`${unreadable.length} state file(s) could not be read or removed, first ${unreadable[0]}`);
   }
 
   const docPath = async (collection: string, key: string): Promise<string> => {

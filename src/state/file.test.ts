@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utim
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { createFileBackend } from './file.ts';
+import { createFileBackend, withMutex } from './file.ts';
 
 const dirs: string[] = [];
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -78,6 +78,28 @@ test('a mutex is taken over once its holder is gone, and only then', async () =>
   assert.equal(await Promise.race([waiting, pause(300).then(() => 'waiting')]), 'waiting');
   rmSync(live, { recursive: true });
   assert.equal(await waiting, 'created');
+});
+
+test("a holder stalled past the takeover bound leaves its successor's mutex in place", async () => {
+  const root = join(folder(), 'op-p');
+  const successor = `${process.ppid} 0123456789ab`;
+  // Taken over while it was stalled: the mutex now carries another process's mark.
+  await withMutex(root, async () => { writeFileSync(join(root, '.mutex', 'pid'), successor); });
+  assert.equal(existsSync(join(root, '.mutex')), true, 'the successor still holds it');
+  rmSync(join(root, '.mutex'), { recursive: true });
+  await withMutex(root, async () => {});
+  assert.equal(existsSync(join(root, '.mutex')), false, 'a holder removes its own');
+});
+
+test('a state file that cannot be read is passed over, named once every other has been seen', async () => {
+  const dir = folder();
+  const store = createFileBackend(dir, 'op-p');
+  await store.docs.create('jobs', 'a-broken', { status: 'done' });
+  await store.docs.create('jobs', 'z-gone', { status: 'done' }, 1);
+  writeFileSync(join(dir, 'op-p', 'docs', 'jobs', 'a-broken.json'), '{');
+  await pause(10);
+  await assert.rejects(store.maintain!(), /1 state file\(s\) could not be read or removed, first .*a-broken\.json/);
+  assert.deepEqual(readdirSync(join(dir, 'op-p', 'docs', 'jobs')), ['a-broken.json'], 'what expired after it is removed all the same');
 });
 
 test('what has expired is removed from the folder, and what lives on is kept', async () => {
