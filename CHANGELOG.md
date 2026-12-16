@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Every daemon records its host's health every five minutes - the runtime's version, the free disk where the root lives and the errors it logged in the last hour - and the primary hands the monitor a host not heard from for 15 minutes, a disk under a tenth free, or three errors within an hour, so a stopped host or a filling disk reaches the person without anyone keeping a watch running by hand. `operator activity --hosts` prints each host's health.
+
 ## [0.13.0] - 2026-12-15
 
 - A project can have a root (`root:` in `operator.yaml`, design in `docs/root-sessions.md`): the daemon keeps a Claude communication session open in the main checkout for the person to talk to, types the questions runs ask and the monitor's outcomes into it once it has been idle for a minute, as whole notices a shell could run nothing from, and runs a fresh monitor session for each job that failed after its retries, each job queued past `root.monitor.stuckAfter`, and each event `operator event` raises.

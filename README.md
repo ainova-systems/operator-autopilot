@@ -14,7 +14,7 @@ managed project, and [docs/patterns/](docs/patterns/README.md) holds the SDLC pa
 Every `operator.yaml` key, with its default and limits, is in [docs/manifest.md](docs/manifest.md), and
 [examples/](examples/README.md) holds a minimal manifest and a mid-size team's pipeline to start from.
 A project can have a root: a Claude session the person talks to, and a monitor that looks into
-failed and stuck jobs ([Root sessions](#root-sessions), designed in [docs/root-sessions.md](docs/root-sessions.md));
+failed and stuck jobs and into hosts that need a look ([Root sessions](#root-sessions), designed in [docs/root-sessions.md](docs/root-sessions.md));
 `operator init` sets one up in any repository. What comes next is [ROADMAP.md](ROADMAP.md).
 
 ## Fast start
@@ -323,12 +323,18 @@ pools:
   `operator:` once it has been idle for a minute, so a notice rarely lands in a message the person
   is still writing. Only whole notices go into one message, only while the agent holds the pane, and
   in a form a shell could run nothing from; delivery is at least once.
-- **Monitor.** A job that fails after its retries, or one queued longer than `stuckAfter`, queues
-  one run of the operation `monitor` in the reserved workflow `root` with the event as its input;
+- **Monitor.** A job that fails after its retries, one queued longer than `stuckAfter`, or a host
+  that needs a look (below) queues one run of the operation `monitor` in the reserved workflow `root` with the event as its input;
   `operator event <name>` raises one by hand or from a script. Each run is a fresh Claude session in
   the root that finds out what happened, re-runs what was passing, fixes the project's workflow in a
   detached worktree, or asks the person (`needs-input`, answered with `operator trigger root answer`).
   Its runs are ordinary jobs, so `operator jobs` shows them.
+- **Host health.** Every daemon records its host's health every five minutes: the runtime's version,
+  the free space of the disk that holds the root, the errors it logged in the last hour, and a pause.
+  The primary hands the monitor a host not heard from for 15 minutes (`host-silent`, once per
+  silence), a disk with less than a tenth free (`disk-low`) and three errors within an hour
+  (`errors`), each of those two once a day per host. A host that never recorded its health, one still
+  on an older runtime, is not judged. `operator activity --hosts` prints each host's health first.
 - **Managed slots.** A member with `worktree: true` is a detached, locked worktree of the root that
   the runtime creates before its first run, each in a directory of its own (`{name}` in a group's
   `cwd`). When a run comes for another subject than the last, the slot is checked out at the newest

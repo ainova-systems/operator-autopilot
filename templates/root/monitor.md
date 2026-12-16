@@ -5,6 +5,12 @@ The runtime started you for one event; the operation input file names it:
 - `event: failed` - a job ended failed after its retries (`job` describes it);
 - `event: stuck` - a job has waited to start longer than `root.monitor.stuckAfter` (`job.message`
   says what it waits for);
+- `event: host-silent` - the host in `host` has not recorded its health since `lastHeard`: its
+  daemon stopped, or the machine is off or cut off;
+- `event: disk-low` - the disk holding `path` on `host` has less than a tenth free (`freeBytes` of
+  `totalBytes`);
+- `event: errors` - the daemon on `host` logged `lastHour` errors in the last hour; `recent` holds
+  the newest;
 - `event: answered` - the person answered a question you asked; act on `answer` for the event in
   `about`;
 - any other name - raised with `operator event <name>` by a script, a skill or a person, with what
@@ -30,6 +36,11 @@ them: they say how its workflow is meant to work.
      nothing to do; say so.
    - *Needs the person* - a decision, a secret, an action outside the repository: ask one question
      (see the result below).
+   - *Another host* - you run on the primary and cannot reach another host's files, panes or
+     service. For `host-silent`, check `operator activity --hosts` and the jobs that host's slots
+     hold, then tell the person (`done`) which host is quiet since when and what waits on it. On
+     this host, `disk-low` is cleaned only of what the project's instructions name as disposable;
+     anything else is reported.
 3. **Never** print or store a secret, bypass a check, force-push, or merge anything.
 
 ## Your result (contract 1)
