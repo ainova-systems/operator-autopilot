@@ -329,12 +329,18 @@ pools:
   the root that finds out what happened, re-runs what was passing, fixes the project's workflow in a
   detached worktree, or asks the person (`needs-input`, answered with `operator trigger root answer`).
   Its runs are ordinary jobs, so `operator jobs` shows them.
-- **Host health.** Every daemon records its host's health every five minutes: the runtime's version,
-  the free space of the disk that holds the root, the errors it logged in the last hour, and a pause.
-  The primary hands the monitor a host not heard from for 15 minutes (`host-silent`, once per
-  silence), a disk with less than a tenth free (`disk-low`) and three errors within an hour
-  (`errors`), each of those two once a day per host. A host that never recorded its health, one still
-  on an older runtime, is not judged. `operator activity --hosts` prints each host's health first.
+- **Host health.** Every daemon records its host's health every five minutes, in the collection
+  `host-health`: the runtime's version, when the daemon started, the free space of the disk that
+  holds the root, the errors it logged in the last hour (their text scrubbed of credentials), and a
+  pause. The primary judges the records every five minutes, paused or not, and hands the monitor a
+  host whose record it has not seen change for 15 minutes (`host-silent`), a disk with less than a
+  tenth free (`disk-low`) or one it cannot read (`disk-unreadable`), errors in three separate
+  five-minute spans of an hour (`errors`), and three daemon starts within an hour (`restarts`) - each
+  once per episode. Ages are measured on the primary's clock, so a host whose clock runs off is not
+  taken for silent, and after a stretch in which the primary could not judge - its own restart, a
+  state backend outage - every host gets the full 15 minutes again. A host that never recorded its
+  health, one still on an older runtime, is not judged; one that stops recording, a rollback
+  included, is reported once. `operator activity --hosts` prints each host's health first.
 - **Managed slots.** A member with `worktree: true` is a detached, locked worktree of the root that
   the runtime creates before its first run, each in a directory of its own (`{name}` in a group's
   `cwd`). When a run comes for another subject than the last, the slot is checked out at the newest
