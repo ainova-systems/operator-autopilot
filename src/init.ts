@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { Herdr } from './herdr.ts';
-import { packageFile } from './manifest.ts';
+import { isBranchName, packageFile } from './manifest.ts';
 import { privilegeWarning, type Privilege } from './privilege.ts';
 import { credentialsPath } from './service.ts';
 
@@ -183,9 +183,27 @@ const STATE_BLOCKS: Record<InitState, string> = {
   ainoflow: '# The state - queue, claims, leases - in Ainoflow, so more hosts can join; AINOFLOW_API_KEY, its key,\n# from the credentials file only this user can read, apart from the service\'s settings.\nstate: { provider: ainoflow }\nenvFile: ~/.config/operator/__PROJECT__.credentials\nenvKeys: [AINOFLOW_API_KEY]',
 };
 
-export async function scaffold(dir: string, project: string, state: InitState = 'file'): Promise<string[]> {
+/**
+ * The branch the starter names as its base: the one origin's HEAD points to, else the one the checkout
+ * is on; undefined when neither is known.
+ */
+export async function starterBase(dir: string, exec: (file: string, args: string[]) => Promise<string> = defaultExec): Promise<string | undefined> {
+  const answer = async (args: string[]): Promise<string> => { try { return await exec('git', ['-C', dir, ...args]); } catch { return ''; } };
+  const remote = await answer(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
+  if (remote.startsWith('origin/') && isBranchName(remote.slice('origin/'.length))) return remote.slice('origin/'.length);
+  const local = await answer(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  return isBranchName(local) ? local : undefined;
+}
+
+function baseBlock(base: string | undefined): string {
+  if (base !== undefined) return `# The branch every slot starts from, freshly fetched from origin. While the main checkout is on\n# another branch, the daemon starts no job: docs/manifest.md > base.\nbase: ${base}`;
+  return '# No base: slots start from whatever branch the main checkout holds, and switching it changes that.\n# Name the branch work integrates into, such as base: main - docs/manifest.md > base.';
+}
+
+export async function scaffold(dir: string, project: string, state: InitState = 'file', exec?: (file: string, args: string[]) => Promise<string>): Promise<string[]> {
+  const base = await starterBase(dir, exec);
   const files: [string, string][] = [
-    ['operator.yaml', template('operator.yaml').replace('__STATE__', STATE_BLOCKS[state]).replaceAll('__PROJECT__', project).replaceAll('__DIR__', basename(dir))],
+    ['operator.yaml', template('operator.yaml').replace('__STATE__', STATE_BLOCKS[state]).replace('__BASE__', baseBlock(base)).replaceAll('__PROJECT__', project).replaceAll('__DIR__', basename(dir))],
     [join('operator', 'discover.mjs'), template('discover.mjs')],
     [join('operator', 'root.md'), template('root.md')],
     [join('tasks', '.gitkeep'), ''],

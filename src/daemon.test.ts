@@ -7,7 +7,7 @@ import { enqueue, type JobRecord } from './jobs.ts';
 import { Pools } from './pools.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { processAlive, processIdentity, readJsonFile, runPath, type CommandInfo, type WrapperInfo } from './runfiles.ts';
 import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
@@ -955,6 +955,45 @@ test('a pause lets the running job finish, starts nothing new, and says once whe
   await clearPause(daemon.backend.docs);
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'finish', 'item-1'))[0]?.status === 'done');
   assert.ok(p.lines.some((line) => line.includes(' resumed ')));
+});
+
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+}
+
+test('with a base, a main checkout on another branch or detached starts nothing new until it is back', async () => {
+  const p = await project({ topLevel: 'base: main' });
+  gitIn(p.root, 'init', '--quiet', '--initial-branch=main');
+  await writeFile(join(p.root, '.git', 'info', 'exclude'), '.state/\n.runtime/\ndata/\n');
+  gitIn(p.root, 'add', '.');
+  gitIn(p.root, 'commit', '--quiet', '-m', 'start');
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await p.drop('item-1.work', '1');
+  await discover(p, 't1');
+  await daemon.poll();
+  assert.equal((await jobsBy(daemon, 'discover'))[0]?.status, 'running');
+  gitIn(p.root, 'switch', '--quiet', '-c', 'feature-x');
+  // The running job finishes; its follow-on waits, and the hold is said once.
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'discover'))[0]?.status === 'done');
+  await daemon.poll();
+  await daemon.poll();
+  assert.equal((await jobsBy(daemon, 'work', 'item-1'))[0]?.status, 'queued');
+  const holding = p.lines.filter((line) => / INFO +holding: /.test(line));
+  assert.equal(holding.length, 1);
+  assert.match(holding[0] ?? '', /found=feature-x/);
+  assert.match(holding[0] ?? '', /base=main/);
+  // No timer fires while held either, and no pause record is written.
+  await daemon.tick(new Date(Date.now() + 120_000));
+  assert.equal((await jobsBy(daemon, 'discover')).length, 1);
+  assert.equal(await readPause(daemon.backend.docs), undefined);
+  gitIn(p.root, 'switch', '--quiet', '--detach', 'main');
+  await daemon.poll();
+  assert.match(p.lines.filter((line) => / INFO +holding: /.test(line)).at(-1) ?? '', /a detached HEAD at [0-9a-f]+/);
+  assert.equal((await jobsBy(daemon, 'work', 'item-1'))[0]?.status, 'queued');
+  gitIn(p.root, 'switch', '--quiet', 'main');
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'finish', 'item-1'))[0]?.status === 'done');
+  assert.ok(p.lines.some((line) => / INFO +released: /.test(line) && line.includes('base=main')));
 });
 
 test('a pause ends when the service starts again', async () => {

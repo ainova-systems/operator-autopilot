@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { commonFolder, credentialsFileFor, ensureCredentialsFile, envFileFor, manifestName, preflight, scaffold, trustAdvice, untrustedByClaude } from './init.ts';
+import { commonFolder, credentialsFileFor, ensureCredentialsFile, envFileFor, manifestName, preflight, scaffold, starterBase, trustAdvice, untrustedByClaude } from './init.ts';
 import { parseManifest } from './manifest.ts';
 import { absentHerdr } from './test-support/project.ts';
 
@@ -70,6 +70,8 @@ test('the starter is written once, parses, and runs its tasks in managed worktre
     assert.equal(manifest.state.provider, 'file', 'a new project keeps its state on this host');
     assert.equal(manifest.state.providerDefaulted, undefined, 'and says so, so an Ainoflow key set later never moves it');
     assert.equal(manifest.envFile, undefined);
+    assert.equal(manifest.base, undefined, 'outside a git checkout no base is known');
+    assert.match(readFileSync(join(repo, 'operator.yaml'), 'utf8'), /^# No base: .*\n# Name the branch work integrates into, such as base: main/m);
     assert.equal(manifest.rootSessions?.instructions, join(repo, 'operator', 'root.md'));
     assert.ok(manifest.workflows.get('root')?.operations.has('monitor'));
     const pool = manifest.pools.get('slot');
@@ -200,5 +202,34 @@ test('the preflight warns about administrator rights without requiring their abs
     assert.match((await user('passwordless-sudo'))?.detail ?? '', /sudo without a password/);
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('the starter names origin\'s default branch as its base, else the branch the checkout is on', async () => {
+  const answers = (remote: string | undefined, local: string | undefined) => async (_file: string, args: string[]): Promise<string> => {
+    const answer = args.includes('refs/remotes/origin/HEAD') ? remote : local;
+    if (answer === undefined) throw new Error('fatal: not a symbolic ref');
+    return answer;
+  };
+  assert.equal(await starterBase('/repo', answers('origin/dev', 'feature-x')), 'dev');
+  assert.equal(await starterBase('/repo', answers(undefined, 'feature-x')), 'feature-x');
+  assert.equal(await starterBase('/repo', answers(undefined, undefined)), undefined);
+  const dir = mkdtempSync(join(tmpdir(), 'operator-init-'));
+  try {
+    const remote = join(dir, 'origin.git');
+    const repo = join(dir, 'acme');
+    execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=dev', remote]);
+    execFileSync('git', ['init', '--quiet', '--initial-branch=dev', repo]);
+    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', 'start']);
+    execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', remote]);
+    execFileSync('git', ['-C', repo, 'push', '--quiet', 'origin', 'dev']);
+    execFileSync('git', ['-C', repo, 'remote', 'set-head', 'origin', 'dev']);
+    execFileSync('git', ['-C', repo, 'switch', '--quiet', '-c', 'feature-x']);
+    await scaffold(repo, 'acme');
+    const text = readFileSync(join(repo, 'operator.yaml'), 'utf8');
+    assert.match(text, /^base: dev$/m);
+    assert.equal(parseManifest(text, join(repo, 'operator.yaml')).manifest.base, 'dev');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

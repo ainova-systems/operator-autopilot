@@ -6,6 +6,7 @@ __STATE__
 # No primary: on one host the runtime runs everything on the host it runs on. A project that grows
 # to several hosts names them by logical names - each workspace member's host, and primary - and
 # each machine sets its own in OPERATOR_HOST: docs/manifest.md > primary.
+__BASE__
 herdr:
   workspace: __PROJECT__
 # The root sessions: a communication session the person talks to, and a monitor for failures and

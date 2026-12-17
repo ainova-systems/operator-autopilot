@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `base: <branch>` in `operator.yaml` names the branch managed slots start from: a new or reset slot is checked out at the freshly fetched `origin/<branch>` whatever the main checkout holds, a base origin lacks or a failed fetch fails the job with a reason naming the base, and while the main checkout is on another branch or detached the daemon starts no job until it is back, saying so in its log. `operator validate` checks the base on origin and warns about a checkout off it, `--describe` prints the base in use and where it came from, and `operator init` writes origin's default branch as the base. Without `base`, nothing changes.
+
 ## [0.16.0] - 2026-12-16
 
 - A project's secrets live apart from its service settings: `operator init --state ainoflow` creates `~/.config/operator/<project>.credentials`, readable only by the user and empty until the key is put there, and points the manifest's `envFile` at it, so `~/.config/operator/<project>.env` holds settings only and any tool may rewrite it. A key still in `<project>.env` keeps working; `operator validate` and `operator service install` say how to move it.

@@ -22,7 +22,7 @@ import { lastAssistantMessage } from './activity.ts';
 import { claudeSessionPath } from './claude-session.ts';
 import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent } from './root.ts';
 import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot, type ExtraSlot } from './slots.ts';
-import { ensureWorktree, removeWorktree, resetWorktree } from './worktrees.ts';
+import { ensureWorktree, offBranch, removeWorktree, resetWorktree } from './worktrees.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
 import { Pools } from './pools.ts';
 import { ageMs, processAlive, processIdentity, sameProcess, readJsonFile, runPath, writeJsonAtomic, type CommandInfo, type ExitInfo, type WrapperInfo } from './runfiles.ts';
@@ -202,6 +202,11 @@ export class Daemon {
   private stopped = false;
   /** The pause in force at the last check; undefined while running normally. */
   private paused: PauseRecord | undefined;
+  /**
+   * What the main checkout held at the last check when it was not on the manifest's `base`: no job
+   * starts while it is set. Separate from a pause: it is never written to, or cleared from, the state.
+   */
+  private held: string | undefined;
   private lastRootPass = 0;
   private lastStuckSweep = 0;
   private lastSlotPass = 0;
@@ -480,10 +485,28 @@ export class Daemon {
     this.paused = pause;
   }
 
+  /**
+   * With a `base` in the manifest, reads which branch the main checkout holds: on another branch or a
+   * detached HEAD the scripts it runs and what it would hand out are not the base's, so nothing starts
+   * until it is back. Logs each change of it.
+   */
+  private async refreshHold(): Promise<void> {
+    const base = this.manifest.base;
+    const found = base === undefined ? undefined : await offBranch(this.manifest.root, base);
+    if (found !== undefined && found !== this.held) {
+      const running = (await this.runningHere()).length;
+      this.log.info('holding: the main checkout is not on the base branch, so no timer fires and no queued job starts; running jobs finish, and jobs start again once it is back', { found, base: base ?? '', running });
+    } else if (found === undefined && this.held !== undefined) {
+      this.log.info('released: the main checkout is back on the base branch; jobs start again', { base: base ?? '', was: this.held });
+    }
+    this.held = found;
+  }
+
   async tick(now: Date = new Date()): Promise<void> {
     await this.ensureLeader();
     await this.refreshPause();
-    if (!this.paused) await this.fireTimers(now);
+    await this.refreshHold();
+    if (!this.paused && this.held === undefined) await this.fireTimers(now);
     if (now.getTime() - this.lastPoll >= this.manifest.runtime.pollMs) {
       this.lastPoll = now.getTime();
       await this.poll(now);
@@ -495,6 +518,7 @@ export class Daemon {
     this.polls += 1;
     await this.ensureLeader();
     await this.refreshPause();
+    await this.refreshHold();
     await this.healthPass(now);
     await this.maintenancePass(now);
     const running = await this.jobs.list('running');
@@ -508,7 +532,7 @@ export class Daemon {
       await this.readExtraSlots().catch((error: unknown) => this.log.warn('reading the on-demand slots failed; retrying later', { error: errorText(error) }));
     }
     if (this.paused) await this.reportQuiet(this.paused, now);
-    else {
+    else if (this.held === undefined) {
       await this.noticeCooldowns();
       for (const job of await this.jobs.list('queued')) {
         try { await this.dispatch(job, now); } catch (error) { this.log.error('starting a queued job failed', { job: job.id, error: errorText(error) }); }
@@ -547,7 +571,7 @@ export class Daemon {
       this.rootWarned = true;
     }
     const monitor = this.manifest.rootSessions?.monitor;
-    if (!monitor || this.paused || now.getTime() - this.lastStuckSweep < STUCK_SWEEP_MS) return;
+    if (!monitor || this.paused || this.held !== undefined || now.getTime() - this.lastStuckSweep < STUCK_SWEEP_MS) return;
     this.lastStuckSweep = now.getTime();
     for (const job of await this.jobs.list('queued')) {
       if (job.workflow === ROOT_WORKFLOW) continue;
@@ -636,7 +660,7 @@ export class Daemon {
       at: now.toISOString(),
       startedAt: this.startedAt,
       version: RUNTIME_VERSION,
-      ...(this.paused ? { paused: this.paused.reason ?? `paused by ${this.paused.by}` } : {}),
+      ...(this.paused ? { paused: this.paused.reason ?? `paused by ${this.paused.by}` } : this.held !== undefined ? { paused: `the main checkout is on ${this.held}, not the base ${this.manifest.base ?? ''}` } : {}),
       disk,
       errors: this.errorTally.lastHour(now.getTime()),
       starts: this.recentStarts.filter((start) => now.getTime() - Date.parse(start) < HEALTH_WINDOW_MS),
@@ -710,9 +734,14 @@ export class Daemon {
   private async prepareSlot(pool: string, member: WorkspaceMember, job: JobRecord): Promise<string | { fail: string } | undefined> {
     const adoption = await this.adoptExtraSlot(pool, member, job);
     if (adoption) return adoption;
+    const base = this.manifest.base;
     try {
-      if ((await ensureWorktree(this.manifest.root, member.cwd)) === 'created') this.log.info('created the slot\'s worktree', { pool, member: member.name, cwd: member.cwd });
+      if ((await ensureWorktree(this.manifest.root, member.cwd, base)) === 'created') this.log.info('created the slot\'s worktree', { pool, member: member.name, cwd: member.cwd, ...(base ? { base } : {}) });
     } catch (error) {
+      if (baseUnavailable(error)) {
+        this.log.error('could not create the slot\'s worktree: its base is not available', { pool, member: member.name, base: base ?? '', error: errorText(error) });
+        return { fail: errorText(error) };
+      }
       this.log.error('could not create the slot\'s worktree', { pool, member: member.name, cwd: member.cwd, error: errorText(error) });
       return `workspace ${member.name} could not be created: ${errorText(error)}`;
     }
@@ -720,7 +749,16 @@ export class Daemon {
     const last = (await this.backend.docs.get<{ subject: string }>(SLOT_SUBJECTS_COLLECTION, key).catch(() => undefined))?.value;
     if (last && last.subject === job.subject) return undefined;
     if (last) {
-      const outcome = await resetWorktree(this.manifest.root, member.cwd, member.worktree?.clean ?? []).catch((error: unknown) => ({ reset: false, reason: errorText(error) }));
+      let outcome: { reset: boolean; reason?: string };
+      try {
+        outcome = await resetWorktree(this.manifest.root, member.cwd, member.worktree?.clean ?? [], base);
+      } catch (error) {
+        if (baseUnavailable(error)) {
+          this.log.error('could not reset the slot for its next task: its base is not available', { pool, member: member.name, base: base ?? '', error: errorText(error) });
+          return { fail: errorText(error) };
+        }
+        outcome = { reset: false, reason: errorText(error) };
+      }
       if (outcome.reset) this.log.info('reset the slot for its next task', { pool, member: member.name, from: last.subject, to: job.subject });
       else this.log.warn('the slot keeps its previous task\'s state: resetting it would lose work', { pool, member: member.name, from: last.subject, to: job.subject, reason: outcome.reason });
     }
@@ -1991,4 +2029,9 @@ export class Daemon {
 /** Gives a run lease back by its token (endOwnedLock), so a successor's lease survives. */
 export async function releaseOwnedLease(backend: StateBackend, key: string, token: string): Promise<boolean> {
   return (await endOwnedLock(backend.locks, key, token)) === 'ended';
+}
+
+/** A slot whose manifest `base` cannot be fetched from origin: the job fails rather than start from anything else. */
+function baseUnavailable(error: unknown): boolean {
+  return error instanceof OperatorError && error.code === 'BASE_UNAVAILABLE';
 }

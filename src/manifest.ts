@@ -147,6 +147,11 @@ export interface Manifest {
   herdr: { workspace?: string };
   /** The host that runs the root sessions and every job no host's workspace binds. */
   primary?: string;
+  /**
+   * The branch managed slots start from, fetched fresh from origin, and the one the main checkout must
+   * hold for the daemon to start jobs. Unset: slots start from whatever the main checkout holds.
+   */
+  base?: string;
   /** The `root` section: the root sessions' settings. `root` itself is the manifest's directory. */
   rootSessions?: RootSpec;
   pools: Map<string, PoolSpec>;
@@ -163,6 +168,12 @@ export class ManifestError extends OperatorError {
 }
 
 const NAME = /^[a-z][a-z0-9-]{0,62}$/;
+
+/** A branch name git accepts in a ref, kept to the characters a manifest needs. */
+export function isBranchName(value: string): boolean {
+  return /^[A-Za-z0-9._/-]+$/.test(value) && !value.startsWith('-') && !value.startsWith('/') && !value.endsWith('/')
+    && !value.endsWith('.') && !value.includes('..') && !value.includes('//') && !value.split('/').some((part) => part.startsWith('.') || part.endsWith('.lock'));
+}
 const ENGINES: readonly Engine[] = ['claude', 'codex', 'command'];
 const KINDS: readonly OperationKind[] = ['script', 'agent', 'interactive'];
 const DEFAULT_TIMEOUT_MS: Record<OperationKind, number> = { script: 15 * 60_000, agent: 4 * 3_600_000, interactive: 4 * 3_600_000 };
@@ -540,7 +551,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   try { raw = parseYaml(text); } catch (error) { throw new ManifestError(path, [`not valid YAML: ${(error as Error).message}`]); }
   if (!isObject(raw)) throw new ManifestError(path, ['expected a YAML mapping at the top level']);
   const root = dirname(resolve(path));
-  reader.unknownKeys(raw, ['contract', 'project', 'envFile', 'envKeys', 'state', 'runtime', 'herdr', 'primary', 'root', 'pools', 'workflows'], 'manifest');
+  reader.unknownKeys(raw, ['contract', 'project', 'envFile', 'envKeys', 'state', 'runtime', 'herdr', 'primary', 'base', 'root', 'pools', 'workflows'], 'manifest');
   if (raw['contract'] !== CONTRACT_VERSION) reader.problem('contract', `this runtime speaks contract ${CONTRACT_VERSION}, the manifest says ${JSON.stringify(raw['contract'])}`);
   const project = reader.string(raw, 'project', 'manifest', { required: true, pattern: NAME }) ?? 'invalid';
   // OPERATOR_ENV_FILE / OPERATOR_ENV_KEYS supply the env file when the manifest names none, so a
@@ -580,6 +591,8 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   if (workflows.size === 0) reader.problem('workflows', 'define at least one workflow');
 
   const primary = reader.string(raw, 'primary', 'manifest', { pattern: NAME });
+  let base = reader.string(raw, 'base', 'manifest');
+  if (base !== undefined && !isBranchName(base)) { reader.problem('base', `${JSON.stringify(base)} is not a branch name, such as main or dev`); base = undefined; }
   const hosts = declaredHosts({ pools });
   if (primary && hosts.length > 0 && !hosts.includes(primary)) reader.problem('primary', `${JSON.stringify(primary)} is not a host any workspace names (${hosts.join(', ')})`);
   const rootSpec = readRoot(reader, raw, root);
@@ -624,6 +637,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
     },
     herdr: herdrWorkspace ? { workspace: herdrWorkspace } : {},
     ...(primary ? { primary } : {}),
+    ...(base ? { base } : {}),
     ...(rootSpec ? { rootSessions: rootSpec } : {}),
     pools,
     workflows,

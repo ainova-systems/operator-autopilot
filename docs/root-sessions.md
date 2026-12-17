@@ -75,8 +75,9 @@ A project may add a session later - a separate quality reviewer, for example - w
 ## Slots
 
 - A workspace group's `count` is the number of **permanent** slots. The runtime creates each one's
-  worktree when it is first needed and resets it whenever its task changes: detached at the branch
-  the root holds (its remote copy when there is one), the declared `clean` paths removed. A slot
+  worktree when it is first needed and resets it whenever its task changes: detached at the
+  manifest's `base` as freshly fetched from origin, or without `base` at the branch the root holds
+  (its remote copy when there is one), the declared `clean` paths removed. A slot
   holding work it would lose is left as it is.
 - An **on-demand** slot is added when the person asks for one, for a single task or direct request.
   It is disposed of once that task ended and every tab of it closed. A pool may therefore briefly

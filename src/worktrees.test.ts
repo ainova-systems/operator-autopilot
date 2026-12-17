@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ensureWorktree, removeWorktree, resetWorktree } from './worktrees.ts';
+import { baseRevision, ensureWorktree, offBranch, removeWorktree, resetWorktree } from './worktrees.ts';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } }).trim();
 
@@ -119,5 +119,84 @@ test('a clean path never leads the removal out of the slot through a symlink', (
     assert.deepEqual(await resetWorktree(root, slot, ['scratch']), { reset: true });
     assert.equal(existsSync(join(slot, 'scratch')), false);
     assert.equal(readFileSync(join(outside, 'output', 'keep.txt'), 'utf8'), 'keep');
+  })();
+});
+
+/** Pushes a new commit to origin's `branch` from a clone of its own, so the main checkout has not seen it. */
+function pushElsewhere(remote: string, branch: string, text: string): string {
+  const other = mkdtempSync(join(tmpdir(), 'operator-worktree-other-'));
+  try {
+    execFileSync('git', ['clone', '--quiet', '--branch', branch, remote, join(other, 'c')], { stdio: 'ignore' });
+    writeFileSync(join(other, 'c', 'README.md'), text);
+    git(join(other, 'c'), 'commit', '--quiet', '-am', text.trim());
+    git(join(other, 'c'), 'push', '--quiet', 'origin', `HEAD:${branch}`);
+    return git(join(other, 'c'), 'rev-parse', 'HEAD');
+  } finally {
+    rmSync(other, { recursive: true, force: true });
+  }
+}
+
+test('with a base, a new and a reset slot start at freshly fetched origin/<base>, whatever the main checkout holds', (t) => {
+  const { remote, root, slot } = repository(t);
+  return (async () => {
+    git(root, 'push', '--quiet', 'origin', 'HEAD:dev');
+    // The main checkout is on another branch, and origin/dev moved after it last fetched.
+    git(root, 'switch', '--quiet', '-c', 'feature-x');
+    writeFileSync(join(root, 'README.md'), 'feature\n');
+    git(root, 'commit', '--quiet', '-am', 'feature');
+    const first = pushElsewhere(remote, 'dev', 'dev one\n');
+    assert.equal(await ensureWorktree(root, slot, 'dev'), 'created');
+    assert.equal(git(slot, 'rev-parse', 'HEAD'), first);
+    const second = pushElsewhere(remote, 'dev', 'dev two\n');
+    assert.deepEqual(await resetWorktree(root, slot, [], 'dev'), { reset: true });
+    assert.equal(git(slot, 'rev-parse', 'HEAD'), second);
+    assert.equal(readFileSync(join(slot, 'README.md'), 'utf8'), 'dev two\n');
+    // The same holds on a detached HEAD.
+    git(root, 'switch', '--quiet', '--detach', 'HEAD~1');
+    assert.equal(await baseRevision(root, 'dev'), 'origin/dev');
+  })();
+});
+
+test('with a base origin lacks, or a fetch that fails, no slot is prepared from another revision', (t) => {
+  const { root, slot } = repository(t);
+  return (async () => {
+    await assert.rejects(ensureWorktree(root, slot, 'dev'), (error: Error & { code?: string }) => error.code === 'BASE_UNAVAILABLE' && /base dev is not available: origin has no such branch/.test(error.message));
+    assert.equal(existsSync(slot), false, 'nothing was created');
+    // A slot that exists keeps its commit and its clean paths when the base cannot be fetched.
+    await ensureWorktree(root, slot);
+    const before = git(slot, 'rev-parse', 'HEAD');
+    mkdirSync(join(slot, 'Temp'));
+    writeFileSync(join(slot, 'Temp', 'scratch.txt'), 'x');
+    git(root, 'remote', 'set-url', 'origin', join(slot, '..', 'gone.git'));
+    await assert.rejects(resetWorktree(root, slot, ['Temp'], 'main'), /base main is not available: fetching it from origin failed/);
+    assert.equal(git(slot, 'rev-parse', 'HEAD'), before);
+    assert.ok(existsSync(join(slot, 'Temp', 'scratch.txt')));
+    git(root, 'remote', 'remove', 'origin');
+    await assert.rejects(baseRevision(root, 'main'), /base main is not available: the main checkout has no remote named origin/);
+  })();
+});
+
+test('without a base, a slot starts from the branch the main checkout holds, as before', (t) => {
+  const { root, slot } = repository(t);
+  return (async () => {
+    git(root, 'switch', '--quiet', '-c', 'feature-x');
+    writeFileSync(join(root, 'README.md'), 'feature\n');
+    git(root, 'commit', '--quiet', '-am', 'feature');
+    git(root, 'push', '--quiet', 'origin', 'HEAD:feature-x');
+    assert.equal(await ensureWorktree(root, slot), 'created');
+    assert.equal(git(slot, 'rev-parse', 'HEAD'), git(root, 'rev-parse', 'origin/feature-x'));
+    git(root, 'switch', '--quiet', '--detach', 'main');
+    assert.equal(await baseRevision(root), git(root, 'rev-parse', 'main'));
+  })();
+});
+
+test('what the main checkout holds is read as a branch, a detached HEAD, or nothing when it is on the base', (t) => {
+  const { root } = repository(t);
+  return (async () => {
+    assert.equal(await offBranch(root, 'main'), undefined);
+    assert.equal(await offBranch(root, 'dev'), 'main');
+    git(root, 'switch', '--quiet', '--detach', 'HEAD');
+    assert.match(await offBranch(root, 'main') ?? '', /^a detached HEAD at [0-9a-f]+$/);
+    assert.match(await offBranch(join(root, '..'), 'main') ?? '', /^no branch git can read \(/);
   })();
 });
