@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Daemon } from './daemon.ts';
 import { enqueue } from './jobs.ts';
@@ -103,6 +103,30 @@ test('a managed worktree is created for its first task, kept for the same subjec
   await run('c', 't4');
   assert.equal(readFileSync(join(slot, 'next.txt'), 'utf8'), 'edited by hand\n', 'uncommitted work is never reset away');
   assert.ok(p.lines.some((line) => line.includes('resetting it would lose work')));
+});
+
+test('with a base origin lacks, a slot job fails naming the base; once origin has it, the slot starts there', async () => {
+  const p = await project({ topLevel: 'base: dev', pools: MANAGED, extraOperations: TIDY });
+  writeTidy(p.root);
+  makeRepo(p.root);
+  const remote = join(p.root, '..', `${p.root.split('/').at(-1) ?? 'p'}-origin.git`);
+  execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', remote]);
+  projects.push({ cleanup: async () => { rmSync(remote, { recursive: true, force: true }); } } as TestProject);
+  git(p.root, 'remote', 'add', 'origin', remote);
+  git(p.root, 'push', '--quiet', 'origin', 'main');
+  // The main checkout is on dev, which origin does not have.
+  git(p.root, 'switch', '--quiet', '-c', 'dev');
+  const slot = join(p.root, 'wt', 'm1');
+  const daemon = p.daemon();
+  assert.equal(await daemon.acquireLeader(), true);
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'tidy', subject: 'a', input: {}, trigger: { id: 't1', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'tidy', 'a'))[0]?.status === 'failed');
+  assert.match((await jobsBy(daemon, 'tidy', 'a'))[0]?.outcome?.failure?.reason ?? '', /base dev is not available: origin has no such branch/);
+  assert.equal(existsSync(slot), false, 'the slot was not prepared from another revision');
+  git(p.root, 'push', '--quiet', 'origin', 'dev');
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'tidy', subject: 'b', input: {}, trigger: { id: 't2', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'tidy', 'b'))[0]?.status === 'done');
+  assert.equal(git(slot, 'rev-parse', 'HEAD'), git(p.root, 'rev-parse', 'origin/dev'));
 });
 
 test('an on-demand slot runs its task and is removed once nothing works in it', async () => {

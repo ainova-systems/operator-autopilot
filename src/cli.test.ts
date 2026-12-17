@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -47,6 +47,13 @@ test('validate and trigger work against a project', async () => {
   const validated = await cli(['validate', '--manifest', manifest, '--describe']);
   assert.equal(validated.code, 0, validated.stderr + validated.stdout);
   assert.match(validated.stdout, /ok: .* project demo, 1 workflow\(s\), 6 operation\(s\), 2 pool\(s\), state file ready/);
+  assert.match(validated.stdout, /^no base: the main checkout is not a git checkout, and the manifest names no base$/m, 'describe says which base slots start from');
+  await writeFile(manifest, `${await readFile(manifest, 'utf8')}\nbase: dev\n`);
+  const configured = await cli(['validate', '--manifest', manifest, '--describe', '--offline', '--json']);
+  assert.deepEqual(JSON.parse(configured.stdout).base, { name: 'dev', source: 'manifest' });
+  const described = await cli(['validate', '--manifest', manifest, '--describe', '--offline']);
+  assert.match(described.stdout, /^base dev, configured in the manifest: slots start from origin\/dev, freshly fetched$/m);
+  assert.match(described.stdout, /^warning: base: the main checkout is on no branch git can read \(.*\), not the base dev/m);
   const first = await cli(['trigger', 'demo', 'poke', '--manifest', manifest, '--id', 'hook-1']);
   const second = await cli(['trigger', 'demo', 'poke', '--manifest', manifest, '--id', 'hook-1']);
   assert.match(first.stdout, /^queued job j/);

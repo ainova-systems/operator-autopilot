@@ -355,8 +355,14 @@ pools:
   only the activity.
 - **Managed slots.** A member with `worktree: true` is a detached, locked worktree of the root that
   the runtime creates before its first run, each in a directory of its own (`{name}` in a group's
-  `cwd`). When a run comes for another subject than the last, the slot is checked out at the newest
-  base and its `clean` paths removed - unless it holds uncommitted changes or commits no branch has,
+  `cwd`). The manifest's top-level `base: <branch>` names where slots start: each new or reset slot
+  is checked out at `origin/<branch>`, fetched just before, whatever the main checkout holds; a base
+  origin lacks, or a failed fetch, fails the job with a reason naming the base, never starting the slot
+  from something else. While the main checkout is on another branch or detached, the daemon starts no
+  job and says so in its log, running jobs finish, and it goes on by itself once the checkout is back
+  on the base - no pause record is involved. Without `base`, slots start from the branch the main
+  checkout holds, as its origin has it. When a run comes for another subject than the last, the slot
+  is checked out at the newest base and its `clean` paths removed - unless it holds uncommitted changes or commits no branch has,
   which keeps it as it is and logs why. Only a worktree of this repository at its own top is ever
   reset or removed, and a `clean` path never reaches out of it, a symlink included.
 - **On-demand slots.** `operator slot add <pool> --subject <s>` adds one more slot for one task, named

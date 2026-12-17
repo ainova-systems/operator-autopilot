@@ -26,7 +26,7 @@ import { installService, moveSecretsAdvice, serviceStatus, uninstallService } fr
 import { capabilityProblems, checkCapabilities, fileStateProblem, openState } from './state/open.ts';
 import type { StateBackend } from './state/types.ts';
 import { fireTrigger } from './triggers.ts';
-import { validateProject } from './validate.ts';
+import { baseInUse, validateProject } from './validate.ts';
 import { credentialsFileFor, ensureCredentialsFile, manifestName, preflight, scaffold, trustAdvice } from './init.ts';
 import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
@@ -92,8 +92,8 @@ Options:
   --status <s>          jobs: only this status
   --dry-run             run: start scripts, never agents, on a separate file state
   --allow-root          run: start even as root, where every agent could change the whole machine
-  --describe            validate: run each script with --describe
-  --offline             validate: do not contact the state backend
+  --describe            validate: run each script with --describe and print the base slots start from
+  --offline             validate: do not contact the state backend or origin
   --if-match <etag>     state put: write only if unchanged
   --prefix <p>          state list: key prefix
   --where <k=v>         state list: top-level equality filter (repeatable)
@@ -206,9 +206,11 @@ async function commandValidate(values: Values): Promise<number> {
       stateProblems = [errorText(error)];
     }
   }
-  const report = await validateProject(manifest, warnings, { herdr: createHerdr(), describe: values.describe === true, ...(stateProblems ? { stateProblems } : {}) });
+  const report = await validateProject(manifest, warnings, { herdr: createHerdr(), describe: values.describe === true, offline: values.offline === true, ...(stateProblems ? { stateProblems } : {}) });
   const operations = [...manifest.workflows.values()].reduce((sum, workflow) => sum + workflow.operations.size, 0);
-  print(values, { manifest: manifest.path, ...report }, () => [
+  const base = values.describe === true ? await baseInUse(manifest) : undefined;
+  print(values, { manifest: manifest.path, ...report, ...(base ? { base: { name: base.base ?? null, source: base.source } } : {}) }, () => [
+    ...(base ? [base.text] : []),
     ...report.warnings.map((warning) => `warning: ${warning}`),
     ...report.problems.map((problem) => `problem: ${problem}`),
     report.problems.length === 0

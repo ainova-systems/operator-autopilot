@@ -341,3 +341,12 @@ test('state stays on this host unless the manifest names Ainoflow', () => {
   assert.equal(named.state.providerDefaulted, undefined);
   assert.match(named.state.dir ?? '', /[/\\]s$/);
 });
+
+test('base names a branch slots start from, and is left out by default', () => {
+  assert.equal(parseManifest(VALID, '/repo/operator.yaml').manifest.base, undefined);
+  assert.equal(parseManifest(`${VALID}base: release/2.x\n`, '/repo/operator.yaml').manifest.base, 'release/2.x');
+  for (const bad of ['-dev', 'a..b', 'dev/', '.hidden', 'x.lock', 'has space']) {
+    assert.throws(() => parseManifest(`${VALID}base: '${bad}'\n`, '/repo/operator.yaml'), /base: .* is not a branch name/, bad);
+  }
+  assert.throws(() => parseManifest(`${VALID}base: 7\n`, '/repo/operator.yaml'), /manifest\.base: expected a non-empty string/);
+});
