@@ -74,7 +74,9 @@ export async function createTestProject(options: { extraOperations?: string; poo
     launches: async () => {
       try { return (await readFile(join(data, 'launches.log'), 'utf8')).trim().split('\n').filter(Boolean); } catch { return []; }
     },
-    cleanup: async () => { await rm(root, { recursive: true, force: true }); },
+    // A detached run may still write into its run directory for a moment, so a single pass can meet
+    // a directory that refills behind it (ENOTEMPTY); retrying lets the delete finish once it settles.
+    cleanup: async () => { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); },
   };
 }
 
