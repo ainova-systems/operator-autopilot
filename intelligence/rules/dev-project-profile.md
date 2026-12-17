@@ -42,7 +42,7 @@ description: Project-specific configuration consumed by the intelligence-dev-pac
 - merge_method: squash              <!-- owner-set: one PR = one logical change; operator branches carry noisy per-attempt commits -->
 - delete_remote_branch: true        <!-- owner-set: git-merge-pr passes --delete-branch; short-lived branches are not kept after merge -->
 - delete_local_branch: true         <!-- pack default, stated explicitly so it reads next to its remote counterpart -->
-- pr_flow: git-open-pr → git-finalize-pr → git-review-pr-comments → git-merge-pr   <!-- LOCAL key, not a pack key: the required sequence for anything outside direct_push_paths. A PR merges only when CI is green AND every review thread is answered and resolved — both are guards inside git-merge-pr, which stays owner-invoked (`disable-model-invocation: true`). An assistant drives a PR to ready and stops there. -->
+- pr_flow: git-open-pr → git-finalize-pr → git-complete-pr → git-merge-pr   <!-- LOCAL key, not a pack key: the required sequence for anything outside direct_push_paths. A PR merges only when CI is green AND every review thread is answered and resolved — both are guards inside git-merge-pr, which stays owner-invoked (`disable-model-invocation: true`). An assistant drives a PR to ready and stops there. -->
 
 ## Releases
 
