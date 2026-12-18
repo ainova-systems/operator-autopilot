@@ -10,6 +10,12 @@ scripts and skills decide those and return a contract result. Adding a workflow 
 change in that project, never a runtime change. A feature that needs the runtime to understand a
 project's process is in the wrong repository.
 
+**A run a person watches is a session they can steer.** That is why the runtime places runs in
+terminals: the owner asks a slot's agent a question or redirects it while it works. Claude work in
+a tab is `kind: interactive`. `kind: agent` (`claude -p`, `codex exec`) answers and exits and nobody
+can talk to it, so it belongs to unattended runs; in a tab it only shows output, and a change that
+polishes that output instead of making the run interactive solves the wrong problem.
+
 ## Layout
 
 ```

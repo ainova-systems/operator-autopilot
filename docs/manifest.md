@@ -180,7 +180,7 @@ What runs, where, and how its end is proven.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `kind` | `script`, `agent` or `interactive` | required | `script`: a deterministic command. `agent`: an agent CLI that answers and exits (`claude -p`, `codex exec`). `interactive`: a session a person can attend in a herdr tab, ended by the runtime once its result file is written. |
+| `kind` | `script`, `agent` or `interactive` | required | `script`: a deterministic command. `agent`: an agent CLI that answers and exits (`claude -p`, `codex exec`); nobody can talk to it, so it suits unattended runs, and with `placement: herdr` its tab only shows output. `interactive`: a session a person can attend in a herdr tab - ask it questions and redirect it while it works - ended by the runtime once its result file is written; Claude work a person should be able to steer is this kind. |
 | `engine` | `claude`, `codex` or `command` | `command` for a script, otherwise required | There is no default agent engine. A script runs only `command`. An interactive operation runs `claude` or a command, never `codex`. |
 | `command` | shell command | required with `engine: command` | Run with `/bin/sh -c` in the run's working directory. |
 | `skill` | string | none | The skill a `claude` run is told to run. A `claude` operation needs `skill` or `prompt`. |
