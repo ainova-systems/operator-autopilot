@@ -35,10 +35,11 @@ workflows:
       # The project's discovery, built on the development pack's helpers: one pass at a time across both hosts.
       discover: { kind: script, command: node scripts/operator/discover.mjs, timeout: 3m, exclusive: true }
 
-      # Claude first, Codex at Claude's usage limit. Planning and implementation are interactive: the
-      # owner can watch and steer them in the slot's tab, and each pull request keeps one tab and one
-      # session per phase until it merges or closes. A timeout or an outage runs again after 30 minutes.
-      intake:    { kind: agent,       engine: claude, fallback: codex, skill: operator-intake,    pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 1h, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
+      # Claude first, Codex at Claude's usage limit. Every Claude phase placed in the slot's tab is
+      # interactive: the owner can watch, question and steer it there, and each pull request keeps one
+      # tab and one session per phase until it merges or closes. A timeout or an outage runs again
+      # after 30 minutes.
+      intake:    { kind: interactive, engine: claude, fallback: codex, skill: operator-intake,    pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 1h, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
       plan:      { kind: interactive, engine: claude, fallback: codex, skill: operator-plan,      pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 2h, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
       implement: { kind: interactive, engine: claude, fallback: codex, skill: operator-implement, pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 4h, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
 
@@ -64,11 +65,11 @@ workflows:
           Post nothing; the complete report comment goes in "report". Answer only with the JSON your
           output schema requires.
         then: review-verdict
-      review-verdict: { kind: agent, engine: claude, fallback: codex, skill: operator-review, pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 30m, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
+      review-verdict: { kind: interactive, engine: claude, fallback: codex, skill: operator-review, pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 30m, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
 
       # Verification on the preview environment; the owner hears when it passes, asks or fails.
-      verify:    { kind: agent, engine: claude, fallback: codex, skill: operator-verify, pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 2h,  retries: 2, retryDelay: 30m, notify: [done, needs-input, failed], args: ['--permission-mode', auto] }
-      merge:     { kind: agent, engine: claude, fallback: codex, skill: operator-merge,  pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 30m, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
+      verify:    { kind: interactive, engine: claude, fallback: codex, skill: operator-verify, pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 2h,  retries: 2, retryDelay: 30m, notify: [done, needs-input, failed], args: ['--permission-mode', auto] }
+      merge:     { kind: interactive, engine: claude, fallback: codex, skill: operator-merge,  pool: delivery-slot, placement: herdr, tabs: per-subject, timeout: 30m, retries: 2, retryDelay: 30m, args: ['--permission-mode', auto] }
 
   clarification:
     timezone: Europe/Berlin

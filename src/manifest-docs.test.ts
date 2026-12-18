@@ -37,13 +37,14 @@ test('docs/manifest.md documents no key the parser refuses', () => {
   assert.deepEqual([...documentedKeys()].filter((key) => !accepted.has(key)), []);
 });
 
-test('every example manifest parses', () => {
+test('every example manifest parses without a warning', () => {
   const examples = readdirSync(join(ROOT, 'examples'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   assert.ok(examples.includes('minimal') && examples.includes('team'));
   for (const name of examples) {
     const path = join(ROOT, 'examples', name, 'operator.yaml');
-    const { manifest } = parseManifest(readFileSync(path, 'utf8'), path);
+    const { manifest, warnings } = parseManifest(readFileSync(path, 'utf8'), path);
     assert.ok(manifest.workflows.size > 0, name);
+    assert.deepEqual(warnings, [], name);
   }
 });
 
