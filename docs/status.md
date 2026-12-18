@@ -34,7 +34,8 @@ one that goes away, comes with a new schema number. Times are ISO 8601 UTC strin
 not known is `null`, never a missing field.
 
 Schema 1 was settled once more before any tool read it, and stays `1`: a slot reports its host when
-the manifest names none, a wait's question no longer ends with the runtime's answering hint, and a
+the manifest names none, a wait's question is the run's question alone, without the asking run's
+title in front or the runtime's answering hint behind it, and a
 failed `--all` entry carries `project` as `{ name }` like a snapshot does.
 
 | Field | Meaning |
@@ -63,7 +64,7 @@ failed `--all` entry carries `project` as `{ name }` like a snapshot does.
 | `queue.deferred` | How many of them wait on a provider cooldown or a `notBefore` still ahead. |
 | `queue.oldest` | The job longest in the queue, or `null`: `{ id, workflow, operation, subject, queuedAt, ageSeconds, waitingFor }`. `queuedAt` is when its current attempt was queued; `waitingFor` why it has not started, or `null`. |
 | `attention.waits.count` | Open waits. |
-| `attention.waits.items[]` | The oldest open waits: `{ id, workflow, resume, subject, createdAt, question }`. `resume` is the operation an answer starts; `question` is the run's question as the root inbox holds it, without the hint on how to answer that the runtime adds to the notice, or `null`. |
+| `attention.waits.items[]` | The oldest open waits: `{ id, workflow, resume, subject, createdAt, question }`. `resume` is the operation an answer starts; `question` is the run's question alone, or `null`: the root inbox notice also opens with the asking run's title and `asks the person:`, and ends with a hint on how to answer, and the runtime takes both off, since the item already names its workflow, resume and subject. |
 | `attention.blocked[]` | Running jobs whose agent its host last recorded as `blocked`: `{ id, workflow, operation, subject, host, lastMessage }`. |
 | `failures.lastDay` | Retained jobs that failed in the last 24 hours. |
 | `failures.recent[]` | The newest of them: `{ id, workflow, operation, subject, host, finishedAt, reason }`. |

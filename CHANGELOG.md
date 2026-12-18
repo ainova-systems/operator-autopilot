@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- `operator status` names the host a slot runs on when the manifest names no hosts, shows an open wait's question without the runtime's answering hint, reads the monitor as running on events instead of as never run, and gives a failed `--all` entry `project` as `{ name }` like every other entry, as docs/status.md describes.
+- `operator status` names the host a slot runs on when the manifest names no hosts, shows an open wait's question alone, without the asking run's title or the runtime's answering hint, reads the monitor as running on events instead of as never run, and gives a failed `--all` entry `project` as `{ name }` like every other entry, as docs/status.md describes.
 
 ## [0.19.0] - 2026-12-18
 

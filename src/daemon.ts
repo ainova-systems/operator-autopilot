@@ -20,7 +20,7 @@ import { hostname } from 'node:os';
 import { declaredHosts, isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type OperationSpec, type WorkspaceMember } from './manifest.ts';
 import { lastAssistantMessage } from './activity.ts';
 import { claudeSessionPath } from './claude-session.ts';
-import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent, WAIT_QUESTION_HINT } from './root.ts';
+import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent, waitNotice } from './root.ts';
 import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot, type ExtraSlot } from './slots.ts';
 import { ensureWorktree, offBranch, removeWorktree, resetWorktree } from './worktrees.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
@@ -686,7 +686,7 @@ export class Daemon {
       // Without a monitor to look at it first, the failure goes to the person directly.
       if (!raised) await postInbox(this.backend.docs, `f:${job.id}:${job.attempt}`, `${jobTitle(job)} failed: ${message ?? 'see the job'} (operator job ${job.id} shows its history)`);
     }
-    if (status === 'needs-input') await postInbox(this.backend.docs, `q:${job.id}:${job.attempt}`, `${jobTitle(job)} asks the person: ${message ?? 'see the job'} ${WAIT_QUESTION_HINT}`);
+    if (status === 'needs-input') await postInbox(this.backend.docs, `q:${job.id}:${job.attempt}`, waitNotice(jobTitle(job), message ?? 'see the job'));
     else if (own && status !== 'noop') await postInbox(this.backend.docs, `m:${job.id}:${job.attempt}`, `monitor ${status}${job.subject ? ` on ${job.subject}` : ''}: ${message ?? 'see the job'}`);
   }
 

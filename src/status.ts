@@ -7,7 +7,7 @@ import { JobStore, type JobRecord, type JobStatus } from './jobs.ts';
 import { declaredHosts, MONITOR_OPERATION, namesHosts, ROOT_WORKFLOW, type Manifest } from './manifest.ts';
 import { readPause, type PauseRecord } from './pause.ts';
 import { PROVIDER_COOLDOWNS, type QuotaWait } from './provider-quota.ts';
-import { ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, WAIT_QUESTION_HINT, type InboxItem, type RootSession } from './root.ts';
+import { ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, WAIT_QUESTION_HINT, WAIT_QUESTION_LEAD, type InboxItem, type RootSession } from './root.ts';
 import { listExtraSlots } from './slots.ts';
 import type { DocStore } from './state/types.ts';
 import type { TerminalKind } from './terminal.ts';
@@ -110,20 +110,30 @@ function median(values: number[]): number {
 }
 
 /**
- * The question alone: the inbox notice ends with the runtime's hint on how to answer, cut short with
- * an ellipsis when the notice was too long, and neither part is the run's question.
+ * The question alone: the inbox notice opens with the asking run's title and the lead-in, and ends
+ * with the runtime's hint on how to answer, cut short with an ellipsis when the notice was too long.
+ * None of those is the run's question, and the wait already names its workflow, resume and subject.
  */
 export function waitQuestion(text: string | undefined): string | null {
   if (text === undefined) return null;
-  if (text.endsWith(' ' + WAIT_QUESTION_HINT)) return clean(text.slice(0, -(WAIT_QUESTION_HINT.length + 1)));
+  return clean(withoutLead(withoutHint(text)));
+}
+
+function withoutHint(text: string): string {
+  if (text.endsWith(' ' + WAIT_QUESTION_HINT)) return text.slice(0, -(WAIT_QUESTION_HINT.length + 1));
   if (text.endsWith('…')) {
     const body = text.slice(0, -1);
     for (let length = WAIT_QUESTION_HINT.length - 1; length > 0; length -= 1) {
       const cut = ' ' + WAIT_QUESTION_HINT.slice(0, length);
-      if (body.endsWith(cut)) return clean(body.slice(0, -cut.length));
+      if (body.endsWith(cut)) return body.slice(0, -cut.length);
     }
   }
-  return clean(text);
+  return text;
+}
+
+function withoutLead(text: string): string {
+  const at = text.indexOf(WAIT_QUESTION_LEAD);
+  return at === -1 ? text : text.slice(at + WAIT_QUESTION_LEAD.length);
 }
 
 function manifestHosts(manifest: Manifest): string[] {

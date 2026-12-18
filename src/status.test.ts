@@ -11,7 +11,7 @@ import { enqueue, JobStore, type JobRecord } from './jobs.ts';
 import { CLI_ENTRY } from './launch.ts';
 import { requestPause } from './pause.ts';
 import { PROVIDER_COOLDOWNS } from './provider-quota.ts';
-import { ROOT_INBOX_COLLECTION, WAIT_QUESTION_HINT } from './root.ts';
+import { ROOT_INBOX_COLLECTION, WAIT_QUESTION_HINT, waitNotice } from './root.ts';
 import { EXTRA_SLOTS_COLLECTION, type ExtraSlot } from './slots.ts';
 import { allStatusText, buildStatus, serviceProjects, statusText, STATUS_LIMITS, waitQuestion, type ProjectError, type StatusSnapshot } from './status.ts';
 import { createTestProject, type TestProject } from './test-support/project.ts';
@@ -82,7 +82,7 @@ test('running jobs, questions, blocked runs, failures, cooldowns, hosts and run 
   }));
   await docs.replace(HOST_ACTIVITY_COLLECTION, 'h1', { host: 'h1', at: ago(MIN), runs: [{ job: 'j-run', operation: 'work', subject: 'item-1', status: 'blocked', last: 'Allow the edit? token=abc123' }] });
   const wait = await new WaitStore(docs).open('demo', 'demo', 'j-ask', 1, { on: 'answer', subject: 'item-3', resume: 'answered', input: { hidden: secret } });
-  await docs.create(ROOT_INBOX_COLLECTION, 'q:j-ask:1', { text: 'demo/ask item-3 asks the person: which file? ' + WAIT_QUESTION_HINT, createdAt: ago(MIN) });
+  await docs.create(ROOT_INBOX_COLLECTION, 'q:j-ask:1', { text: waitNotice('item-3 op:ask', 'which file?'), createdAt: ago(MIN) });
   await docs.create(ROOT_INBOX_COLLECTION, 'other', { text: 'delivered', createdAt: ago(MIN), deliveredAt: ago(MIN) });
   for (let index = 0; index < STATUS_LIMITS.failures + 2; index += 1) {
     await docs.create('jobs', 'j-f' + index, job('j-f' + index, { status: 'failed', run: { attempt: 1, host: 'h1', runDir: '/tmp/r', startedAt: ago((index + 2) * MIN), placement: { kind: 'headless' } },
@@ -100,7 +100,7 @@ test('running jobs, questions, blocked runs, failures, cooldowns, hosts and run 
 
   const status = await buildStatus(p.manifest, docs, { now: NOW, host: 'h1' });
   assert.deepEqual(status.slots[0]?.job, { id: 'j-run', workflow: 'demo', operation: 'work', subject: 'item-1', provider: 'claude', startedAt: ago(10 * MIN), status: 'running', agent: 'blocked', lastMessage: 'Allow the edit? token=[redacted]' });
-  assert.deepEqual(status.attention.waits, { count: 1, items: [{ id: wait.id, workflow: 'demo', resume: 'answered', subject: 'item-3', createdAt: wait.createdAt, question: 'demo/ask item-3 asks the person: which file?' }] });
+  assert.deepEqual(status.attention.waits, { count: 1, items: [{ id: wait.id, workflow: 'demo', resume: 'answered', subject: 'item-3', createdAt: wait.createdAt, question: 'which file?' }] });
   assert.deepEqual(status.attention.blocked.map((b) => [b.id, b.host]), [['j-run', 'h1']]);
   assert.equal(status.failures.lastDay, STATUS_LIMITS.failures + 2);
   assert.equal(status.failures.recent.length, STATUS_LIMITS.failures);
@@ -201,10 +201,13 @@ test('the monitor reads as running on events, also before it ran once', async ()
   assert.ok(!text.includes('never'));
 });
 
-test('a wait question is the question alone, without the runtime hint, also when the notice was cut short', () => {
-  assert.equal(waitQuestion('demo/ask item-1 asks the person: which file? ' + WAIT_QUESTION_HINT), 'demo/ask item-1 asks the person: which file?');
-  assert.equal(waitQuestion('demo/ask item-1 asks the person: which file? ' + WAIT_QUESTION_HINT.slice(0, 12) + '…'), 'demo/ask item-1 asks the person: which file?');
-  assert.equal(waitQuestion('demo/ask item-1 asks the person: a long question cut…'), 'demo/ask item-1 asks the person: a long question cut…');
+test('a wait question is the question alone, without the asking run and the runtime hint, also when the notice was cut short', () => {
+  const notice = waitNotice('item-1 op:ask', 'which file?');
+  assert.equal(waitQuestion(notice), 'which file?');
+  assert.equal(waitQuestion(waitNotice('op:ask', 'which file?')), 'which file?');
+  assert.equal(waitQuestion(notice.slice(0, notice.length - WAIT_QUESTION_HINT.length + 12) + '…'), 'which file?');
+  assert.equal(waitQuestion('item-1 op:ask asks the person: a long question cut…'), 'a long question cut…');
+  assert.equal(waitQuestion('a notice in no known shape'), 'a notice in no known shape');
   assert.equal(waitQuestion(undefined), null);
 });
 
