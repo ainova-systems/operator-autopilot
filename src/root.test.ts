@@ -131,6 +131,26 @@ test('the communication session is started once, kept while it runs, and resumed
   }
 });
 
+test('a communication session found running gets its tab title once, however many passes find it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
+  try {
+    const manifest = manifestIn(dir);
+    const docs = createFileBackend(join(dir, '.state'), manifest.state.namespace).docs;
+    // Started by `operator init`, whose process ended before its terminal's tab could be named.
+    await docs.create<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication', { host: 'host-a', workspaceId: 'w9', tabId: 't4', paneId: 'p4', sessionId: 's1', startedAt: new Date().toISOString() });
+    const titles: string[] = [];
+    const herdr = { ...fakeHerdr(), setTitle: async (paneId: string, title: string) => { titles.push(`${paneId} ${title}`); } };
+    const deps = { manifest, docs, herdr, host: 'host-a', log };
+    assert.equal((await ensureCommunication(deps)).action, 'running');
+    assert.equal((await ensureCommunication(deps)).action, 'running');
+    assert.deepEqual(titles, ['p4 operator: root'], 'named once by the first pass that finds it, not again on every pass');
+    const refusing = { ...herdr, setTitle: async () => { throw new Error('refused'); } };
+    assert.equal((await ensureCommunication({ ...deps, herdr: refusing })).action, 'running', 'a refused title costs the session nothing');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('notices reach the communication session once it has been idle a minute, once each', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
   try {

@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - `operator status` names the host a slot runs on when the manifest names no hosts, shows an open wait's question alone, without the asking run's title or the runtime's answering hint, reads the monitor as running on events instead of as never run, and gives a failed `--all` entry `project` as `{ name }` like every other entry, as docs/status.md describes.
+- Fixed `terminal: hc`: each Herdr App tab the runtime opens - a run, the root and monitor sessions - now carries the runtime's title (`item-1 op:plan`, `operator: root`) instead of its position, and a name a person gave the tab is never replaced.
 
 ## [0.19.0] - 2026-12-18
 
