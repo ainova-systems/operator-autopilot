@@ -121,6 +121,24 @@ workflows:
   });
 });
 
+test('a claude agent placed in a tab is a warning, since nobody can talk to it; interactive, headless and the monitor are not', () => {
+  const { manifest, warnings } = parseManifest(`
+contract: 1
+project: demo
+herdr: { workspace: demo }
+root: {}
+workflows:
+  w:
+    operations:
+      watched: { kind: agent, engine: claude, prompt: 'Do {subject}', placement: herdr }
+      quiet: { kind: agent, engine: claude, prompt: 'Do {subject}' }
+      steered: { kind: interactive, engine: claude, prompt: 'Do {subject}', placement: herdr }
+      checked: { kind: agent, engine: command, command: 'true', placement: herdr }
+`, '/repo/operator.yaml');
+  assert.equal(manifest.workflows.get('root')?.operations.get('monitor')?.placement, 'herdr', 'the runtime\'s own monitor is a claude agent in a tab');
+  assert.deepEqual(warnings, ['workflows.w.operations.watched: kind agent with engine claude in a herdr tab shows claude -p output nobody can talk to; use kind: interactive for work a person should steer']);
+});
+
 test('notify defaults to an agent\'s questions and failures, and takes only result statuses', () => {
   const text = (notify: string): string => `
 contract: 1

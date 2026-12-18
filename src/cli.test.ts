@@ -70,6 +70,25 @@ async function waitFor(store: JobStore, predicate: (jobs: JobRecord[]) => boolea
   throw new Error('condition not reached');
 }
 
+test('a claude agent placed in a tab is warned about by validate and at daemon start, and is no error', async () => {
+  const p = await createTestProject({ extraOperations: "      watched:  { kind: agent, engine: claude, prompt: 'Do {subject}', placement: herdr }" });
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  const warning = /^warning: workflows\.demo\.operations\.watched: kind agent with engine claude in a herdr tab shows claude -p output nobody can talk to; use kind: interactive for work a person should steer$/m;
+  const validated = await cli(['validate', '--manifest', manifest, '--offline']);
+  assert.equal(validated.code, 0, validated.stderr + validated.stdout);
+  assert.match(validated.stdout + validated.stderr, warning);
+  const child = spawn(process.execPath, [CLI_ENTRY, 'run', '--dry-run', '--manifest', manifest], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  children.push(child);
+  let stderr = '';
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no warning at daemon start: ${stderr}`)), 20_000);
+    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); if (warning.test(stderr)) { clearTimeout(timer); resolve(); } });
+  });
+  child.kill('SIGTERM');
+  await new Promise((resolve) => child.once('exit', resolve));
+});
+
 test('kill -9 of the daemon mid-job: the restart adopts the run and launches nothing twice', async () => {
   const p = await createTestProject();
   projects.push(p);

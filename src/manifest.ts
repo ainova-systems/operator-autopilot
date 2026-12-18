@@ -445,6 +445,8 @@ function readOperation(reader: Reader, name: string, value: unknown, path: strin
   if (tabs === 'per-subject' && placement !== 'herdr') reader.problem(`${path}.tabs`, 'a per-subject tab is a herdr tab; the placement is headless');
   if (tabs === 'per-subject' && value['keepTab'] !== undefined) reader.problem(`${path}.keepTab`, 'a per-subject tab stays open until its subject ends; keepTab applies to per-job tabs');
   if (kind === 'interactive' && placement === 'headless') reader.problem(`${path}.placement`, 'an interactive operation needs a terminal placement (herdr); without one reachable it runs as an agent');
+  // Only the project's operations are read here; the root sessions' monitor is the runtime's own unattended run.
+  if (kind === 'agent' && engine === 'claude' && placement === 'herdr') reader.warnings.push(`${path}: kind agent with engine claude in a herdr tab shows claude -p output nobody can talk to; use kind: interactive for work a person should steer`);
   const notify = value['notify'] ?? DEFAULT_NOTIFY[kind];
   if (!Array.isArray(notify) || notify.some((status) => !RESULT_STATUSES.includes(status as ResultStatus))) reader.problem(`${path}.notify`, `expected a list of result statuses (${RESULT_STATUSES.join(', ')})`);
   const env = reader.object(value, 'env', path);

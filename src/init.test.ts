@@ -83,6 +83,9 @@ test('the starter is written once, parses, and runs its tasks in managed worktre
     assert.match(readFileSync(join(repo, 'operator.yaml'), 'utf8'), /^# No base: .*\n# Name the branch work integrates into, such as base: main/m);
     assert.equal(manifest.rootSessions?.instructions, join(repo, 'operator', 'root.md'));
     assert.ok(manifest.workflows.get('root')?.operations.has('monitor'));
+    const work = manifest.workflows.get('tasks')?.operations.get('work');
+    assert.equal(work?.kind, 'interactive', 'a task runs as a session the person can steer in its tab');
+    assert.equal(work?.placement, 'herdr');
     const pool = manifest.pools.get('slot');
     assert.equal(pool?.kind, 'workspaces');
     if (pool?.kind === 'workspaces') assert.deepEqual(pool.members.map((member) => [member.name, member.cwd, member.herdr, Boolean(member.worktree)]), [['w1', join(dir, 'acme-w1'), 'acme', true], ['w2', join(dir, 'acme-w2'), 'acme', true]]);

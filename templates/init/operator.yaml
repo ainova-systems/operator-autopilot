@@ -27,8 +27,9 @@ workflows:
     operations:
       # Finds the work and asks for it; never does it. One pass at a time.
       discover: { kind: script, command: node operator/discover.mjs, timeout: 2m, exclusive: true }
+      # interactive: a Claude session in the slot's tab the person can ask and redirect while it works.
       work:
-        kind: agent
+        kind: interactive
         engine: claude
         pool: slot
         placement: herdr
