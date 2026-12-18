@@ -13,7 +13,9 @@ project: acme-web
 # Each host's service reads AINOFLOW_API_KEY from its own private file; OPERATOR_HOST names the host.
 envFile: ~/.config/operator/acme-web.env
 envKeys: [AINOFLOW_API_KEY]
-# The state namespace defaults to op-acme-web, shared by both hosts: one job queue, one set of waits.
+# State lives in Ainoflow, shared by both hosts (file state stays on one host); its namespace defaults
+# to op-acme-web: one job queue, one set of waits.
+state: { provider: ainoflow }
 pools:
   # Six delivery slots, b1-b3 and c1-c3: a pull request keeps its slot from intake to merge. Each is a
   # locked git worktree of that host's main checkout, shown in its own herdr workspace.

@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - `operator init` writes the `work` operation as `kind: interactive`, a Claude session in the slot's tab the person can question and redirect, and the root's setup task and the setup prompts explain the operation kinds; `operator validate`, the daemon at start and every command that reads the manifest warn about a Claude `agent` operation with `placement: herdr`, whose tab nobody can talk to.
+- The `minimal` and `team` example manifests name `state.provider: ainoflow`, without which `operator validate` refused them, and the team example runs every Claude phase it places in a tab as `kind: interactive`.
 
 ## [0.19.0] - 2026-12-18
 
