@@ -68,6 +68,8 @@ export interface Herdr {
    * session included. Undefined when this herdr does not say.
    */
   atShell(paneId: string): Promise<boolean | undefined>;
+  /** What the agent waits on, in its own words (`permission: trust this folder`); undefined when the terminal does not say. */
+  agentDetail?(paneId: string): Promise<string | undefined>;
   notify(title: string, body: string): Promise<void>;
 }
 

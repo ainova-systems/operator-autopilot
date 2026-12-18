@@ -15,6 +15,7 @@ import { fireTrigger } from './triggers.ts';
 import { parseManifest } from './manifest.ts';
 import { Daemon } from './daemon.ts';
 import { clearPause, readPause, requestPause } from './pause.ts';
+import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
 
 const VALID_ON_SUBJECT = `
 contract: 1
@@ -1043,6 +1044,46 @@ test('an idle interactive session without a result is nudged twice, then the own
   for (let i = 0; i < 5; i += 1) { await daemon.poll(); await sleep(500); }
   assert.equal(typed.length, 2);
   assert.equal(notes.filter((note) => note.includes('is idle')).length, 1);
+  await writeFile(join(p.data, 'release'), '1');
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
+});
+
+test('each time a session becomes blocked, the root inbox hears what it asks, once per episode, and the terminal is told too', async () => {
+  const p = await project({ topLevel: 'root: { monitor: false }', extraOperations: '      idle:     { kind: interactive, engine: command, command: node scripts/idle.mjs, placement: herdr, timeout: 5m }' });
+  await writeFile(join(p.root, 'scripts', 'idle.mjs'), [
+    "import { existsSync } from 'node:fs';",
+    "import { join } from 'node:path';",
+    "import { dataDir, describeIfAsked, writeResult } from './lib.mjs';",
+    'describeIfAsked();',
+    "const release = join(dataDir(), 'release');",
+    "const timer = setInterval(() => { if (existsSync(release)) { writeResult({ status: 'done', message: 'released' }); clearInterval(timer); } }, 100);",
+  ].join('\n'));
+  const notes: string[] = [];
+  const base = hostingHerdr(notes);
+  let status = 'blocked';
+  let detail = 'permission: trust this folder';
+  const daemon = p.daemon({ herdr: {
+    ...base,
+    agentStatus: async () => status,
+    agentDetail: async () => detail,
+    // Only the run's wrapper starts; the communication session's start line is not run here.
+    runInPane: async (pane, command) => { if (command.includes('job-exec')) await base.runInPane(pane, command); },
+  } });
+  const notices = async (): Promise<string[]> => (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).map((item) => item.value.text).filter((text) => text.includes('is blocked')).sort();
+  await daemon.acquireLeader();
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: 'blocked-1', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await notices()).length === 1, 30_000);
+  for (let i = 0; i < 3; i += 1) await daemon.poll();
+  assert.equal((await notices()).length, 1, 'one episode is one notice, however many polls see it');
+  assert.match((await notices())[0] ?? '', /pr-9 op:idle is blocked: it asks: permission: trust this folder; its session waits in pane wT:p1/);
+  status = 'working';
+  await daemon.poll();
+  status = 'blocked';
+  detail = 'question: which branch?';
+  await pollUntil(daemon, async () => (await notices()).length === 2, 30_000);
+  assert.match((await notices()).join('\n'), /it asks: question: which branch\?/);
+  assert.equal(notes.filter((note) => note.includes('is blocked')).length, 2);
+  status = 'done';
   await writeFile(join(p.data, 'release'), '1');
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
 });

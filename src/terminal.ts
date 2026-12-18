@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { createHc, listHcPanes } from './hc.ts';
 import { createHerdr, listHerdrPanes, type Herdr, type HerdrPane } from './herdr.ts';
 
@@ -13,12 +15,14 @@ export function createTerminal(kind: TerminalKind, project: string): Herdr {
   return kind === 'hc' ? createHc(project) : createHerdr();
 }
 
-/**
- * Every pane each terminal shows on this host, read-only; undefined only when none answers. A
- * directory is read without a manifest, so both are asked.
- */
-export async function listTerminalPanes(): Promise<HerdrPane[] | undefined> {
-  const answers = await Promise.all([listHerdrPanes().catch(() => undefined), listHcPanes().catch(() => undefined)]);
-  const found = answers.filter((panes): panes is HerdrPane[] => panes !== undefined);
-  return found.length === 0 ? undefined : found.flat();
+/** The terminals whose command is on this host's PATH, in the order `init` offers them (hc first). */
+export function installedTerminals(path: string | undefined = process.env['PATH']): TerminalKind[] {
+  const dirs = (path ?? '').split(delimiter).filter(Boolean);
+  const order: TerminalKind[] = ['hc', 'herdr'];
+  return order.filter((kind) => dirs.some((dir) => existsSync(join(dir, kind))));
+}
+
+/** Every pane the named terminal shows on this host, read-only; undefined when it does not answer. */
+export async function listTerminalPanes(kind: TerminalKind): Promise<HerdrPane[] | undefined> {
+  return (kind === 'hc' ? listHcPanes() : listHerdrPanes()).catch(() => undefined);
 }

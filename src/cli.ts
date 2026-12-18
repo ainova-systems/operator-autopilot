@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
 import { basename, join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { CLAIMS_COLLECTION, isStateKey, liveClaims, releaseClaim, renewClaim, showClaim, takeClaim, type ClaimResult } from './claims.ts';
@@ -12,7 +13,7 @@ import { loadEnvFile } from './env.ts';
 import { OperatorError } from './errors.ts';
 import { HEALTH_EPISODES_COLLECTION, healthLine, HOST_HEALTH_COLLECTION, isHealthRecord, type HealthEpisode } from './health.ts';
 import { readActivity } from './activity.ts';
-import { createTerminal, listTerminalPanes, TERMINAL_NAMES, TERMINALS, type TerminalKind } from './terminal.ts';
+import { createTerminal, installedTerminals, listTerminalPanes, TERMINAL_NAMES, TERMINALS, type TerminalKind } from './terminal.ts';
 import { runJobExec } from './job-exec.ts';
 import { enqueue, JobStore, type JobStatus } from './jobs.ts';
 import { createLogger, errorText, type LogLevel } from './log.ts';
@@ -340,9 +341,10 @@ async function commandActivity(values: Values, rest: string[]): Promise<number> 
     ].join('\n') || 'no host has recorded its activity in the last 10 minutes');
     return 0;
   }
-  const activity = await readActivity(rest[0] ?? process.cwd(), { panes: () => listTerminalPanes(), env: process.env });
+  const kind = activityTerminal(values);
+  const activity = await readActivity(rest[0] ?? process.cwd(), { panes: async () => (kind ? listTerminalPanes(kind) : undefined), env: process.env });
   print(values, activity, () => [
-    `${activity.dir}: ${activity.live === null ? 'live unknown (neither herdr nor hc reachable)' : activity.live ? 'live' : 'not live'}${activity.lastActivityAt ? `, last session write ${activity.lastActivityAt}` : ', no Claude session'}`,
+    `${activity.dir}: ${activity.live === null ? `live unknown (${kind ? `${TERMINAL_NAMES[kind]} not reachable` : 'no manifest names the terminal, and not exactly one is installed'})` : activity.live ? 'live' : 'not live'}${activity.lastActivityAt ? `, last session write ${activity.lastActivityAt}` : ', no Claude session'}`,
     ...activity.panes.map((p) => `pane ${p.pane}  ${p.agent ?? '-'}  ${p.status ?? '-'}  session ${p.session ?? '-'}  ${p.title ?? ''}`.trimEnd()),
     ...(activity.lastMessage ? ['last message:', activity.lastMessage] : []),
   ].join('\n'));
@@ -421,6 +423,46 @@ async function commandCooldown(values: Values, positionals: string[]): Promise<n
 }
 
 /**
+ * The terminal `activity` reads: the one the manifest names (`--manifest`, `$OPERATOR_MANIFEST`, which
+ * every run has, or ./operator.yaml), else the one terminal installed here. With no manifest and none
+ * or both installed it reads none: the sessions in the directory still answer, and whether one is
+ * live reads unknown rather than a guess between two terminals.
+ */
+function activityTerminal(values: Values): TerminalKind | undefined {
+  if (values.manifest !== undefined || process.env['OPERATOR_MANIFEST'] !== undefined || existsSync(manifestPath(undefined))) return load(values).terminal;
+  const installed = installedTerminals();
+  return installed.length === 1 ? installed[0] : undefined;
+}
+
+/**
+ * The terminal `init` sets up: --terminal, else the one an existing operator.yaml names, else the one
+ * installed here; with both installed, the person picks (hc offered first), and a run without a
+ * terminal to ask in must say --terminal.
+ */
+async function initTerminal(values: Values, named: TerminalKind | undefined): Promise<TerminalKind> {
+  if (values.terminal !== undefined) {
+    if (!(TERMINALS as readonly string[]).includes(values.terminal)) throw new UsageError(`--terminal expects ${TERMINALS.join(' or ')}`);
+    return values.terminal as TerminalKind;
+  }
+  if (named) return named;
+  const installed = installedTerminals();
+  if (installed.length === 1 && installed[0]) return installed[0];
+  // None installed: the preflight names hc's install, the default for a new project.
+  if (installed.length === 0) return 'hc';
+  if (!process.stdin.isTTY || values.json) throw new UsageError('both hc and herdr are installed: choose one with --terminal hc or --terminal herdr');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    for (;;) {
+      const answer = (await rl.question('Both Herdr Core (hc) and herdr are installed. Which one shows this project\'s sessions? [hc/herdr] (hc): ')).trim().toLowerCase();
+      if (answer === '' || answer === 'hc') return 'hc';
+      if (answer === 'herdr') return 'herdr';
+    }
+  } finally {
+    rl.close();
+  }
+}
+
+/**
  * Sets up the checkout in the current directory: the preflight, then the starter files that do not
  * exist yet, then the communication session with the setup as its first message. Safe to repeat.
  */
@@ -431,11 +473,9 @@ async function commandInit(values: Values): Promise<number> {
   const state = values.state ?? 'file';
   if (state !== 'file' && state !== 'ainoflow') throw new UsageError('--state expects file or ainoflow');
   // A manifest that exists already keeps its terminal unless --terminal says otherwise.
-  let named: string | undefined;
+  let named: TerminalKind | undefined;
   try { named = existsSync(join(dir, 'operator.yaml')) ? load({ ...values, manifest: join(dir, 'operator.yaml') }).terminal : undefined; } catch { named = undefined; }
-  const terminal = values.terminal ?? named ?? 'hc';
-  if (!(TERMINALS as readonly string[]).includes(terminal)) throw new UsageError(`--terminal expects ${TERMINALS.join(' or ')}`);
-  const kind = terminal as TerminalKind;
+  const kind = await initTerminal(values, named);
   const herdr = createTerminal(kind, project);
   // The credentials file exists before the person is asked to put the key in it, private and empty.
   const credentials = state === 'ainoflow' && ensureCredentialsFile(project) ? credentialsFileFor(project) : undefined;

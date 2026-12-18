@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { OperatorError } from './errors.ts';
 import { HerdrRefusal, type Herdr, type HerdrPane, type HerdrTab } from './herdr.ts';
@@ -10,6 +11,19 @@ export type HcExec = (args: string[], timeoutMs?: number) => Promise<string>;
 
 /** Labels the runtime puts on every terminal it starts, so `hc ls --label operator.project=<project>` lists them. */
 export const HC_LABELS = { project: 'operator.project', workspace: 'operator.workspace', title: 'operator.title' } as const;
+
+/**
+ * The labels Herdr App reads: a terminal with `herdr.space=<id>` shows in that space of the App, and
+ * `herdr.tab=<id>` places it in that tab. An id the App does not know becomes a new space or tab, which
+ * the App names itself (a space after its first terminal's folder). A terminal without them stays hidden.
+ */
+export const APP_LABELS = { space: 'herdr.space', tab: 'herdr.tab' } as const;
+
+/** The Core document where Herdr App keeps each machine's spaces and tabs; the runtime only reads it. */
+const APP_LAYOUT_DOC = 'herdr-app';
+
+/** Reads one Core document's value, or undefined when Core does not answer or holds none. */
+export type HcDocReader = (name: string) => Promise<unknown>;
 
 /** `hc send` waits up to a minute for a person's unsent draft in the terminal before it types. */
 const SEND_TIMEOUT_MS = 90_000;
@@ -51,7 +65,7 @@ interface HcTerminal {
   title?: string;
   labels?: Record<string, string>;
   foreground?: { pid?: number; cwd?: string; name?: string } | null;
-  status?: { state?: string; app?: string } | null;
+  status?: { state?: string; app?: string; kind?: string; msg?: string } | null;
 }
 
 function parse(stdout: string, command: string): Record<string, unknown> {
@@ -75,14 +89,65 @@ export function hcStatus(terminal: HcTerminal): string {
   return word === 'error' ? 'blocked' : word;
 }
 
+/** Asks Core for one document over `hc connect`, the protocol the App itself speaks; undefined on any failure. */
+export const defaultHcDocReader: HcDocReader = (name) => new Promise((resolve) => {
+  let child: ReturnType<typeof spawn>;
+  try { child = spawn('hc', ['connect'], { stdio: ['pipe', 'pipe', 'ignore'] }); } catch { resolve(undefined); return; }
+  let buffer = '';
+  let settled = false;
+  const finish = (value: unknown): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    child.kill();
+    resolve(value);
+  };
+  const timer = setTimeout(() => finish(undefined), 5_000);
+  child.on('error', () => finish(undefined));
+  child.on('close', () => finish(undefined));
+  child.stdout?.on('data', (chunk: Buffer) => {
+    buffer += chunk.toString('utf8');
+    for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
+      const line = buffer.slice(0, end);
+      buffer = buffer.slice(end + 1);
+      try {
+        const reply = JSON.parse(line) as { id?: unknown; result?: { value?: unknown } };
+        if (reply.id === 1) finish(reply.result?.value);
+      } catch { /* not a reply line */ }
+    }
+  });
+  child.stdin?.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'doc.get', params: { name } })}\n`);
+});
+
+/**
+ * The App space a workspace's terminals go to: the space the person named after the workspace when
+ * there is one, else a space of the runtime's own, the same id for the same project and workspace on
+ * every start, which the App creates on first sight.
+ */
+export function appSpace(layout: unknown, project: string, workspace: string): string {
+  const spaces = (layout as { spaces?: unknown } | undefined)?.spaces;
+  if (Array.isArray(spaces)) {
+    for (const space of spaces as { id?: unknown; name?: unknown }[]) {
+      if (typeof space.id === 'string' && space.id && space.name === workspace) return space.id;
+    }
+  }
+  return `sp${createHash('sha256').update(`operator:${project}:${workspace}`).digest('hex').slice(0, 32)}`;
+}
+
 /**
  * Herdr Core (`hc`) behind the same calls as herdr. Core has no workspaces or tabs: a terminal is both,
  * its address (`t7`) stands for tab and pane, and the workspace is a label. Each terminal starts as the
  * machine's shell, so the wrapper and every typed line run as they do in a herdr pane. Core does not
  * name an agent's session, so `agentSession` answers nothing and a retry never takes a busy terminal
- * over; it has no notifications, so `notify` does nothing and the runtime's WARN line is what remains.
+ * over.
+ *
+ * Every terminal carries Herdr App's labels, so it shows in the App as a tab of the workspace's space,
+ * where a person watches it, types into it and gets the App's own alerts when its agent is done or
+ * blocked; `notify` therefore adds nothing here, and what needs the person also goes to the root inbox.
+ * Each is started with `--keep`: a terminal lost to a restart comes back at the same address with a
+ * shell in its folder, where the runtime resumes its session as it does in a herdr pane.
  */
-export function createHc(project: string, exec: HcExec = defaultHcExec): Herdr {
+export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc: HcDocReader = defaultHcDocReader): Herdr {
   const get = async (address: string): Promise<HcTerminal> => {
     const terminal = parse(await exec(['get', address]), 'get') as unknown as HcTerminal;
     // A finished terminal is gone for the runtime: nothing runs in it any more.
@@ -90,8 +155,10 @@ export function createHc(project: string, exec: HcExec = defaultHcExec): Herdr {
     return terminal;
   };
   const open = async (workspace: string, cwd: string, label: string): Promise<HerdrTab> => {
-    const created = parse(await exec(['run', '--bg', '--no-parent', '--no-notify', '--outlive-parent', '--cwd', cwd,
-      '--label', `${HC_LABELS.project}=${project}`, '--label', `${HC_LABELS.workspace}=${workspace}`, '--label', `${HC_LABELS.title}=${label}`, '--label', `where=${workspace} / ${label}`]), 'run');
+    const space = appSpace(await readDoc(APP_LAYOUT_DOC).catch(() => undefined), project, workspace);
+    const tab = `tb${randomBytes(16).toString('hex')}`;
+    const created = parse(await exec(['run', '--bg', '--no-parent', '--no-notify', '--outlive-parent', '--keep', '--cwd', cwd,
+      '--label', `${APP_LABELS.space}=${space}`, '--label', `${APP_LABELS.tab}=${tab}`, '--label', `${HC_LABELS.project}=${project}`, '--label', `${HC_LABELS.workspace}=${workspace}`, '--label', `${HC_LABELS.title}=${label}`, '--label', `where=${workspace} / ${label}`]), 'run');
     const address = created['address'];
     if (typeof address !== 'string' || !address) throw new OperatorError('HERDR_PROTOCOL', 'hc run returned no terminal address');
     return { tabId: address, paneId: address, workspaceId: workspace };
@@ -131,6 +198,11 @@ export function createHc(project: string, exec: HcExec = defaultHcExec): Herdr {
     async agentStatus(paneId: string): Promise<string | undefined> {
       return hcStatus(await get(paneId));
     },
+    async agentDetail(paneId: string): Promise<string | undefined> {
+      const status = (await get(paneId)).status;
+      const detail = [status?.kind, status?.msg].filter((part): part is string => typeof part === 'string' && part !== '').join(': ');
+      return detail || undefined;
+    },
     async agentSession(): Promise<string | undefined> {
       return undefined;
     },
@@ -141,7 +213,7 @@ export function createHc(project: string, exec: HcExec = defaultHcExec): Herdr {
       return foreground === terminal.pid;
     },
     async notify(): Promise<void> {
-      // Core has no notifications; the runtime has logged the reason as a WARN line already.
+      // Herdr App alerts the person itself from the agent's own status; the root inbox carries the rest.
     },
   };
 }

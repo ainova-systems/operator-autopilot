@@ -24,16 +24,17 @@ The quickest way, on a host with Herdr Core (`hc`) and Claude Code: install the 
 
 ```bash
 operator init            # --project <name> when the directory name is not the project's name;
-                         # --terminal herdr to use herdr tabs instead of Herdr Core terminals
+                         # --terminal hc|herdr when both are installed and no terminal should ask
 ```
 
 It checks what the project needs and names whatever is missing (git, Herdr Core or herdr, Claude Code, the state
 key in `~/.config/operator/<project>.credentials` when the state is in Ainoflow; Codex and intelligence are reported, not required), writes
 a starter where none exists - `operator.yaml`, a file-based discovery `operator/discover.mjs`, the
 root's instructions `operator/root.md` and a `tasks/` folder - and starts the communication session
-in a Herdr Core terminal labelled with the project (with `terminal: herdr`, in the herdr workspace
-named after the project), with fitting the workflow to the repository as its first task. Open Herdr
-App, or `hc attach`, and continue there. It is safe to run again: it never overwrites a file.
+in the terminal installed on the host - asking which when both Herdr Core and herdr are: a Herdr Core
+terminal Herdr App shows in the project's space, or a tab of the herdr workspace named after the
+project - with fitting the workflow to the repository as its first task. Open Herdr App (or herdr)
+and continue there. It is safe to run again: it never overwrites a file.
 
 Claude Code asks once per folder whether to trust it, and a run in a folder it does not trust waits
 on that question. `operator init` names the root and slot folders it does not trust yet and the
@@ -246,9 +247,11 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   daemon recorded without its pane closes as before.
 - **Notifications.** `notify` lists the final result statuses that raise an owner notification
   (default `needs-input` and `failed` for agent and interactive operations, none for scripts); a
-  scheduled retry is not final.
+  scheduled retry is not final. With root sessions, everything that waits on a person also reaches
+  the communication session, from any host (manifest reference, `terminal`).
 - **herdr.** `placement: herdr` opens a tab of the runtime's own in the target workspace and runs the
-  wrapper there. Screen state is only a hint; a `blocked` agent raises a notification and is never
+  wrapper there. Screen state is only a hint; a `blocked` agent raises a notification, and a notice
+  in the communication session with what it asks, each time it becomes blocked, and is never
   answered by the runtime. An interactive session whose pane reads `done` or `idle` for
   `runtime.idleNudge` (default 20m, `off` to disable) without a result is asked, in the session, to
   write its result or say what it waits for; after two such nudges the owner is notified once. A

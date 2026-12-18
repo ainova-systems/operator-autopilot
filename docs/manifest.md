@@ -62,18 +62,31 @@ Where the runtime keeps jobs, waits, leases and claims.
 ## terminal
 
 `terminal` picks the program that holds every run with `placement: herdr` and the root sessions; one
-line switches a project, and a manifest without it keeps herdr. `operator init` writes `terminal: hc`.
+line switches a project, and a manifest without it keeps herdr. `operator init` writes the one
+installed on the host, asks which when both are (offering `hc`), and takes `--terminal` to decide.
 
 - `herdr` - [herdr](https://herdr.dev), the terminal multiplexer: each run opens a tab in a herdr workspace.
-- `hc` - Herdr Core, the terminal runtime Herdr App shows: each run opens a terminal of its own, which
-  `hc ls`, `hc attach` and Herdr App show. Core has no workspaces, so `herdr.workspace` and a member's
-  `herdr` become a label, `operator.workspace`, and `herdr.workspace` defaults to the project. Every such
-  terminal carries `operator.project=<project>` and `operator.title=<the run>`; the runtime touches only
-  the terminals it recorded starting. The status is the agent's own report (OSC 7501); `error` counts as
-  `blocked`, and a terminal that reports nothing - a shell - as `unknown`. Core names no agent session,
-  so the retry of an interrupted run never takes over a terminal that is still busy: it waits, as it
-  does with a herdr that does not say. Core has no notifications: where herdr would show one, the WARN
-  line in the daemon's log is what remains.
+- `hc` - Herdr Core, the terminal runtime under Herdr App: each run opens a terminal of its own, shown
+  in Herdr App as a tab, where a person watches it, types into it and gets the App's alerts when its
+  agent is done or blocked. The terminals of a workspace (`herdr.workspace`, default the project, or a
+  member's `herdr`) go to the App space named after it, and to a space of the runtime's own when the
+  App has none by that name; the App names that space after the folder and each tab after its agent's
+  title. Every terminal carries `operator.project=<project>` and `operator.title=<the run>`, and the
+  runtime touches only the terminals it recorded starting. Each is kept (`hc run --keep`): after a
+  restart it is back at the same address with a shell in its folder, and the runtime resumes the
+  session there as it does in a herdr pane - the root session with its conversation, a run by its
+  retry. The status is the agent's own report (OSC 7501); `error` counts as `blocked`, and a
+  terminal that reports nothing - a shell - as `unknown`. Core names no agent session, so the retry
+  of an interrupted run never takes over a terminal that is still busy: it waits, as it does with a
+  herdr that does not say.
+
+Whichever terminal it is, what needs a person reaches the communication session too, when the
+project has root sessions: a run whose agent is blocked (with what it asks, when the terminal says),
+an interactive session still idle without a result after its nudges, a tab whose next run has waited
+past `runtime.idleNudge`, a quota continuation that needs a person, a failure when no monitor looks
+at it first, and a full pause. A daemon on any host leaves the notice in the shared root inbox; the
+primary host types it into the session, and one the inbox could not take is posted again on a later
+poll.
 
 ## herdr
 

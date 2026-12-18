@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { createHc, hcRefusal, hcStatus, listHcPanes, type HcExec } from './hc.ts';
+import { appSpace, createHc, hcRefusal, hcStatus, listHcPanes, type HcExec } from './hc.ts';
 import { HerdrRefusal } from './herdr.ts';
 
 const terminal = (fields: Record<string, unknown>): string => JSON.stringify({ address: 't7', state: 'live', pid: 100, cwd: '/repo', labels: { 'operator.workspace': 'demo' }, foreground: { pid: 100, cwd: '/repo' }, status: null, ...fields });
 
-test('the hc adapter starts a labelled shell terminal of its own and types the wrapper into it', async () => {
+test('the hc adapter starts a kept shell terminal Herdr App shows, in the space named after its workspace, and types the wrapper into it', async () => {
   const calls: string[][] = [];
   const exec: HcExec = async (args) => {
     calls.push(args);
@@ -13,13 +13,21 @@ test('the hc adapter starts a labelled shell terminal of its own and types the w
     if (args[0] === 'get') return terminal({});
     return '{}';
   };
-  const hc = createHc('demo', exec);
+  const docs: string[] = [];
+  const hc = createHc('demo', exec, async (name) => { docs.push(name); return { spaces: [{ id: 'spOther', name: 'other' }, { id: 'spDemo', name: 'demo' }] }; });
   assert.equal(await hc.findWorkspace('demo'), 'demo', 'a workspace is a label, so every name exists');
   assert.deepEqual(await hc.createTab('demo', '/repo', 'pr-7 op:review'), { tabId: 't7', paneId: 't7', workspaceId: 'demo' });
-  assert.deepEqual(calls[0], ['run', '--bg', '--no-parent', '--no-notify', '--outlive-parent', '--cwd', '/repo',
-    '--label', 'operator.project=demo', '--label', 'operator.workspace=demo', '--label', 'operator.title=pr-7 op:review', '--label', 'where=demo / pr-7 op:review']);
+  assert.deepEqual(docs, ['herdr-app'], 'the App layout is read, never written');
+  const [run] = calls;
+  assert.deepEqual(run?.slice(0, 8), ['run', '--bg', '--no-parent', '--no-notify', '--outlive-parent', '--keep', '--cwd', '/repo']);
+  const labels = (run ?? []).filter((_, index, all) => all[index - 1] === '--label');
+  assert.equal(labels[0], 'herdr.space=spDemo');
+  assert.match(labels[1] ?? '', /^herdr\.tab=tb[0-9a-f]{32}$/);
+  assert.deepEqual(labels.slice(2), ['operator.project=demo', 'operator.workspace=demo', 'operator.title=pr-7 op:review', 'where=demo / pr-7 op:review']);
+  await hc.createTab('demo', '/repo', 'pr-8 op:review');
+  assert.notEqual(calls[1]?.[11], labels[1], 'each terminal is a tab of its own');
   await hc.runInPane('t7', "node cli.ts job-exec '/runs/a 1'");
-  assert.deepEqual(calls[1], ['send', 't7', "node cli.ts job-exec '/runs/a 1'"]);
+  assert.deepEqual(calls[2], ['send', 't7', "node cli.ts job-exec '/runs/a 1'"]);
   await hc.setTitle('t7', 'pr-7 op:fix');
   assert.deepEqual(calls.at(-1), ['label', 't7', 'operator.title=pr-7 op:fix', 'where=demo / pr-7 op:fix']);
   assert.deepEqual(await hc.createWorkspace?.('/repo', 'demo'), { tabId: 't7', paneId: 't7', workspaceId: 'demo' });
@@ -78,4 +86,21 @@ test('every live terminal is listed in herdr\'s pane shape, with its own status'
   };
   assert.deepEqual(await listHcPanes(exec), [{ paneId: 't1', tabId: 't1', cwd: '/repo', foregroundCwd: '/repo', agent: 'codex', status: 'working', title: 'pr-7 op:review' }]);
   assert.equal(await listHcPanes(async () => { throw new Error('spawn hc ENOENT'); }), undefined);
+});
+
+test('without a space named after the workspace, its terminals share a space of their own, the same on every start', () => {
+  const own = appSpace({ spaces: [{ id: 'spX', name: 'other' }] }, 'demo', 'demo');
+  assert.match(own, /^sp[0-9a-f]{32}$/);
+  assert.equal(appSpace(undefined, 'demo', 'demo'), own, 'an App layout Core could not give leads to the same space');
+  assert.notEqual(appSpace(undefined, 'demo', 'slot-a'), own);
+  assert.notEqual(appSpace(undefined, 'other', 'demo'), own);
+});
+
+test('what a blocked agent asks is read from its own status report', async () => {
+  let answer = terminal({ status: { state: 'blocked', kind: 'permission', msg: 'trust this folder', app: 'claude-code' } });
+  const hc = createHc('demo', async () => answer, async () => undefined);
+  assert.equal(await hc.agentStatus('t7'), 'blocked');
+  assert.equal(await hc.agentDetail?.('t7'), 'permission: trust this folder');
+  answer = terminal({ status: { state: 'working' } });
+  assert.equal(await hc.agentDetail?.('t7'), undefined);
 });

@@ -184,6 +184,8 @@ export class Daemon {
   private readonly localRuns = new Map<string, { jobId: string; attempt: number }>();
   private localRunsScanned = false;
   private readonly notified = new Set<string>();
+  /** Per running job: how many times its agent has been blocked, whether it is now, and whether the root heard of it. */
+  private readonly blocked = new Map<string, { episode: number; open: boolean; told: boolean }>();
   /** Interactive sessions seen idle without a result: since when, and how often they were nudged. */
   private readonly idle = new Map<string, { since?: number; nudges: number; warned: boolean; invalid?: string }>();
   private tabsPending = true;
@@ -242,7 +244,7 @@ export class Daemon {
     this.hostScope = namesHosts(this.manifest) ? this.host : undefined;
     this.jobs = new JobStore(this.backend.docs, this.manifest.runtime.retentionMs);
     this.waits = new WaitStore(this.backend.docs);
-    this.pools = new Pools(this.manifest, this.backend, this.log, { notify: (title, body) => this.herdr.notify(title, body), stopping: () => this.stopped, host: this.host });
+    this.pools = new Pools(this.manifest, this.backend, this.log, { notify: async (title, body) => { await this.alert(stableId('l', title, body), title, body); }, stopping: () => this.stopped, host: this.host });
   }
 
   private get leaseTtl(): number { return this.manifest.runtime.leaseTtlMs; }
@@ -676,7 +678,11 @@ export class Daemon {
   private async afterEnd(job: JobRecord, status: string, message: string | undefined): Promise<void> {
     if (!this.manifest.rootSessions) return;
     const own = job.workflow === ROOT_WORKFLOW;
-    if (status === 'failed' && !own) await raiseEvent(this.jobs, this.manifest, { name: 'failed', id: `failed:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, status, message) } });
+    if (status === 'failed' && !own) {
+      const raised = await raiseEvent(this.jobs, this.manifest, { name: 'failed', id: `failed:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, status, message) } });
+      // Without a monitor to look at it first, the failure goes to the person directly.
+      if (!raised) await postInbox(this.backend.docs, `f:${job.id}:${job.attempt}`, `${jobTitle(job)} failed: ${message ?? 'see the job'} (operator job ${job.id} shows its history)`);
+    }
     if (status === 'needs-input') await postInbox(this.backend.docs, `q:${job.id}:${job.attempt}`, `${jobTitle(job)} asks the person: ${message ?? 'see the job'} (operator waits lists open questions; answer with operator trigger)`);
     else if (own && status !== 'noop') await postInbox(this.backend.docs, `m:${job.id}:${job.attempt}`, `monitor ${status}${job.subject ? ` on ${job.subject}` : ''}: ${message ?? 'see the job'}`);
   }
@@ -875,6 +881,25 @@ export class Daemon {
     return (await this.jobs.list('running')).filter((job) => this.hostScope === undefined || job.run?.host === this.host);
   }
 
+  /**
+   * Tells the person something only they can resolve: the terminal's own notification, and a notice in
+   * the root inbox, which the communication session relays from whichever host raised it. The same key
+   * is one notice. True once the inbox holds it (without root sessions: once the terminal took the
+   * notification); false asks the caller to try again on a later poll.
+   */
+  private async alert(key: string, title: string, body: string): Promise<boolean> {
+    const notified = await this.herdr.notify(title, body).then(() => true, () => false);
+    // Without root sessions the terminal's notification is the only channel, so it is what is retried.
+    if (!this.manifest.rootSessions) return notified;
+    try {
+      await postInbox(this.backend.docs, key, `${title.replace(/^operator: /, '')}: ${body}`);
+      return true;
+    } catch (error) {
+      this.log.warn('could not leave a notice for the root session; trying again later', { notice: key, error: errorText(error) });
+      return false;
+    }
+  }
+
   /** Says once per pause that no job runs any more, in the log and to the owner. */
   private async reportQuiet(pause: PauseRecord, now: Date): Promise<void> {
     if (pause.quietAt || (await this.runningHere()).length > 0) return;
@@ -882,7 +907,7 @@ export class Daemon {
     this.paused = { ...pause, quietAt: now.toISOString() };
     const queued = (await this.jobs.list('queued')).length;
     this.log.info('fully paused: no job running; the service or its host can stop now', { queued });
-    await this.herdr.notify('operator: fully paused', `no job running, ${queued} queued; the service starts them again when it restarts or on operator resume`).catch(() => undefined);
+    await this.alert(stableId('p', this.host, pause.since), 'operator: fully paused', `no job running on ${this.host}, ${queued} queued; the service starts them again when it restarts or on operator resume`);
   }
 
   private async fireTimers(now: Date): Promise<void> {
@@ -1427,6 +1452,8 @@ export class Daemon {
       this.pools.adopt(job.id, run.slot);
       this.log.info('resumed observing a running job', { job: job.id, operation: job.operation, subject: job.subject, pane: run.placement.paneId });
     }
+    // Its pane is read every poll, so a question or a dialog reaches the person without waiting for the renewal.
+    if (run.placement.paneId && !job.quotaWait) await this.watchPane(job, run.placement.paneId, run.runDir);
     if (Date.now() - (this.renewedAt.get(job.id) ?? 0) < this.leaseTtl / 3) return;
     this.renewedAt.set(job.id, Date.now());
     const changes: Partial<JobRun> = {};
@@ -1462,7 +1489,6 @@ export class Daemon {
         this.log.info('gave back a run lease taken again for a job that ended meanwhile', { job: job.id });
       }
     }
-    if (run.placement.paneId && !job.quotaWait) await this.watchPane(job, run.placement.paneId, run.runDir);
   }
 
   /**
@@ -1473,11 +1499,7 @@ export class Daemon {
    */
   private async watchPane(job: JobRecord, paneId: string, runDir: string): Promise<void> {
     const status = await this.herdr.agentStatus(paneId).catch(() => undefined);
-    if (status === 'blocked' && !this.notified.has(job.id)) {
-      this.notified.add(job.id);
-      this.log.warn('agent pane is blocked; the runtime never answers it', { job: job.id, pane: paneId });
-      await this.herdr.notify(`operator: ${jobTitle(job)} is blocked`, `pane ${paneId} needs the owner`).catch(() => undefined);
-    }
+    await this.watchBlocked(job, paneId, status);
     const limit = this.manifest.runtime.idleNudgeMs;
     if (limit <= 0 || this.operation(job)?.kind !== 'interactive') return;
     // A session whose result is written is handing it over, not stopping short.
@@ -1515,9 +1537,28 @@ export class Daemon {
       return;
     }
     if (state.warned) return;
-    state.warned = true;
     this.log.warn('an idle session still has no result after being nudged', { job: job.id, pane: paneId, nudges: state.nudges });
-    await this.herdr.notify(`operator: ${jobTitle(job)} is idle`, `pane ${paneId} has no result after ${state.nudges} nudges`).catch(() => undefined);
+    // Told once the root inbox holds it; until then a later poll tries again.
+    state.warned = await this.alert(stableId('i', job.id, String(job.attempt)), `operator: ${jobTitle(job)} is idle`, `its session in pane ${paneId} has no result after ${state.nudges} nudges; it stopped short or waits on something only a person can give`);
+  }
+
+  /**
+   * A blocked agent waits on a person, and the runtime never answers it: each time it becomes blocked,
+   * the person hears of it through the terminal and the root inbox, with what it asks when the terminal
+   * says. A notice the inbox could not take is posted again on the next poll.
+   */
+  private async watchBlocked(job: JobRecord, paneId: string, status: string | undefined): Promise<void> {
+    const state = this.blocked.get(job.id) ?? { episode: 0, open: false, told: false };
+    this.blocked.set(job.id, state);
+    if (status !== 'blocked') { state.open = false; return; }
+    const fresh = !state.open;
+    if (fresh) { state.open = true; state.episode += 1; state.told = false; }
+    if (state.told) return;
+    const detail = await this.herdr.agentDetail?.(paneId).catch(() => undefined);
+    if (fresh) this.log.warn('agent pane is blocked; the runtime never answers it', { job: job.id, pane: paneId, detail });
+    state.told = await this.alert(stableId('b', job.id, String(job.attempt), String(state.episode), detail ?? ''),
+      `operator: ${jobTitle(job)} is blocked`,
+      `${detail ? `it asks: ${detail}; ` : ''}its session waits in pane ${paneId}${job.member ? ` (${job.member})` : ''}; answer it there - the runtime never answers a prompt`);
   }
 
   /** Keeps a quota-limited live session in place; only a safe, idle pane receives continuation. */
@@ -1552,7 +1593,7 @@ export class Daemon {
           return current;
         });
         this.log.warn('quota reset passed but the pane cannot be continued safely', { job: job.id, pane: run.placement.paneId, status: status ?? 'unreachable' });
-        await this.herdr.notify(`operator: ${jobTitle(job)} needs attention`, `${reason}; the session remains open and no prompt was answered`).catch(() => undefined);
+        await this.alert(stableId('q', job.id, String(job.attempt), reason), `operator: ${jobTitle(job)} needs attention`, `${reason}; the session remains open in its pane and no prompt was answered`);
       }
       return wait;
     }
@@ -1574,7 +1615,7 @@ export class Daemon {
       if (!this.notified.has(job.id)) {
         this.notified.add(job.id);
         this.log.warn('quota continuation needs the owner after delivery retries', { job: job.id, pane: run.placement.paneId });
-        await this.herdr.notify(`operator: ${jobTitle(job)} needs continuation`, 'The quota reset passed, but continuation delivery could not be confirmed. The original session remains open.').catch(() => undefined);
+        await this.alert(stableId('c', job.id, String(job.attempt), evidence.id), `operator: ${jobTitle(job)} needs continuation`, `the quota reset passed, but continuing its session could not be confirmed; the session remains open in pane ${run.placement.paneId}`);
       }
       return wait;
     }
@@ -1616,6 +1657,7 @@ export class Daemon {
     });
     this.renewedAt.delete(job.id);
     this.notified.delete(job.id);
+    this.blocked.delete(job.id);
     this.idle.delete(job.id);
     this.log.info('quota-limited task queued without spending a retry', { job: job.id, provider: evidence.provider, until: quota.until });
   }
@@ -1740,6 +1782,7 @@ export class Daemon {
     });
     this.renewedAt.delete(job.id);
     this.notified.delete(job.id);
+    this.blocked.delete(job.id);
     this.idle.delete(job.id);
     const seconds = Math.round((Date.parse(finishedAt) - Date.parse(run.startedAt)) / 1000);
     const fields = { job: job.id, operation: job.operation, subject: job.subject, status: result.status, seconds, next: nextIds.length, message: result.message, reason: result.failure?.reason, wait: result.wait ? `${result.wait.on}${result.wait.key ? `:${result.wait.key}` : ''}` : undefined };
@@ -1899,12 +1942,9 @@ export class Daemon {
     }
     // The owner hears of it once per episode; a notification herdr could not deliver is sent again later.
     if (!episode.notified) {
-      try {
-        await this.herdr.notify(`operator: tab ${tabId} is still in use`, `pane ${paneId} has been ${status} for ${minutes} min; the next step or its close waits for it`);
-        episode.notified = true;
-      } catch (error) {
-        this.log.debug('the long-use notification was not delivered; retrying on a later poll', { tab: tabId, error: errorText(error) });
-      }
+      const detail = status === 'blocked' ? await this.herdr.agentDetail?.(paneId).catch(() => undefined) : undefined;
+      episode.notified = await this.alert(stableId('u', tabId, String(episode.since)), `operator: tab ${tabId} is still in use`,
+        `the session of job ${jobId} in pane ${paneId} has been ${status}${detail ? ` (${detail})` : ''} for ${minutes} min; the next run of that tab, or its close, waits until it is idle`);
     }
     return 'in-use';
   }
