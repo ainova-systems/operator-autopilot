@@ -75,6 +75,18 @@ test('a job that fails for good goes to the monitor, and what the monitor did an
   assert.equal((await jobsBy(daemon, 'monitor')).length, 1, 'the monitor\'s own end raises no new event');
 });
 
+test('without a monitor, a job that fails reaches the person directly', async () => {
+  const p = await project({ topLevel: 'root: { monitor: false }', extraOperations: "      broken: { kind: script, command: 'exit 3' }" });
+  const daemon = p.daemon();
+  assert.equal(await daemon.acquireLeader(), true);
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'broken', subject: 'task-a', input: {}, trigger: { id: 'b1', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'broken'))[0]?.status === 'failed');
+  const notices = (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).map((item) => item.value.text);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0] ?? '', /^task-a op:broken failed: .*operator job \S+ shows its history/);
+  assert.equal((await jobsBy(daemon, 'monitor')).length, 0);
+});
+
 test('a managed worktree is created for its first task, kept for the same subject and reset for the next', async () => {
   const p = await project({ pools: MANAGED, extraOperations: TIDY });
   writeTidy(p.root);

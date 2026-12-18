@@ -265,6 +265,25 @@ workflows:
   assert.match(unknown, /root\.monitor\.every: unknown field/);
 });
 
+test('terminal names where watched runs open: herdr when left out, hc labels its terminals with the project', () => {
+  const text = (extra: string): string => `
+contract: 1
+project: acme
+${extra}
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`;
+  const legacy = parseManifest(text(''), '/repo/operator.yaml').manifest;
+  assert.equal(legacy.terminal, 'herdr', 'a manifest from before terminal existed keeps herdr');
+  assert.deepEqual(legacy.herdr, {});
+  const core = parseManifest(text('terminal: hc\nroot: {}'), '/repo/operator.yaml').manifest;
+  assert.equal(core.terminal, 'hc');
+  assert.deepEqual(core.herdr, { workspace: 'acme' }, 'Core has no workspaces: the root needs none named');
+  assert.deepEqual(parseManifest(text('terminal: hc\nherdr: { workspace: other }'), '/repo/operator.yaml').manifest.herdr, { workspace: 'other' });
+  assert.equal(parseManifest(text('terminal: herdr\nherdr: { workspace: acme }'), '/repo/operator.yaml').manifest.terminal, 'herdr');
+  assert.match(problemsOf(text('terminal: orca')), /terminal: expected herdr or hc/);
+});
+
 test('primary names a declared host, and root sessions on several hosts need one', () => {
   const text = (extra: string): string => `
 contract: 1

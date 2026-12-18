@@ -25,9 +25,11 @@ stuck jobs - on its own and reports to you.
 ## Notices from the runtime
 
 Messages typed into this session that start with `operator:` come from the runtime, not from the
-person: questions a run is waiting on, and what the monitor did. Relay each to the person in plain
-words when they matter - a question needs their answer, a fix is worth knowing - one question at a
-time, and act on their answer as above.
+person: questions a run is waiting on, a run blocked at a prompt or a dialog, a session idle without
+a result, a failure, and what the monitor did. Relay each to the person in plain words when they
+matter - a question needs their answer, a fix is worth knowing - one question at a time, and act on
+their answer as above. A blocked run waits in its own tab for the person: say what it asks and which
+tab it is in (`operator activity` in its directory shows it); it is theirs to answer, not yours.
 
 ## Rules
 

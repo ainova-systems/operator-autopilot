@@ -25,6 +25,8 @@ src/
   collect.ts      exit + result file -> contract result (Codex output -> result via `then`)
   engines.ts      argv for command / claude -p, or a claude session when attended / codex exec (resume per subject)
   herdr.ts        the herdr CLI calls: own tab, metadata, run, close, status, notification
+  hc.ts           the same calls on Herdr Core (`hc`): a labelled terminal stands for tab and pane
+  terminal.ts     which of the two the manifest's `terminal` names (herdr when unset)
   pause.ts        the control/pause record the daemon reads before it starts anything
   claims.ts       compare-and-set leases on opaque subjects (reserved collection subject-claims)
   queue.ts        a private work queue with fixed status transitions (reserved collection work-queue)
@@ -42,7 +44,8 @@ fixtures/demo/    a complete example project used by tests and the live demo
   never the runtime's inference.
 - A run is collected from its run directory, never from screen state. A restarted daemon adopts a
   live run and re-runs one whose wrapper died; it never starts the same attempt twice.
-- The runtime never answers an agent prompt; a `blocked` pane raises a notification. The one message
+- The runtime never answers an agent prompt; a pane becoming `blocked` raises a notification and, with
+  root sessions, a root inbox notice of what it asks. The one message
   it types is the idle nudge, to an interactive session that sits without a result (`runtime.idleNudge`).
 - An interactive run is collected like any other: its result file is the proof. The wrapper ends the
   session after that file is written, because the slot goes to the next run; the terminal is where

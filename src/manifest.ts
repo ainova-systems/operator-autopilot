@@ -7,6 +7,7 @@ import { CONTRACT_VERSION, RESULT_STATUSES, type JsonObject, type ResultStatus }
 import { parseCron, type CronSchedule } from './cron.ts';
 import { parseDuration } from './duration.ts';
 import { OperatorError } from './errors.ts';
+import { TERMINALS, type TerminalKind } from './terminal.ts';
 
 export type Placement = 'headless' | 'herdr';
 export type Engine = 'claude' | 'codex' | 'command';
@@ -144,6 +145,8 @@ export interface Manifest {
     idleNudgeMs: number;
     retentionMs: { done: number; noop: number; failed: number; waiting: number };
   };
+  /** Where runs a person can watch are placed: herdr (the default) or Herdr Core, `hc`. */
+  terminal: TerminalKind;
   herdr: { workspace?: string };
   /** The host that runs the root sessions and every job no host's workspace binds. */
   primary?: string;
@@ -551,7 +554,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   try { raw = parseYaml(text); } catch (error) { throw new ManifestError(path, [`not valid YAML: ${(error as Error).message}`]); }
   if (!isObject(raw)) throw new ManifestError(path, ['expected a YAML mapping at the top level']);
   const root = dirname(resolve(path));
-  reader.unknownKeys(raw, ['contract', 'project', 'envFile', 'envKeys', 'state', 'runtime', 'herdr', 'primary', 'base', 'root', 'pools', 'workflows'], 'manifest');
+  reader.unknownKeys(raw, ['contract', 'project', 'envFile', 'envKeys', 'state', 'runtime', 'terminal', 'herdr', 'primary', 'base', 'root', 'pools', 'workflows'], 'manifest');
   if (raw['contract'] !== CONTRACT_VERSION) reader.problem('contract', `this runtime speaks contract ${CONTRACT_VERSION}, the manifest says ${JSON.stringify(raw['contract'])}`);
   const project = reader.string(raw, 'project', 'manifest', { required: true, pattern: NAME }) ?? 'invalid';
   // OPERATOR_ENV_FILE / OPERATOR_ENV_KEYS supply the env file when the manifest names none, so a
@@ -580,7 +583,11 @@ export function parseManifest(text: string, path: string): LoadedManifest {
 
   const herdrRaw = reader.object(raw, 'herdr', 'manifest');
   reader.unknownKeys(herdrRaw, ['workspace'], 'herdr');
-  const herdrWorkspace = reader.string(herdrRaw, 'workspace', 'herdr');
+  const terminalRaw = raw['terminal'] ?? 'herdr';
+  if (!(TERMINALS as readonly unknown[]).includes(terminalRaw)) reader.problem('terminal', `expected ${TERMINALS.join(' or ')}`);
+  const terminal: TerminalKind = terminalRaw === 'hc' ? 'hc' : 'herdr';
+  // Herdr Core has no workspaces: the name is only a label on the runtime's terminals, the project's by default.
+  const herdrWorkspace = reader.string(herdrRaw, 'workspace', 'herdr') ?? (terminal === 'hc' ? project : undefined);
 
   const pools = readPools(reader, reader.object(raw, 'pools', 'manifest'), root);
   const workflows = new Map<string, WorkflowSpec>();
@@ -635,6 +642,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
         waiting: reader.duration(retentionRaw, 'waiting', 'runtime.retention', 30 * DAY),
       },
     },
+    terminal,
     herdr: herdrWorkspace ? { workspace: herdrWorkspace } : {},
     ...(primary ? { primary } : {}),
     ...(base ? { base } : {}),

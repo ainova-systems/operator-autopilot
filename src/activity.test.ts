@@ -240,12 +240,15 @@ test('herdr pane list is read into panes, and an unreachable herdr reads as none
 test('operator activity prints the reading as JSON, and fails on a directory that is not there', async () => {
   const f = fixture();
   const run = promisify(execFile);
-  const env = { ...process.env, ...f.env, HERDR_SOCKET_PATH: join(f.root, 'no-herdr.sock') };
+  // No manifest and no terminal on PATH: the reading still answers, with liveness unknown.
+  const env: Record<string, string | undefined> = { ...process.env, ...f.env, HERDR_SOCKET_PATH: join(f.root, 'no-herdr.sock'), PATH: join(f.root, 'no-bin') };
+  delete env['OPERATOR_MANIFEST'];
   try {
     transcript(f.projects, f.work, 's', user('Go.', f.work) + assistant('m', [{ type: 'text', text: 'Done?' }]));
     const { stdout } = await run(process.execPath, [CLI_ENTRY, 'activity', f.work, '--json'], { env });
-    const activity = JSON.parse(stdout) as { dir: string; lastMessage: string; sessions: unknown[] };
+    const activity = JSON.parse(stdout) as { dir: string; lastMessage: string; sessions: unknown[]; live: unknown };
     assert.equal(activity.dir, f.work);
+    assert.equal(activity.live, null);
     assert.equal(activity.lastMessage, 'Done?');
     assert.equal(activity.sessions.length, 1);
     await assert.rejects(run(process.execPath, [CLI_ENTRY, 'activity', join(f.root, 'missing')], { env }), (error: { code?: number; stderr?: string }) => error.code === 1 && /does not exist on this host/.test(error.stderr ?? ''));

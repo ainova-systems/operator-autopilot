@@ -24,6 +24,7 @@ Conventions:
 | `envKeys` | list of variable names | `OPERATOR_ENV_KEYS`, else every variable | Only these are taken from `envFile`, so a shared project env file does not leak into every run. A missing file is fine when the environment already holds every one of them. |
 | `state` | mapping | | [State](#state). |
 | `runtime` | mapping | | [Runtime](#runtime). |
+| `terminal` | `herdr` or `hc` | `herdr` | Where runs a person can watch, and the root sessions, open: [terminal](#terminal). |
 | `herdr` | mapping | | [herdr](#herdr). |
 | `primary` | host name | none | The host that runs the root sessions and every job no workspace pool binds, such as discovery and the monitor; a job for a workspace pool runs where its members are. Required with `root` once any member names a `host`, and then one of the declared hosts. A project on one host leaves it out, and the host it runs on is the primary; with several hosts the names are logical and each machine sets its own in `OPERATOR_HOST`, so no machine's host name is committed. With no host named, a daemon on any other host stays idle, and `operator validate` warns when `primary` is neither this machine nor `OPERATOR_HOST` ([root sessions](root-sessions.md#several-hosts)). |
 | `base` | branch name | none | The branch managed slots (`worktree: true`) start from: a new or reset slot is checked out at `origin/<base>`, fetched just before, whatever the main checkout holds. While the main checkout is on another branch or a detached HEAD, the daemon starts no job - no timer fires and no queued job starts, running jobs finish - and logs one INFO line naming the branch it found and the base; it goes on by itself, with another INFO line, once the checkout is back on the base. The hold acts like a pause - the host's health record shows it under `paused` and the stuck-job check waits - but it is no pause record: `operator pause` and `operator resume` neither see nor change it. When origin has no such branch, or the fetch fails, the job that needed the slot fails with a reason naming the base; the slot is never prepared from another revision. Left out, a slot starts from the branch the main checkout holds, as its origin has it, or from its commit when it is detached, so switching the main checkout changes what every later slot starts from. `operator init` writes the branch origin's HEAD points to, else the one the checkout is on. |
@@ -58,11 +59,40 @@ Where the runtime keeps jobs, waits, leases and claims.
 | `runtime.retention.failed` | duration | `30d` | The same for a failed or cancelled job. |
 | `runtime.retention.waiting` | duration | `30d` | The same for a job that ended `waiting` or `needs-input`. The wait itself is kept until its own expiry, at most 90 days. |
 
+## terminal
+
+`terminal` picks the program that holds every run with `placement: herdr` and the root sessions; one
+line switches a project, and a manifest without it keeps herdr. `operator init` writes the one
+installed on the host, asks which when both are (offering `hc`), and takes `--terminal` to decide.
+
+- `herdr` - [herdr](https://herdr.dev), the terminal multiplexer: each run opens a tab in a herdr workspace.
+- `hc` - Herdr Core, the terminal runtime under Herdr App: each run opens a terminal of its own, shown
+  in Herdr App as a tab, where a person watches it, types into it and gets the App's alerts when its
+  agent is done or blocked. The terminals of a workspace (`herdr.workspace`, default the project, or a
+  member's `herdr`) go to the App space named after it, and to a space of the runtime's own when the
+  App has none by that name; the App names that space after the folder and each tab after its agent's
+  title. Every terminal carries `operator.project=<project>` and `operator.title=<the run>`, and the
+  runtime touches only the terminals it recorded starting. Each is kept (`hc run --keep`): after a
+  restart it is back at the same address with a shell in its folder, and the runtime resumes the
+  session there as it does in a herdr pane - the root session with its conversation, a run by its
+  retry. The status is the agent's own report (OSC 7501); `error` counts as `blocked`, and a
+  terminal that reports nothing - a shell - as `unknown`. Core names no agent session, so the retry
+  of an interrupted run never takes over a terminal that is still busy: it waits, as it does with a
+  herdr that does not say.
+
+Whichever terminal it is, what needs a person reaches the communication session too, when the
+project has root sessions: a run whose agent is blocked (with what it asks, when the terminal says),
+an interactive session still idle without a result after its nudges, a tab whose next run has waited
+past `runtime.idleNudge`, a quota continuation that needs a person, a failure when no monitor looks
+at it first, and a full pause. A daemon on any host leaves the notice in the shared root inbox; the
+primary host types it into the session, and one the inbox could not take is posted again on a later
+poll.
+
 ## herdr
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `herdr.workspace` | string | none | The herdr workspace for a `placement: herdr` run that holds no workspace pool member. A member's own `herdr` wins. |
+| `herdr.workspace` | string | none (the project with `terminal: hc`) | The herdr workspace for a `placement: herdr` run that holds no workspace pool member. A member's own `herdr` wins. With `terminal: hc`, the `operator.workspace` label instead. |
 
 ## Root sessions
 
@@ -73,7 +103,7 @@ event: a job that failed after its retries, a job queued past `stuckAfter`, or a
 `operator event`. The monitor is the operation `monitor` of the reserved workflow `root`, so its
 runs are ordinary jobs (`operator jobs`). Questions runs ask and the monitor's outcomes reach the
 communication session as notices once it has been idle for a minute. The design: [root sessions](root-sessions.md).
-`root` needs `herdr.workspace`, and no workflow may be named `root`.
+`root` needs `herdr.workspace` (with `terminal: hc` the project's name is used when it is unset), and no workflow may be named `root`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

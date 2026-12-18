@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `terminal: hc` in `operator.yaml` places watched runs and the root sessions in Herdr Core terminals that Herdr App shows as tabs of the workspace's space, kept across a restart so the runtime resumes their sessions in place; a manifest without `terminal` keeps herdr, so a project switches with one line. `operator init` picks the terminal installed on the host, asks which when both are, and takes `--terminal`; `operator activity` reads the terminal the manifest names.
+- With root sessions, everything that waits on a person reaches the communication session from any host, on herdr too: a run whose agent becomes blocked (with what it asks, on Herdr Core), an idle session past its nudges, a tab whose next run waits too long, a quota continuation that needs a person, a failure when no monitor looks at it, and a full pause. A blocked agent is now seen on the next poll rather than at the next lease renewal.
+
 ## [0.17.0] - 2026-12-17
 
 - `base: <branch>` in `operator.yaml` names the branch managed slots start from: a new or reset slot is checked out at the freshly fetched `origin/<branch>` whatever the main checkout holds, a base origin lacks or a failed fetch fails the job with a reason naming the base, and while the main checkout is on another branch or detached the daemon starts no job until it is back, saying so in its log. `operator validate` checks the base on origin and warns about a checkout off it, `--describe` prints the base in use and where it came from, and `operator init` writes origin's default branch as the base. Without `base`, nothing changes.
