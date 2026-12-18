@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `operator status` names the host a slot runs on when the manifest names no hosts, shows an open wait's question without the runtime's answering hint, reads the monitor as running on events instead of as never run, and gives a failed `--all` entry `project` as `{ name }` like every other entry, as docs/status.md describes.
+
 ## [0.19.0] - 2026-12-18
 
 - `operator status` prints a bounded, read-only snapshot of a project's health and work - slots and what runs in them, the queue, open questions and blocked runs, recent failures, provider cooldowns, each host's last report and run times - as a short summary, or with `--json` as schema 1, documented field by field in docs/status.md; `--all` prints it for every project with an `operator@<project>` service for this user, a project that cannot be read showing why without failing the rest.
