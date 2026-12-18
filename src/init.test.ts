@@ -28,6 +28,8 @@ test('the preflight requires git, herdr and claude, the Ainoflow key only for Ai
     let checks = await preflight(home, 'acme', { herdr, exec, env: {}, home });
     assert.deepEqual(names(checks, false), ['codex', 'intelligence'], 'state on this host needs no key');
     assert.match(checks.find((check) => check.name === 'state')?.detail ?? '', /on this host/);
+    const core = await preflight(home, 'acme', { herdr: absentHerdr, terminal: 'hc', exec, env: {}, home });
+    assert.match(core.find((check) => check.name === 'hc')?.detail ?? '', /install Herdr Core/, 'the check names the terminal the project uses');
     checks = await preflight(home, 'acme', { herdr, exec, env: {}, home, state: 'ainoflow' });
     assert.deepEqual(names(checks, false), ['codex', 'intelligence', 'state key']);
     assert.ok(checks.filter((check) => !check.ok && check.required).every((check) => check.name === 'state key'));
@@ -67,6 +69,13 @@ test('the starter is written once, parses, and runs its tasks in managed worktre
     assert.equal(manifest.primary, undefined, 'no machine\'s name is committed: the host it runs on is the primary');
     assert.doesNotMatch(readFileSync(join(repo, 'operator.yaml'), 'utf8'), /^primary:/m);
     assert.equal(manifest.herdr.workspace, 'acme');
+    assert.equal(manifest.terminal, 'hc', 'a new project opens its sessions in Herdr Core');
+    const legacy = join(dir, 'legacy');
+    mkdirSync(legacy);
+    await scaffold(legacy, 'acme', 'file', undefined, 'herdr');
+    const herdrManifest = parseManifest(readFileSync(join(legacy, 'operator.yaml'), 'utf8'), join(legacy, 'operator.yaml')).manifest;
+    assert.equal(herdrManifest.terminal, 'herdr');
+    assert.equal(herdrManifest.herdr.workspace, 'acme');
     assert.equal(manifest.state.provider, 'file', 'a new project keeps its state on this host');
     assert.equal(manifest.state.providerDefaulted, undefined, 'and says so, so an Ainoflow key set later never moves it');
     assert.equal(manifest.envFile, undefined);

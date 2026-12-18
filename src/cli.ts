@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
 import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -12,7 +12,7 @@ import { loadEnvFile } from './env.ts';
 import { OperatorError } from './errors.ts';
 import { HEALTH_EPISODES_COLLECTION, healthLine, HOST_HEALTH_COLLECTION, isHealthRecord, type HealthEpisode } from './health.ts';
 import { readActivity } from './activity.ts';
-import { createHerdr, listHerdrPanes } from './herdr.ts';
+import { createTerminal, listTerminalPanes, TERMINAL_NAMES, TERMINALS, type TerminalKind } from './terminal.ts';
 import { runJobExec } from './job-exec.ts';
 import { enqueue, JobStore, type JobStatus } from './jobs.ts';
 import { createLogger, errorText, type LogLevel } from './log.ts';
@@ -43,7 +43,7 @@ const HELP = `operator ${RUNTIME_VERSION} - runs a project's workflow operations
 Usage: operator <command> [options]
 
 Commands:
-  init [--project <name>] [--state file|ainoflow]
+  init [--project <name>] [--state file|ainoflow] [--terminal hc|herdr]
                                    Set up this checkout: check what it needs, write a starter manifest and
                                    discovery where none exists, and start the root's communication session
   validate                         Check the manifest, its scripts, skills, schemas and the state backend
@@ -87,6 +87,7 @@ Options:
   --member <m>          enqueue: the workspace member the job runs in
   --project <name>      init: the project name (default: the checkout's directory name)
   --state <provider>    init: file keeps the state on this host (default); ainoflow shares it, as more hosts need
+  --terminal <t>        init: where watched runs open, hc (Herdr Core, the default) or herdr; an existing operator.yaml keeps its own
   --host <h>            slot add: the host whose slot it is (default: the primary)
   --hosts               activity: every host's health and running jobs
   --status <s>          jobs: only this status
@@ -130,6 +131,7 @@ const options = {
   member: { type: 'string' },
   project: { type: 'string' },
   state: { type: 'string' },
+  terminal: { type: 'string' },
   host: { type: 'string' },
   hosts: { type: 'boolean' },
   status: { type: 'string' },
@@ -206,7 +208,7 @@ async function commandValidate(values: Values): Promise<number> {
       stateProblems = [errorText(error)];
     }
   }
-  const report = await validateProject(manifest, warnings, { herdr: createHerdr(), describe: values.describe === true, offline: values.offline === true, ...(stateProblems ? { stateProblems } : {}) });
+  const report = await validateProject(manifest, warnings, { herdr: createTerminal(manifest.terminal, manifest.project), describe: values.describe === true, offline: values.offline === true, ...(stateProblems ? { stateProblems } : {}) });
   const operations = [...manifest.workflows.values()].reduce((sum, workflow) => sum + workflow.operations.size, 0);
   const base = values.describe === true ? await baseInUse(manifest) : undefined;
   print(values, { manifest: manifest.path, ...report, ...(base ? { base: { name: base.base ?? null, source: base.source } } : {}) }, () => [
@@ -239,7 +241,7 @@ async function commandRun(values: Values): Promise<number> {
     backend = openState(manifest);
     await checkCapabilities(manifest, backend);
   }
-  const daemon = new Daemon({ manifest, backend, log, herdr: createHerdr(), dryRun });
+  const daemon = new Daemon({ manifest, backend, log, herdr: createTerminal(manifest.terminal, manifest.project), dryRun });
   const stop = (signal: string): void => { log.info('stopping', { signal }); daemon.stop(); };
   process.on('SIGTERM', () => stop('SIGTERM'));
   process.on('SIGINT', () => stop('SIGINT'));
@@ -338,9 +340,9 @@ async function commandActivity(values: Values, rest: string[]): Promise<number> 
     ].join('\n') || 'no host has recorded its activity in the last 10 minutes');
     return 0;
   }
-  const activity = await readActivity(rest[0] ?? process.cwd(), { panes: () => listHerdrPanes(), env: process.env });
+  const activity = await readActivity(rest[0] ?? process.cwd(), { panes: () => listTerminalPanes(), env: process.env });
   print(values, activity, () => [
-    `${activity.dir}: ${activity.live === null ? 'live unknown (herdr not reachable)' : activity.live ? 'live' : 'not live'}${activity.lastActivityAt ? `, last session write ${activity.lastActivityAt}` : ', no Claude session'}`,
+    `${activity.dir}: ${activity.live === null ? 'live unknown (neither herdr nor hc reachable)' : activity.live ? 'live' : 'not live'}${activity.lastActivityAt ? `, last session write ${activity.lastActivityAt}` : ', no Claude session'}`,
     ...activity.panes.map((p) => `pane ${p.pane}  ${p.agent ?? '-'}  ${p.status ?? '-'}  session ${p.session ?? '-'}  ${p.title ?? ''}`.trimEnd()),
     ...(activity.lastMessage ? ['last message:', activity.lastMessage] : []),
   ].join('\n'));
@@ -428,11 +430,17 @@ async function commandInit(values: Values): Promise<number> {
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(project)) throw new UsageError('--project expects lower-case letters, digits and dashes, starting with a letter');
   const state = values.state ?? 'file';
   if (state !== 'file' && state !== 'ainoflow') throw new UsageError('--state expects file or ainoflow');
-  const herdr = createHerdr();
+  // A manifest that exists already keeps its terminal unless --terminal says otherwise.
+  let named: string | undefined;
+  try { named = existsSync(join(dir, 'operator.yaml')) ? load({ ...values, manifest: join(dir, 'operator.yaml') }).terminal : undefined; } catch { named = undefined; }
+  const terminal = values.terminal ?? named ?? 'hc';
+  if (!(TERMINALS as readonly string[]).includes(terminal)) throw new UsageError(`--terminal expects ${TERMINALS.join(' or ')}`);
+  const kind = terminal as TerminalKind;
+  const herdr = createTerminal(kind, project);
   // The credentials file exists before the person is asked to put the key in it, private and empty.
   const credentials = state === 'ainoflow' && ensureCredentialsFile(project) ? credentialsFileFor(project) : undefined;
   if (credentials && !values.json) process.stdout.write(`created ${credentials}, readable only by you, for the project's secrets\n`);
-  const checks = await preflight(dir, project, { herdr, state, privilege: () => elevatedPrivilege() });
+  const checks = await preflight(dir, project, { herdr, terminal: kind, state, privilege: () => elevatedPrivilege() });
   const failed = checks.filter((check) => check.required && !check.ok);
   if (!values.json) {
     for (const check of checks) process.stdout.write(`${check.ok ? 'ok  ' : check.required ? 'MISS' : 'warn'}  ${check.name.padEnd(13)} ${check.detail}\n`);
@@ -441,8 +449,10 @@ async function commandInit(values: Values): Promise<number> {
     print(values, { checks, ready: false }, () => `\n${failed.length} requirement(s) missing; fix them and run operator init again`);
     return 1;
   }
-  const written = await scaffold(dir, project, state);
+  const written = await scaffold(dir, project, state, undefined, kind);
   const manifest = load({ ...values, manifest: join(dir, 'operator.yaml') });
+  // An operator.yaml that existed already decides where the session opens, whatever --terminal said.
+  const session = manifest.terminal === kind ? herdr : createTerminal(manifest.terminal, manifest.project);
   if (!manifest.rootSessions) throw new OperatorError('NO_ROOT', 'operator.yaml declares no root sessions (root:); add them, or start the daemon without init');
   if (!isRootHost(manifest, thisHost())) throw new OperatorError('NOT_PRIMARY', `the root sessions run on the primary host ${manifest.primary ?? '(none named)'}, and this is ${thisHost()}: run operator init there`);
   const backend = openForCommand(manifest);
@@ -452,17 +462,17 @@ async function commandInit(values: Values): Promise<number> {
   const trustNote = trustAdvice([manifest.root, ...slotDirs]);
   if (trustNote && !values.json) process.stdout.write(`warn  claude trust  ${trustNote}\n`);
   const log = createLogger({ level: (values['log-level'] as LogLevel | undefined) ?? 'warn' });
-  const started = await ensureCommunication({ manifest, docs: backend.docs, herdr, host: thisHost(), log }, { first: rootText(manifest, 'setup') });
+  const started = await ensureCommunication({ manifest, docs: backend.docs, herdr: session, host: thisHost(), log }, { first: rootText(manifest, 'setup') });
   print(values, { checks, written, project, session: started.session, action: started.action, ...(trustNote ? { trust: trustNote } : {}) }, () => [
     '',
     written.length > 0 ? `wrote ${written.join(', ')}` : 'every starter file existed already; none was changed',
-    `${started.action === 'started' ? 'started' : started.action === 'restarted' ? 'restarted' : 'found'} the communication session in herdr workspace ${manifest.herdr.workspace ?? project}, tab "operator: root"`,
+    `${started.action === 'started' ? 'started' : started.action === 'restarted' ? 'restarted' : 'found'} the communication session in ${manifest.terminal === 'hc' ? `${TERMINAL_NAMES.hc}, terminal labelled operator.title=operator: root` : `herdr workspace ${manifest.herdr.workspace ?? project}, tab "operator: root"`}`,
     ...(state === 'ainoflow' && written.includes('operator.yaml') ? [
       'operator.yaml names no host, so this host runs everything. To add hosts, give each a logical name in the manifest',
       '(a workspace member\'s host, and primary for the one that runs the root sessions) and set OPERATOR_HOST=<that name>',
       'in each machine\'s service env file; no machine\'s own host name belongs in the repository.',
     ] : []),
-    'Open herdr and continue there: the session walks you through fitting the workflow to this repository.',
+    `Open ${manifest.terminal === 'hc' ? 'Herdr App, or hc attach,' : 'herdr'} and continue there: the session walks you through fitting the workflow to this repository.`,
   ].join('\n'));
   return 0;
 }

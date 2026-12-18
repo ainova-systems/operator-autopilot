@@ -7,8 +7,7 @@ __STATE__
 # to several hosts names them by logical names - each workspace member's host, and primary - and
 # each machine sets its own in OPERATOR_HOST: docs/manifest.md > primary.
 __BASE__
-herdr:
-  workspace: __PROJECT__
+__TERMINAL__
 # The root sessions: a communication session the person talks to, and a monitor for failures and
 # stuck jobs. Both read the project's own instructions.
 root:

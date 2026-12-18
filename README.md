@@ -19,19 +19,21 @@ failed and stuck jobs and into hosts that need a look ([Root sessions](#root-ses
 
 ## Fast start
 
-The quickest way, on a host with herdr and Claude Code: install the runtime (prompt 1 below, or
+The quickest way, on a host with Herdr Core (`hc`) and Claude Code: install the runtime (prompt 1 below, or
 `npm install --global @ainova-systems/operator`), then at the root of the repository run
 
 ```bash
-operator init            # --project <name> when the directory name is not the project's name
+operator init            # --project <name> when the directory name is not the project's name;
+                         # --terminal herdr to use herdr tabs instead of Herdr Core terminals
 ```
 
-It checks what the project needs and names whatever is missing (git, herdr, Claude Code, the state
+It checks what the project needs and names whatever is missing (git, Herdr Core or herdr, Claude Code, the state
 key in `~/.config/operator/<project>.credentials` when the state is in Ainoflow; Codex and intelligence are reported, not required), writes
 a starter where none exists - `operator.yaml`, a file-based discovery `operator/discover.mjs`, the
 root's instructions `operator/root.md` and a `tasks/` folder - and starts the communication session
-in the herdr workspace named after the project, with fitting the workflow to the repository as its
-first task. Open herdr and continue there. It is safe to run again: it never overwrites a file.
+in a Herdr Core terminal labelled with the project (with `terminal: herdr`, in the herdr workspace
+named after the project), with fitting the workflow to the repository as its first task. Open Herdr
+App, or `hc attach`, and continue there. It is safe to run again: it never overwrites a file.
 
 Claude Code asks once per folder whether to trust it, and a run in a folder it does not trust waits
 on that question. `operator init` names the root and slot folders it does not trust yet and the

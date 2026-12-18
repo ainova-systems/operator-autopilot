@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { Herdr } from './herdr.ts';
+import { TERMINAL_NAMES, type TerminalKind } from './terminal.ts';
 import { isBranchName, packageFile } from './manifest.ts';
 import { privilegeWarning, type Privilege } from './privilege.ts';
 import { credentialsPath } from './service.ts';
@@ -18,6 +19,8 @@ export type InitState = 'file' | 'ainoflow';
 
 export interface InitDeps {
   herdr: Herdr;
+  /** Which terminal `herdr` is: it names the check and what to install. herdr when left out. */
+  terminal?: TerminalKind;
   /** The state the project starts on; the Ainoflow key is required only for `ainoflow`. */
   state?: InitState;
   /** Runs a program and answers its output; throws when it is missing or fails. */
@@ -116,8 +119,8 @@ export function trustAdvice(dirs: string[], deps: { env?: Record<string, string 
 }
 
 /**
- * What a project needs on this host before the runtime can run it. Required: a git checkout, herdr
- * (it holds every session), Claude Code (the root sessions run it), and the Ainoflow key when the
+ * What a project needs on this host before the runtime can run it. Required: a git checkout, the
+ * terminal the manifest names - herdr or Herdr Core - (it holds every session), Claude Code (the root sessions run it), and the Ainoflow key when the
  * project keeps its state there.
  * Codex and intelligence are reported and never required.
  */
@@ -135,7 +138,11 @@ export async function preflight(dir: string, project: string, deps: InitDeps): P
   const node = Number(process.versions.node.split('.')[0]);
   checks.push({ name: 'node', required: true, ok: node >= 24, detail: `${process.versions.node}${node >= 24 ? '' : ' - Node 24 or later is needed'}` });
   const herdr = await deps.herdr.available();
-  checks.push({ name: 'herdr', required: true, ok: herdr, detail: herdr ? 'running' : 'install herdr (https://herdr.dev) and start it with `herdr`; it holds every session' });
+  const terminal = deps.terminal ?? 'herdr';
+  const install = terminal === 'hc'
+    ? 'install Herdr Core (https://herdr.dev) so `hc ls` answers; it holds every session'
+    : 'install herdr (https://herdr.dev) and start it with `herdr`; it holds every session';
+  checks.push({ name: terminal, required: true, ok: herdr, detail: herdr ? `${TERMINAL_NAMES[terminal]} running` : install });
   const claude = await has('claude', ['--version']);
   checks.push({ name: 'claude', required: true, ok: claude !== undefined, detail: claude ?? 'install Claude Code and sign in; the root sessions run it' });
   const codex = await has('codex', ['--version']);
@@ -183,6 +190,11 @@ const STATE_BLOCKS: Record<InitState, string> = {
   ainoflow: '# The state - queue, claims, leases - in Ainoflow, so more hosts can join; AINOFLOW_API_KEY, its key,\n# from the credentials file only this user can read, apart from the service\'s settings.\nstate: { provider: ainoflow }\nenvFile: ~/.config/operator/__PROJECT__.credentials\nenvKeys: [AINOFLOW_API_KEY]',
 };
 
+const TERMINAL_BLOCKS: Record<TerminalKind, string> = {
+  hc: '# Watched runs and the root sessions open in Herdr Core terminals, labelled operator.project=__PROJECT__;\n# terminal: herdr places them in herdr tabs instead - docs/manifest.md > terminal.\nterminal: hc',
+  herdr: '# Watched runs and the root sessions open in tabs of this herdr workspace - docs/manifest.md > terminal.\nterminal: herdr\nherdr:\n  workspace: __PROJECT__',
+};
+
 /**
  * The branch the starter names as its base: the one origin's HEAD points to, else the one the checkout
  * is on; undefined when neither is known.
@@ -200,10 +212,10 @@ function baseBlock(base: string | undefined): string {
   return '# No base: slots start from whatever branch the main checkout holds, and switching it changes that.\n# Name the branch work integrates into, such as base: main - docs/manifest.md > base.';
 }
 
-export async function scaffold(dir: string, project: string, state: InitState = 'file', exec?: (file: string, args: string[]) => Promise<string>): Promise<string[]> {
+export async function scaffold(dir: string, project: string, state: InitState = 'file', exec?: (file: string, args: string[]) => Promise<string>, terminal: TerminalKind = 'hc'): Promise<string[]> {
   const base = await starterBase(dir, exec);
   const files: [string, string][] = [
-    ['operator.yaml', template('operator.yaml').replace('__STATE__', STATE_BLOCKS[state]).replace('__BASE__', baseBlock(base)).replaceAll('__PROJECT__', project).replaceAll('__DIR__', basename(dir))],
+    ['operator.yaml', template('operator.yaml').replace('__STATE__', STATE_BLOCKS[state]).replace('__BASE__', baseBlock(base)).replace('__TERMINAL__', TERMINAL_BLOCKS[terminal]).replaceAll('__PROJECT__', project).replaceAll('__DIR__', basename(dir))],
     [join('operator', 'discover.mjs'), template('discover.mjs')],
     [join('operator', 'root.md'), template('root.md')],
     [join('tasks', '.gitkeep'), ''],

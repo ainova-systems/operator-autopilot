@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `terminal: hc` in `operator.yaml` places watched runs and the root sessions in Herdr Core terminals instead of herdr tabs, each labelled with the project and the run; a manifest without `terminal` keeps herdr, so a project switches with one line. `operator init` writes `terminal: hc` unless given `--terminal herdr`, and `operator activity` reads the panes of both.
+
 ## [0.17.0] - 2026-12-17
 
 - `base: <branch>` in `operator.yaml` names the branch managed slots start from: a new or reset slot is checked out at the freshly fetched `origin/<branch>` whatever the main checkout holds, a base origin lacks or a failed fetch fails the job with a reason naming the base, and while the main checkout is on another branch or detached the daemon starts no job until it is back, saying so in its log. `operator validate` checks the base on origin and warns about a checkout off it, `--describe` prints the base in use and where it came from, and `operator init` writes origin's default branch as the base. Without `base`, nothing changes.
