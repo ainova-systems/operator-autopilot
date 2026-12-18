@@ -84,7 +84,7 @@ project's process is in the wrong repository.
 
 ```
 src/
-  cli.ts          the operator CLI (validate, run, trigger, enqueue, jobs, job, waits, state, claim, queue, job-exec)
+  cli.ts          the operator CLI (validate, run, trigger, enqueue, jobs, job, waits, status, state, claim, queue, job-exec)
   manifest.ts     operator.yaml: workflows, triggers (every/cron/on), operations, pools; all problems at once
   contract.ts     contract 1: the input file every run gets, the result file it writes back
   daemon.ts       leader lease, timers, dispatch into pools, observe runs, collect results, restart adoption
@@ -102,6 +102,7 @@ src/
   queue.ts        a private work queue with fixed status transitions (reserved collection work-queue)
   locks.ts        ends a lock only by its token (shortened to a second), never by deleting its key
   redact.ts       strips lock, lease and slot tokens from everything a command prints
+  status.ts       operator status: a bounded, read-only, versioned snapshot of health and work (docs/status.md)
   service.ts      the systemd user unit and `operator service` install / uninstall / status
   state/          one interface; ainoflow.ts (HTTP) and file.ts (tests and dry runs only)
 fixtures/demo/    a complete example project used by tests and the live demo

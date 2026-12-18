@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from 'node:fs';
-import { hostname, userInfo } from 'node:os';
+import { homedir, hostname, userInfo } from 'node:os';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -30,6 +30,7 @@ import { fireTrigger } from './triggers.ts';
 import { baseInUse, validateProject } from './validate.ts';
 import { credentialsFileFor, ensureCredentialsFile, manifestName, preflight, scaffold, trustAdvice } from './init.ts';
 import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
+import { allStatusText, buildStatus, serviceProjects, statusText, type ProjectStatus } from './status.ts';
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
 import { WaitStore } from './waits.ts';
 import { RUNTIME_VERSION } from './version.ts';
@@ -54,6 +55,9 @@ Commands:
   jobs                             List jobs (newest last)
   job <id>                         Show one job record
   waits                            List open waits
+  status                           A bounded snapshot of the project's health and work: slots, queue, what
+                                   waits on a person, failures, cooldowns, hosts, run times (docs/status.md)
+  status --all                     The same for every project with an operator@<project> service for this user
   tabs                             List per-subject herdr tabs: subject, operation, member, tab and session
   activity [dir]                   What works in a directory on this host (default: the current one): its herdr
                                    panes and their status, its newest Claude sessions and the last message
@@ -91,6 +95,7 @@ Options:
   --terminal <t>        init: where watched runs open, hc (Herdr Core, the default) or herdr; an existing operator.yaml keeps its own
   --host <h>            slot add: the host whose slot it is (default: the primary)
   --hosts               activity: every host's health and running jobs
+  --all                 status: every project set up as a service for this user (~/.config/operator/*.env)
   --status <s>          jobs: only this status
   --dry-run             run: start scripts, never agents, on a separate file state
   --allow-root          run: start even as root, where every agent could change the whole machine
@@ -135,6 +140,7 @@ const options = {
   terminal: { type: 'string' },
   host: { type: 'string' },
   hosts: { type: 'boolean' },
+  all: { type: 'boolean' },
   status: { type: 'string' },
   'dry-run': { type: 'boolean' },
   'allow-root': { type: 'boolean' },
@@ -318,6 +324,42 @@ async function commandWaits(values: Values): Promise<number> {
   const waits = await new WaitStore(openForCommand(manifest).docs).listOpen();
   print(values, waits, () => waits.map((w) => `${w.id}  ${w.workflow}  on ${w.on}${w.key ? `:${w.key}` : ''}  subject ${w.subject || '-'}  resumes ${w.resume}  since ${w.createdAt}`).join('\n') || 'no open waits');
   return 0;
+}
+
+/**
+ * The project's snapshot, read-only; with --all, every project whose service env file is in
+ * ~/.config/operator/. One project that cannot be read is an entry saying why, never a failed command.
+ */
+async function commandStatus(values: Values): Promise<number> {
+  if (!values.all) {
+    const manifest = load(values);
+    const status = await buildStatus(manifest, openForCommand(manifest).docs, { host: thisHost() });
+    print(values, status, () => statusText(status));
+    return 0;
+  }
+  if (values.manifest !== undefined) throw new UsageError('status --all reads the manifest each service names; drop --manifest');
+  const entries: ProjectStatus[] = [];
+  for (const found of serviceProjects(homedir())) entries.push(await serviceStatusEntry(values, found));
+  print(values, entries, () => allStatusText(entries));
+  return 0;
+}
+
+/**
+ * One project of status --all. Each project loads its own env file, so what one loads is taken out
+ * of the environment again before the next: a key never carries over to another project.
+ */
+async function serviceStatusEntry(values: Values, found: { project: string; manifest?: string; error?: string }): Promise<ProjectStatus> {
+  if (found.manifest === undefined) return { project: found.project, error: found.error ?? 'no manifest named' };
+  if (!existsSync(found.manifest)) return { project: found.project, error: 'manifest not found: ' + found.manifest };
+  const before = { ...process.env };
+  try {
+    const manifest = load({ ...values, manifest: found.manifest });
+    return await buildStatus(manifest, openForCommand(manifest).docs, { host: thisHost() });
+  } catch (error) {
+    return { project: found.project, error: errorText(error) };
+  } finally {
+    for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
+  }
 }
 
 /** What works in a directory on this host: no manifest, no state - read where the directory is. */
@@ -792,6 +834,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'jobs': return await commandJobs(values, rest, false);
       case 'job': return await commandJobs(values, rest, true);
       case 'waits': return await commandWaits(values);
+      case 'status': return await commandStatus(values);
       case 'tabs': return await commandTabs(values);
       case 'activity': return await commandActivity(values, rest);
       case 'pause': return await commandPause(values);
