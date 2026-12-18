@@ -470,7 +470,11 @@ an agent, retains the original task input and result contract, and uses its own 
 Claude model and CLI arguments are not forwarded. Untranslatable tool restrictions, injected
 system prompts or settings arguments make validation refuse fallback instead of dropping a policy.
 Codex uses `on-request` approvals and `read-only` for declared read access; write access uses
-`workspace-write` plus only the current run directory. No permission bypass is added. Fallback may
+`workspace-write` plus only the current run directory. No permission bypass is added. Nobody is at
+an unattended run to approve a request, so the service account's own Codex configuration turns on
+Codex's automatic reviewer (`approvals_reviewer = "auto_review"`) on every host that may run this
+fallback; without it each request is refused, and a task that needs the network or a write outside
+its sandbox fails. Fallback may
 return its contract as its final JSON message (including from a read-only sandbox); plain text,
 invalid JSON or exit zero alone is never success. Existing native Codex output/schema operations
 keep their output contract and read-only sandbox.
