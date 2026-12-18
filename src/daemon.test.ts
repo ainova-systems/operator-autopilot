@@ -1070,11 +1070,28 @@ test('each time a session becomes blocked, the root inbox hears what it asks, on
     runInPane: async (pane, command) => { if (command.includes('job-exec')) await base.runInPane(pane, command); },
   } });
   const notices = async (): Promise<string[]> => (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).map((item) => item.value.text).filter((text) => text.includes('is blocked')).sort();
+  // The inbox refuses the first notice: the next poll posts it.
+  const create = p.backend.docs.create.bind(p.backend.docs);
+  let refused = 0;
+  p.backend.docs.create = (async (collection: string, ...rest: unknown[]) => {
+    if (collection === ROOT_INBOX_COLLECTION && refused === 0) { refused += 1; throw new Error('inbox unreachable'); }
+    return (create as (...args: unknown[]) => Promise<unknown>)(collection, ...rest);
+  }) as typeof p.backend.docs.create;
   await daemon.acquireLeader();
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: 'blocked-1', name: 'test', kind: 'manual' } });
   await pollUntil(daemon, async () => (await notices()).length === 1, 30_000);
+  assert.equal(refused, 1);
   for (let i = 0; i < 3; i += 1) await daemon.poll();
   assert.equal((await notices()).length, 1, 'one episode is one notice, however many polls see it');
+  // A poll that cannot read the pane leaves the episode open: the same prompt is not told twice.
+  status = 'unreadable';
+  const read = daemon['herdr'].agentStatus;
+  daemon['herdr'].agentStatus = async () => { throw new Error('no answer'); };
+  await daemon.poll();
+  daemon['herdr'].agentStatus = read;
+  status = 'blocked';
+  for (let i = 0; i < 2; i += 1) await daemon.poll();
+  assert.equal((await notices()).length, 1);
   assert.match((await notices())[0] ?? '', /pr-9 op:idle is blocked: it asks: permission: trust this folder; its session waits in pane wT:p1/);
   status = 'working';
   await daemon.poll();

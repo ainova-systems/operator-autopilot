@@ -440,11 +440,13 @@ function activityTerminal(values: Values): TerminalKind | undefined {
  * terminal to ask in must say --terminal.
  */
 async function initTerminal(values: Values, named: TerminalKind | undefined): Promise<TerminalKind> {
-  if (values.terminal !== undefined) {
-    if (!(TERMINALS as readonly string[]).includes(values.terminal)) throw new UsageError(`--terminal expects ${TERMINALS.join(' or ')}`);
-    return values.terminal as TerminalKind;
+  if (values.terminal !== undefined && !(TERMINALS as readonly string[]).includes(values.terminal)) throw new UsageError(`--terminal expects ${TERMINALS.join(' or ')}`);
+  // An operator.yaml that exists decides where the session opens, so it is also what the preflight checks.
+  if (named) {
+    if (values.terminal !== undefined && values.terminal !== named) process.stderr.write(`warning: operator.yaml names terminal ${named}; --terminal ${values.terminal} is ignored - change the manifest to switch\n`);
+    return named;
   }
-  if (named) return named;
+  if (values.terminal !== undefined) return values.terminal as TerminalKind;
   const installed = installedTerminals();
   if (installed.length === 1 && installed[0]) return installed[0];
   // None installed: the preflight names hc's install, the default for a new project.

@@ -184,6 +184,8 @@ export class Daemon {
   private readonly localRuns = new Map<string, { jobId: string; attempt: number }>();
   private localRunsScanned = false;
   private readonly notified = new Set<string>();
+  /** Notices the root inbox could not take yet, by key; every poll posts them again until it does. */
+  private readonly unsent = new Map<string, string>();
   /** Per running job: how many times its agent has been blocked, whether it is now, and whether the root heard of it. */
   private readonly blocked = new Map<string, { episode: number; open: boolean; told: boolean }>();
   /** Interactive sessions seen idle without a result: since when, and how often they were nudged. */
@@ -523,6 +525,7 @@ export class Daemon {
     await this.refreshHold();
     await this.healthPass(now);
     await this.maintenancePass(now);
+    await this.postUnsent();
     const running = await this.jobs.list('running');
     for (const id of this.missingLeases.keys()) if (!running.some((job) => job.id === id)) this.missingLeases.delete(id);
     for (const job of running) {
@@ -884,19 +887,37 @@ export class Daemon {
   /**
    * Tells the person something only they can resolve: the terminal's own notification, and a notice in
    * the root inbox, which the communication session relays from whichever host raised it. The same key
-   * is one notice. True once the inbox holds it (without root sessions: once the terminal took the
-   * notification); false asks the caller to try again on a later poll.
+   * is one notice; one the inbox refuses is queued and posted again on every poll until it takes it.
+   * False only without root sessions, when the terminal did not take the notification: the caller
+   * tries again on a later poll.
    */
   private async alert(key: string, title: string, body: string): Promise<boolean> {
     const notified = await this.herdr.notify(title, body).then(() => true, () => false);
     // Without root sessions the terminal's notification is the only channel, so it is what is retried.
     if (!this.manifest.rootSessions) return notified;
+    const text = `${title.replace(/^operator: /, '')}: ${body}`;
     try {
-      await postInbox(this.backend.docs, key, `${title.replace(/^operator: /, '')}: ${body}`);
+      await postInbox(this.backend.docs, key, text);
+      this.unsent.delete(key);
       return true;
     } catch (error) {
-      this.log.warn('could not leave a notice for the root session; trying again later', { notice: key, error: errorText(error) });
-      return false;
+      // Queued: every later poll posts it until the inbox takes it, so the caller is done with it.
+      this.unsent.set(key, text);
+      this.log.warn('could not leave a notice for the root session; trying again on the next poll', { notice: key, error: errorText(error) });
+      return true;
+    }
+  }
+
+  /** Posts the notices an earlier poll could not; one the inbox still refuses waits for the next poll. */
+  private async postUnsent(): Promise<void> {
+    for (const [key, text] of [...this.unsent]) {
+      try {
+        await postInbox(this.backend.docs, key, text);
+        this.unsent.delete(key);
+        this.log.info('left a notice for the root session that an earlier poll could not', { notice: key });
+      } catch {
+        return;
+      }
     }
   }
 
@@ -1550,6 +1571,8 @@ export class Daemon {
   private async watchBlocked(job: JobRecord, paneId: string, status: string | undefined): Promise<void> {
     const state = this.blocked.get(job.id) ?? { episode: 0, open: false, told: false };
     this.blocked.set(job.id, state);
+    // A read that failed says nothing: the episode stays as it was, so one prompt is one notice.
+    if (status === undefined) return;
     if (status !== 'blocked') { state.open = false; return; }
     const fresh = !state.open;
     if (fresh) { state.open = true; state.episode += 1; state.told = false; }
