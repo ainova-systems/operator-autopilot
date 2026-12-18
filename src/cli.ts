@@ -248,7 +248,7 @@ async function commandRun(values: Values): Promise<number> {
     backend = openState(manifest);
     await checkCapabilities(manifest, backend);
   }
-  const daemon = new Daemon({ manifest, backend, log, herdr: createTerminal(manifest.terminal, manifest.project), dryRun });
+  const daemon = new Daemon({ manifest, backend, log, herdr: createTerminal(manifest.terminal, manifest.project, log), dryRun });
   const stop = (signal: string): void => { log.info('stopping', { signal }); daemon.stop(); };
   process.on('SIGTERM', () => stop('SIGTERM'));
   process.on('SIGINT', () => stop('SIGINT'));
@@ -349,14 +349,14 @@ async function commandStatus(values: Values): Promise<number> {
  * of the environment again before the next: a key never carries over to another project.
  */
 async function serviceStatusEntry(values: Values, found: { project: string; manifest?: string; error?: string }): Promise<ProjectStatus> {
-  if (found.manifest === undefined) return { project: found.project, error: found.error ?? 'no manifest named' };
-  if (!existsSync(found.manifest)) return { project: found.project, error: 'manifest not found: ' + found.manifest };
+  if (found.manifest === undefined) return { project: { name: found.project }, error: found.error ?? 'no manifest named' };
+  if (!existsSync(found.manifest)) return { project: { name: found.project }, error: 'manifest not found: ' + found.manifest };
   const before = { ...process.env };
   try {
     const manifest = load({ ...values, manifest: found.manifest });
     return await buildStatus(manifest, openForCommand(manifest).docs, { host: thisHost() });
   } catch (error) {
-    return { project: found.project, error: errorText(error) };
+    return { project: { name: found.project }, error: errorText(error) };
   } finally {
     for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
   }

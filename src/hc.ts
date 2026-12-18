@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { OperatorError } from './errors.ts';
+import type { Logger } from './log.ts';
 import { HerdrRefusal, type Herdr, type HerdrPane, type HerdrTab } from './herdr.ts';
 
 const run = promisify(execFile);
@@ -14,16 +15,36 @@ export const HC_LABELS = { project: 'operator.project', workspace: 'operator.wor
 
 /**
  * The labels Herdr App reads: a terminal with `herdr.space=<id>` shows in that space of the App, and
- * `herdr.tab=<id>` places it in that tab. An id the App does not know becomes a new space or tab, which
- * the App names itself (a space after its first terminal's folder). A terminal without them stays hidden.
+ * `herdr.tab=<id>` places it in that tab. An id the App does not know becomes a new space or tab: the App
+ * names a space after its first terminal's folder, and leaves a tab unnamed, which the runtime then
+ * names after its title (`nameAppTab`). A terminal without them stays hidden.
  */
 export const APP_LABELS = { space: 'herdr.space', tab: 'herdr.tab' } as const;
 
-/** The Core document where Herdr App keeps each machine's spaces and tabs; the runtime only reads it. */
-const APP_LAYOUT_DOC = 'herdr-app';
+/**
+ * The Core document where Herdr App keeps each machine's spaces and tabs. The runtime reads it, and
+ * writes only the `name` of a tab its own terminal stands in (`nameAppTab`).
+ */
+export const APP_LAYOUT_DOC = 'herdr-app';
 
 /** Reads one Core document's value, or undefined when Core does not answer or holds none. */
 export type HcDocReader = (name: string) => Promise<unknown>;
+
+/**
+ * A Core document with its version, read and written compare-and-set: `set` writes only while the
+ * version is still the one read, answers `conflict` when someone wrote in between, and `failure`
+ * when Core does not answer. Best effort: neither ever throws.
+ */
+export interface HcDocs {
+  get(name: string): Promise<{ value: unknown; version: number } | undefined>;
+  set(name: string, value: unknown, version: number): Promise<'ok' | 'conflict' | 'failure'>;
+}
+
+/** How long a new terminal's App tab is waited for before the runtime leaves it the App's own name. */
+const NAMING_WINDOW_MS = 120_000;
+const NAMING_RETRY_MS = 3_000;
+/** Writes tried against a document the App keeps changing before this attempt gives up. */
+const NAMING_WRITES = 3;
 
 /** `hc send` waits up to a minute for a person's unsent draft in the terminal before it types. */
 const SEND_TIMEOUT_MS = 90_000;
@@ -89,35 +110,111 @@ export function hcStatus(terminal: HcTerminal): string {
   return word === 'error' ? 'blocked' : word;
 }
 
-/** Asks Core for one document over `hc connect`, the protocol the App itself speaks; undefined on any failure. */
-export const defaultHcDocReader: HcDocReader = (name) => new Promise((resolve) => {
-  let child: ReturnType<typeof spawn>;
-  try { child = spawn('hc', ['connect'], { stdio: ['pipe', 'pipe', 'ignore'] }); } catch { resolve(undefined); return; }
-  let buffer = '';
-  let settled = false;
-  const finish = (value: unknown): void => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    child.kill();
-    resolve(value);
-  };
-  const timer = setTimeout(() => finish(undefined), 5_000);
-  child.on('error', () => finish(undefined));
-  child.on('close', () => finish(undefined));
-  child.stdout?.on('data', (chunk: Buffer) => {
-    buffer += chunk.toString('utf8');
-    for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
-      const line = buffer.slice(0, end);
-      buffer = buffer.slice(end + 1);
-      try {
-        const reply = JSON.parse(line) as { id?: unknown; result?: { value?: unknown } };
-        if (reply.id === 1) finish(reply.result?.value);
-      } catch { /* not a reply line */ }
-    }
+/** One reply of Core's JSON-RPC: its result, or its error kind. */
+type RpcReply = { result: unknown } | { error: string };
+
+/**
+ * One JSON-RPC call over `hc connect`, the protocol the App itself speaks; undefined when Core does
+ * not answer within 5 s or the call cannot be made.
+ */
+function hcRpc(method: string, params: Record<string, unknown>): Promise<RpcReply | undefined> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try { child = spawn('hc', ['connect'], { stdio: ['pipe', 'pipe', 'ignore'] }); } catch { resolve(undefined); return; }
+    let buffer = '';
+    let settled = false;
+    const finish = (value: RpcReply | undefined): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.kill();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(undefined), 5_000);
+    child.on('error', () => finish(undefined));
+    child.on('close', () => finish(undefined));
+    child.stdin?.on('error', () => finish(undefined));
+    child.stdout?.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf8');
+      for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        try {
+          const reply = JSON.parse(line) as { id?: unknown; result?: unknown; error?: { message?: unknown; data?: { kind?: unknown } } };
+          if (reply.id !== 1) continue;
+          if (reply.error) finish({ error: typeof reply.error.data?.kind === 'string' ? reply.error.data.kind : String(reply.error.message ?? 'error') });
+          else finish({ result: reply.result });
+        } catch { /* not a reply line */ }
+      }
+    });
+    child.stdin?.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })}\n`);
   });
-  child.stdin?.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'doc.get', params: { name } })}\n`);
-});
+}
+
+/** Asks Core for one document's value; undefined on any failure. */
+export const defaultHcDocReader: HcDocReader = async (name) => {
+  const reply = await hcRpc('doc.get', { name });
+  return reply && 'result' in reply ? (reply.result as { value?: unknown } | undefined)?.value : undefined;
+};
+
+/** Core's documents over `hc connect`, with their versions. */
+export const defaultHcDocs: HcDocs = {
+  async get(name) {
+    const reply = await hcRpc('doc.get', { name });
+    if (!reply || !('result' in reply)) return undefined;
+    const result = reply.result as { value?: unknown; version?: unknown } | undefined;
+    return typeof result?.version === 'number' ? { value: result.value, version: result.version } : undefined;
+  },
+  async set(name, value, version) {
+    const reply = await hcRpc('doc.set', { name, value, version });
+    if (!reply) return 'failure';
+    if ('result' in reply) return 'ok';
+    return reply.error === 'conflict' ? 'conflict' : 'failure';
+  },
+};
+
+/**
+ * The App layout with one tab named, or why it stays as it is: `absent` while the App has not adopted
+ * the terminal into the tab, `person` when someone gave the tab a name the runtime did not write,
+ * `named` when it already carries the title. Only that tab's `name` changes; every other byte of the
+ * layout is copied as it was, and no space or tab is ever added or removed.
+ */
+export function nameAppTab(layout: unknown, tabId: string, title: string, ours: ReadonlySet<string>): { layout: unknown } | 'absent' | 'person' | 'named' {
+  const spaces = (layout as { spaces?: unknown } | undefined)?.spaces;
+  if (!Array.isArray(spaces)) return 'absent';
+  for (const [spaceIndex, space] of (spaces as { tabs?: unknown }[]).entries()) {
+    if (!Array.isArray(space?.tabs)) continue;
+    for (const [tabIndex, tab] of (space.tabs as { id?: unknown; name?: unknown }[]).entries()) {
+      if (tab?.id !== tabId) continue;
+      const name = typeof tab.name === 'string' ? tab.name : '';
+      if (name === title) return 'named';
+      if (name !== '' && !ours.has(name)) return 'person';
+      const copy = structuredClone(layout) as { spaces: { tabs: { name?: unknown }[] }[] };
+      const target = copy.spaces[spaceIndex]?.tabs[tabIndex];
+      if (!target) return 'absent';
+      target.name = title;
+      return { layout: copy };
+    }
+  }
+  return 'absent';
+}
+
+/**
+ * Names one App tab: reads the layout, and writes it back at the version read; a write someone beat
+ * is read and tried again, a few times. `written`: this call named it; `failure`: Core did not answer.
+ */
+export async function nameAppTabOnce(docs: HcDocs, tabId: string, title: string, ours: ReadonlySet<string>): Promise<'written' | 'named' | 'absent' | 'person' | 'conflict' | 'failure'> {
+  for (let write = 0; write < NAMING_WRITES; write += 1) {
+    const doc = await docs.get(APP_LAYOUT_DOC).catch(() => undefined);
+    if (!doc) return 'failure';
+    const named = nameAppTab(doc.value, tabId, title, ours);
+    if (typeof named === 'string') return named;
+    const outcome = await docs.set(APP_LAYOUT_DOC, named.layout, doc.version).catch(() => 'failure' as const);
+    if (outcome === 'ok') return 'written';
+    if (outcome === 'failure') return 'failure';
+  }
+  return 'conflict';
+}
 
 /**
  * The App space a workspace's terminals go to: the space the person named after the workspace when
@@ -146,8 +243,66 @@ export function appSpace(layout: unknown, project: string, workspace: string): s
  * blocked; `notify` therefore adds nothing here, and what needs the person also goes to the root inbox.
  * Each is started with `--keep`: a terminal lost to a restart comes back at the same address with a
  * shell in its folder, where the runtime resumes its session as it does in a herdr pane.
+ *
+ * With `naming`, the App tab of each terminal the runtime opens carries the runtime's title for it
+ * (`item-1 op:plan`, `operator: root`) rather than its position: the App adopts a terminal into a tab
+ * a moment after it starts, so the tab is named once it appears, tried again for a bounded time, and a
+ * name a person gave it is never replaced.
  */
-export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc: HcDocReader = defaultHcDocReader): Herdr {
+export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc: HcDocReader = defaultHcDocReader, naming?: { docs: HcDocs; log?: Logger; windowMs?: number; retryMs?: number }): Herdr {
+  /** Terminals whose App tab is being named: the tab, the title it should carry, and the names the runtime gave it. */
+  interface Naming { tabId: string; title: string; ours: Set<string>; deadline: number; busy: Promise<void>; done: boolean; timer?: ReturnType<typeof setTimeout> }
+  const namings = new Map<string, Naming>();
+  const attemptNaming = async (address: string, entry: Naming): Promise<void> => {
+    if (!naming || namings.get(address) !== entry || entry.done) return;
+    const title = entry.title;
+    const outcome = await nameAppTabOnce(naming.docs, entry.tabId, title, entry.ours);
+    if (namings.get(address) !== entry) return;
+    if (outcome === 'written' || outcome === 'named') {
+      entry.ours.add(title);
+      if (outcome === 'written') naming.log?.info('named the Herdr App tab of a terminal', { terminal: address, tab: entry.tabId, title });
+      if (title === entry.title) entry.done = true;
+      return;
+    }
+    if (outcome === 'person') {
+      entry.done = true;
+      naming.log?.info('a person named the Herdr App tab of a terminal; the runtime leaves that name', { terminal: address, tab: entry.tabId, title });
+      return;
+    }
+    if (Date.now() >= entry.deadline) {
+      entry.done = true;
+      const why = outcome === 'absent' ? 'Herdr App has not shown the terminal as a tab' : outcome === 'conflict' ? 'the App layout kept changing under each write' : 'Herdr Core did not answer';
+      naming.log?.info('gave up naming the Herdr App tab of a terminal; it keeps the App\'s own name', { terminal: address, tab: entry.tabId, title, why });
+      return;
+    }
+    // Not adopted yet, or the write lost a race: a later try, as long as the window lasts. One chain
+    // per terminal: an attempt queued while another was in flight replaces that one's timer.
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => { entry.busy = entry.busy.then(() => attemptNaming(address, entry)); }, naming.retryMs ?? NAMING_RETRY_MS);
+    entry.timer.unref?.();
+  };
+  /** Starts naming a terminal's App tab after `title`; `previous` is a title the runtime gave it before. */
+  const nameTab = (address: string, tabId: string, title: string, previous?: string): void => {
+    if (!naming) return;
+    let entry = namings.get(address);
+    if (!entry || entry.tabId !== tabId) {
+      if (entry?.timer) clearTimeout(entry.timer);
+      entry = { tabId, title, ours: new Set(), deadline: 0, busy: Promise.resolve(), done: false };
+      namings.set(address, entry);
+    }
+    if (previous && previous !== title) entry.ours.add(previous);
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.title = title;
+    entry.deadline = Date.now() + (naming.windowMs ?? NAMING_WINDOW_MS);
+    entry.done = false;
+    const current = entry;
+    current.busy = current.busy.then(() => attemptNaming(address, current)).catch(() => undefined);
+  };
+  const forgetNaming = (address: string): void => {
+    const entry = namings.get(address);
+    if (entry?.timer) clearTimeout(entry.timer);
+    namings.delete(address);
+  };
   const get = async (address: string): Promise<HcTerminal> => {
     const terminal = parse(await exec(['get', address]), 'get') as unknown as HcTerminal;
     // A finished terminal is gone for the runtime: nothing runs in it any more.
@@ -161,6 +316,7 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
       '--label', `${APP_LABELS.space}=${space}`, '--label', `${APP_LABELS.tab}=${tab}`, '--label', `${HC_LABELS.project}=${project}`, '--label', `${HC_LABELS.workspace}=${workspace}`, '--label', `${HC_LABELS.title}=${label}`, '--label', `where=${workspace} / ${label}`]), 'run');
     const address = created['address'];
     if (typeof address !== 'string' || !address) throw new OperatorError('HERDR_PROTOCOL', 'hc run returned no terminal address');
+    nameTab(address, tab, label);
     return { tabId: address, paneId: address, workspaceId: workspace };
   };
   return {
@@ -177,10 +333,15 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
       await exec(['send', paneId, command], SEND_TIMEOUT_MS);
     },
     async setTitle(paneId: string, title: string): Promise<void> {
-      const workspace = (await get(paneId)).labels?.[HC_LABELS.workspace];
+      const labels = (await get(paneId)).labels;
+      const workspace = labels?.[HC_LABELS.workspace];
       await exec(['label', paneId, `${HC_LABELS.title}=${title}`, ...(workspace ? [`where=${workspace} / ${title}`] : [])]);
+      // Only a terminal this runtime labelled for the App has a tab it may name.
+      const tab = labels?.[APP_LABELS.tab];
+      if (tab && labels?.[HC_LABELS.project] === project) nameTab(paneId, tab, title, labels[HC_LABELS.title]);
     },
     async closeTab(tabId: string): Promise<'closed' | 'gone'> {
+      forgetNaming(tabId);
       try {
         await exec(['kill', tabId]);
       } catch (error) {

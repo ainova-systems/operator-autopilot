@@ -7,7 +7,7 @@ import { JobStore, type JobRecord, type JobStatus } from './jobs.ts';
 import { declaredHosts, MONITOR_OPERATION, namesHosts, ROOT_WORKFLOW, type Manifest } from './manifest.ts';
 import { readPause, type PauseRecord } from './pause.ts';
 import { PROVIDER_COOLDOWNS, type QuotaWait } from './provider-quota.ts';
-import { ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, type InboxItem, type RootSession } from './root.ts';
+import { ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, WAIT_QUESTION_HINT, WAIT_QUESTION_LEAD, type InboxItem, type RootSession } from './root.ts';
 import { listExtraSlots } from './slots.ts';
 import type { DocStore } from './state/types.ts';
 import type { TerminalKind } from './terminal.ts';
@@ -86,7 +86,10 @@ export interface StatusSnapshot {
 }
 
 /** One entry of operator status --all: a project's snapshot, or why it has none. */
-export type ProjectStatus = StatusSnapshot | { project: string; error: string };
+export type ProjectStatus = StatusSnapshot | ProjectError;
+
+/** A project of operator status --all that has no snapshot: `project` is an object, as in a snapshot. */
+export interface ProjectError { project: { name: string }; error: string }
 
 interface ActivityRun { job: string; status?: string; last?: string }
 interface ActivityRecord { host: string; at: string; runs: ActivityRun[] }
@@ -104,6 +107,33 @@ function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[middle] ?? 0 : Math.round(((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2);
+}
+
+/**
+ * The question alone: the inbox notice opens with the asking run's title and the lead-in, and ends
+ * with the runtime's hint on how to answer, cut short with an ellipsis when the notice was too long.
+ * None of those is the run's question, and the wait already names its workflow, resume and subject.
+ */
+export function waitQuestion(text: string | undefined): string | null {
+  if (text === undefined) return null;
+  return clean(withoutLead(withoutHint(text)));
+}
+
+function withoutHint(text: string): string {
+  if (text.endsWith(' ' + WAIT_QUESTION_HINT)) return text.slice(0, -(WAIT_QUESTION_HINT.length + 1));
+  if (text.endsWith('…')) {
+    const body = text.slice(0, -1);
+    for (let length = WAIT_QUESTION_HINT.length - 1; length > 0; length -= 1) {
+      const cut = ' ' + WAIT_QUESTION_HINT.slice(0, length);
+      if (body.endsWith(cut)) return body.slice(0, -cut.length);
+    }
+  }
+  return text;
+}
+
+function withoutLead(text: string): string {
+  const at = text.indexOf(WAIT_QUESTION_LEAD);
+  return at === -1 ? text : text.slice(at + WAIT_QUESTION_LEAD.length);
 }
 
 function manifestHosts(manifest: Manifest): string[] {
@@ -165,9 +195,13 @@ export async function buildStatus(manifest: Manifest, docs: DocStore, options: {
       lastMessage: clean(seen?.last),
     };
   };
+  const hostScoped = namesHosts(manifest);
+  const hostNames = reportedHosts(manifest, health, options.host);
+  // A manifest that names no hosts runs every slot on its one host; with several recorded, which one is not known.
+  const slotHost = (named: string | undefined): string | null => named ?? (hostScoped || hostNames.length !== 1 ? null : hostNames[0] ?? null);
   const slots: SlotView[] = [
-    ...[...manifest.pools.values()].flatMap((pool) => (pool.kind === 'workspaces' ? pool.members.map((member) => ({ pool: pool.name, member: member.name, host: member.host ?? null, onDemand: false })) : [])),
-    ...extraSlots.map((slot) => ({ pool: slot.pool, member: slot.name, host: slot.host ?? null, onDemand: true })),
+    ...[...manifest.pools.values()].flatMap((pool) => (pool.kind === 'workspaces' ? pool.members.map((member) => ({ pool: pool.name, member: member.name, host: slotHost(member.host), onDemand: false })) : [])),
+    ...extraSlots.map((slot) => ({ pool: slot.pool, member: slot.name, host: slotHost(slot.host), onDemand: true })),
   ].slice(0, STATUS_LIMITS.slots).map((slot) => ({ ...slot, job: slotJob(slot.pool, slot.member) }));
 
   const queued = jobs.filter((job) => job.status === 'queued').map((job) => ({ job, since: queuedSince(job) })).sort((a, b) => a.since.localeCompare(b.since));
@@ -205,11 +239,10 @@ export async function buildStatus(manifest: Manifest, docs: DocStore, options: {
   const monitorRuns = jobs.filter((job) => job.workflow === ROOT_WORKFLOW && job.operation === MONITOR_OPERATION)
     .map((job) => job.outcome?.finishedAt ?? job.run?.startedAt).filter((at): at is string => at !== undefined).sort();
 
-  const hostScoped = namesHosts(manifest);
   // With hosts named, each host pauses on its own and no project-wide pause exists.
   const projectPause = hostScoped ? undefined : await readPause(docs);
   const hosts: HostView[] = [];
-  for (const host of reportedHosts(manifest, health, options.host)) {
+  for (const host of hostNames) {
     const record = health.find((candidate) => candidate.host === host);
     const paused = pauseView(hostScoped ? await readPause(docs, host) : projectPause);
     hosts.push(record ? {
@@ -257,7 +290,7 @@ export async function buildStatus(manifest: Manifest, docs: DocStore, options: {
           subject: wait.subject,
           createdAt: wait.createdAt,
           // The daemon leaves a run's question in the inbox under this key when the run ends needing input.
-          question: clean(questions.get('q:' + wait.jobId + ':' + String(wait.attempt))),
+          question: waitQuestion(questions.get('q:' + wait.jobId + ':' + String(wait.attempt))),
         })),
       },
       blocked,
@@ -308,9 +341,10 @@ export function statusText(status: StatusSnapshot): string {
     'project ' + p.name + ': operator ' + p.version + ', state ' + p.state + ', terminal ' + p.terminal + (p.primary ? ', primary ' + p.primary : '') + (p.hosts.length > 0 ? ', hosts ' + p.hosts.join(' ') : ''),
     'paused: ' + (status.paused ? pauseText(status.paused) : 'no'),
     'root: ' + (root.configured
-      ? 'monitor ' + (root.monitor ? 'on' : 'off')
+      // The monitor runs only when an event raises it, so no retained run is the normal state.
+      ? 'monitor ' + (root.monitor ? 'on (runs on events; ' + (root.monitorLastRunAt ? 'last ' + ago(root.monitorLastRunAt) : 'none kept') + ')' : 'off')
         + ', communication session ' + (root.communication.recorded ? 'on ' + (root.communication.host ?? '-') : 'not started')
-        + ', ' + root.inbox.undelivered + ' undelivered notice(s), monitor last ran ' + (root.monitorLastRunAt ? ago(root.monitorLastRunAt) : 'never')
+        + ', ' + root.inbox.undelivered + ' undelivered notice(s)'
       : 'not configured'),
     'slots: ' + status.slots.length + ', ' + status.slots.filter((slot) => slot.job !== null).length + ' busy',
     ...status.slots.map((slot) => '  ' + slot.pool + '/' + slot.member + (slot.onDemand ? ' (on demand)' : '') + '  host ' + (slot.host ?? '-') + '  ' + (slot.job
@@ -359,5 +393,5 @@ export function serviceProjects(home: string): { project: string; manifest?: str
 /** The summary of --all: each project's block, or the line saying why it has none. */
 export function allStatusText(entries: ProjectStatus[]): string {
   if (entries.length === 0) return 'no operator service is set up for this user (~/.config/operator/*.env)';
-  return entries.map((entry) => ('error' in entry ? 'project ' + entry.project + ': error: ' + entry.error : statusText(entry))).join('\n\n');
+  return entries.map((entry) => ('error' in entry ? 'project ' + entry.project.name + ': error: ' + entry.error : statusText(entry))).join('\n\n');
 }

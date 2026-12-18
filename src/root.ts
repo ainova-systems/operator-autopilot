@@ -23,6 +23,21 @@ const RESTART_EVERY_MS = 5 * 60_000;
 const NOTICE_LIMIT = 400;
 const MESSAGE_LIMIT = 1_500;
 const ROOT_TAB = 'operator: root';
+/**
+ * The panes whose title this process has set, per terminal adapter: a session the runtime finds
+ * running - one `operator init` opened and exited before its tab could be named, or one a restart
+ * left - gets its title once, not on every pass.
+ */
+const titled = new WeakMap<Herdr, Set<string>>();
+
+/** Gives the session's pane its title once per adapter; display only, so a refusal is ignored. */
+async function titleOnce(herdr: Herdr, paneId: string): Promise<void> {
+  const panes = titled.get(herdr) ?? new Set<string>();
+  titled.set(herdr, panes);
+  if (panes.has(paneId)) return;
+  panes.add(paneId);
+  await herdr.setTitle(paneId, ROOT_TAB).catch(() => undefined);
+}
 
 export interface RootSession {
   host: string;
@@ -126,6 +141,7 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
   if (record && record.host === deps.host) {
     const state = await paneState(deps.herdr, record.paneId);
     if (state === 'unreachable') return { session: record, action: 'unreachable' };
+    if (state !== 'gone') await titleOnce(deps.herdr, record.paneId);
     if (state === 'agent') return { session: record, action: 'running' };
     if (state === 'shell') {
       if (now.getTime() - Date.parse(record.restartedAt ?? record.startedAt) < RESTART_EVERY_MS) return { session: record, action: 'running' };
@@ -139,7 +155,7 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
     }
   }
   const tab = await rootTab(deps);
-  await deps.herdr.setTitle(tab.paneId, ROOT_TAB).catch(() => undefined);
+  await titleOnce(deps.herdr, tab.paneId);
   const previous = record?.sessionId;
   const resume = previous !== undefined && claudeSessionExists(deps.manifest.root, previous, process.env) === true;
   const sessionId = resume && previous ? previous : randomUUID();
@@ -162,6 +178,23 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
   await deps.herdr.runInPane(tab.paneId, await startLine(deps.manifest, dir, { id: sessionId, resume }, systemFile, firstFile));
   deps.log.info('started the communication session', { pane: tab.paneId, resumed: resume });
   return { session, action: 'started' };
+}
+
+/**
+ * What the daemon appends to a run's question in the root inbox, telling the person how to answer.
+ * It is the runtime's own text, not the question: operator status takes it off again.
+ */
+export const WAIT_QUESTION_HINT = '(operator waits lists open questions; answer with operator trigger)';
+
+/**
+ * What stands between the asking run's title and its question in the root inbox. Like the hint, it is
+ * the runtime's own text: operator status takes the title and this lead-in off again.
+ */
+export const WAIT_QUESTION_LEAD = ' asks the person: ';
+
+/** The root inbox notice of a run that ends asking the person: who asks, the question, how to answer. */
+export function waitNotice(title: string, question: string): string {
+  return `${title}${WAIT_QUESTION_LEAD}${question} ${WAIT_QUESTION_HINT}`;
 }
 
 /** Leaves a notice for the person; the same key twice is one notice. */

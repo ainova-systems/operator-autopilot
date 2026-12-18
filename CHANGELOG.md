@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `operator status` names the host a slot runs on when the manifest names no hosts, shows an open wait's question alone, without the asking run's title or the runtime's answering hint, reads the monitor as running on events instead of as never run, and gives a failed `--all` entry `project` as `{ name }` like every other entry, as docs/status.md describes.
+- Fixed `terminal: hc`: each Herdr App tab the runtime opens - a run, the root and monitor sessions - now carries the runtime's title (`item-1 op:plan`, `operator: root`) instead of its position, and a name a person gave the tab is never replaced.
 - `operator init` writes the `work` operation as `kind: interactive`, a Claude session in the slot's tab the person can question and redirect, and the root's setup task and the setup prompts explain the operation kinds; `operator validate`, the daemon at start and every command that reads the manifest warn about a Claude `agent` operation with `placement: herdr`, whose tab nobody can talk to.
 - The `minimal` and `team` example manifests name `state.provider: ainoflow`, without which `operator validate` refused them, and the team example runs every Claude phase it places in a tab as `kind: interactive`.
 

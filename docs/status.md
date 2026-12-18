@@ -14,11 +14,13 @@ operator status --all [--json]
 `--all` reads every project that has an `operator@<project>` service set up for this user: one per
 `~/.config/operator/<project>.env`, with the manifest its `OPERATOR_MANIFEST` line names. Nothing else in
 that file is read into the output. It prints an array with one entry per project, sorted by the env
-file's name: the project's snapshot, or `{ "project": "<name>", "error": "<why>" }` when its env file
-names no manifest, the manifest is not found or does not load, or its state cannot be opened (for
-example, `AINOFLOW_API_KEY` is not in reach). One broken project never fails the command: `--all`
-exits 0. Each project loads its own `envFile`, and what it loaded is taken out of the environment
-again before the next project, so one project's key never reaches another.
+file's name: the project's snapshot, or `{ "project": { "name": "<name>" }, "error": "<why>" }`
+when its env file names no manifest, the manifest is not found or does not load, or its state cannot
+be opened (for example, `AINOFLOW_API_KEY` is not in reach). Every entry carries `project` as an
+object, so a reader takes `entry.project.name` from either kind and tells a failed one by its
+`error`. One broken project never fails the command: `--all` exits 0. Each project loads its own
+`envFile`, and what it loaded is taken out of the environment again before the next project, so one
+project's key never reaches another.
 
 The snapshot carries only generic runtime data. It never holds a job's `input`, a Claude or Codex
 session id, a run directory, a pane id, or a lock, lease or slot token. Free text - an agent's last
@@ -30,6 +32,11 @@ anything that reads as a credential, as host health records are.
 The snapshot is a contract other tools depend on. `schema` is `1`; a field whose meaning changes, or
 one that goes away, comes with a new schema number. Times are ISO 8601 UTC strings; a value that is
 not known is `null`, never a missing field.
+
+Schema 1 was settled once more before any tool read it, and stays `1`: a slot reports its host when
+the manifest names none, a wait's question is the run's question alone, without the asking run's
+title in front or the runtime's answering hint behind it, and a
+failed `--all` entry carries `project` as `{ name }` like a snapshot does.
 
 | Field | Meaning |
 |---|---|
@@ -47,17 +54,17 @@ not known is `null`, never a missing field.
 | `root.communication.recorded` | Whether a communication session has been recorded. |
 | `root.communication.host` | The host it was recorded on, or `null`. |
 | `root.inbox.undelivered` | Notices for the person not yet typed into the communication session. |
-| `root.monitorLastRunAt` | When the newest retained monitor run finished (or started, while it runs), or `null`. |
+| `root.monitorLastRunAt` | The newest retained monitor run: when it finished (or started, while it runs), or `null`. The monitor runs only when an event raises it - a failure, a stuck job, a host that needs a look - so `null` with the monitor on is the normal state of a quiet project, and the summary says `monitor on (runs on events; none kept)`. |
 | `slots[]` | Every member of every `workspaces` pool in the manifest, then every on-demand slot. |
 | `slots[].pool`, `.member` | The pool and the member's name. |
-| `slots[].host` | The member's host, or `null` when it names none. |
+| `slots[].host` | The host the slot runs on. With hosts named, the member's host, or `null` when it names none. With none named, the one host `hosts` reports on - the host that left a health record, else this one - and `null` only when several hosts left a record, so which one runs the slot is not known. |
 | `slots[].onDemand` | `true` for an on-demand slot (`operator slot add`). |
 | `slots[].job` | The running job in the slot, or `null`: `{ id, workflow, operation, subject, provider, startedAt, status, agent, lastMessage }`. `provider` is `claude`, `codex` or `null` for a command; `agent` is the pane status (`idle`, `working`, `blocked`, `done`, ...) and `lastMessage` the session's last reply, both as the job's host last recorded them, else `null`. A job placed for reading only is shown when no job holds the slot. |
 | `queue.count` | Queued jobs, the same number `operator jobs --status queued` lists. |
 | `queue.deferred` | How many of them wait on a provider cooldown or a `notBefore` still ahead. |
 | `queue.oldest` | The job longest in the queue, or `null`: `{ id, workflow, operation, subject, queuedAt, ageSeconds, waitingFor }`. `queuedAt` is when its current attempt was queued; `waitingFor` why it has not started, or `null`. |
 | `attention.waits.count` | Open waits. |
-| `attention.waits.items[]` | The oldest open waits: `{ id, workflow, resume, subject, createdAt, question }`. `resume` is the operation an answer starts; `question` is the run's question as the root inbox holds it, or `null`. |
+| `attention.waits.items[]` | The oldest open waits: `{ id, workflow, resume, subject, createdAt, question }`. `resume` is the operation an answer starts; `question` is the run's question alone, or `null`: the root inbox notice also opens with the asking run's title and `asks the person:`, and ends with a hint on how to answer, and the runtime takes both off, since the item already names its workflow, resume and subject. |
 | `attention.blocked[]` | Running jobs whose agent its host last recorded as `blocked`: `{ id, workflow, operation, subject, host, lastMessage }`. |
 | `failures.lastDay` | Retained jobs that failed in the last 24 hours. |
 | `failures.recent[]` | The newest of them: `{ id, workflow, operation, subject, host, finishedAt, reason }`. |
