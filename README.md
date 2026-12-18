@@ -80,6 +80,9 @@ Done when:
 - the workflow is described in the repository (operator.yaml, a discovery that decides the next
   operation for each pull request, and one skill per phase) and validated, with tests;
 - each agent slot is a locked git worktree of this checkout, unless I choose separate clones;
+- every operation placed in a tab is `kind: interactive`, a session I can question and redirect, and
+  `kind: agent` only for runs nobody watches, unless I choose otherwise (the Operator repository's
+  docs/manifest.md > Operations explains the kinds);
 - a dry run lists, for the current pull requests and queue, the operation each would get and why,
   and I agree with every line;
 - the service is installed only after I say go.
@@ -114,6 +117,9 @@ Done when:
 - operator.yaml and a discovery built on the pack's helpers are validated, with tests, and the pack's
   forge contract test passes against the configured code host;
 - each agent slot is a locked git worktree of this checkout, unless I choose separate clones;
+- every operation placed in a tab is `kind: interactive`, a session I can question and redirect, and
+  `kind: agent` only for runs nobody watches, unless I choose otherwise (the Operator repository's
+  docs/manifest.md > Operations explains the kinds);
 - a dry run lists, for the current pull requests and queue, the operation each would get and why,
   and I agree with every line;
 - the service is installed only after I say go.

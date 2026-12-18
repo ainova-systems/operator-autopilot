@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseResult } from './contract.ts';
 import { parseManifest } from './manifest.ts';
+import { fileStateProblem } from './state/open.ts';
 
 const ROOT = join(import.meta.dirname, '..');
 const read = (path: string): string => readFileSync(join(ROOT, path), 'utf8');
@@ -37,13 +38,15 @@ test('docs/manifest.md documents no key the parser refuses', () => {
   assert.deepEqual([...documentedKeys()].filter((key) => !accepted.has(key)), []);
 });
 
-test('every example manifest parses', () => {
+test('every example manifest parses without a warning, and names state every host it lists can reach', () => {
   const examples = readdirSync(join(ROOT, 'examples'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   assert.ok(examples.includes('minimal') && examples.includes('team'));
   for (const name of examples) {
     const path = join(ROOT, 'examples', name, 'operator.yaml');
-    const { manifest } = parseManifest(readFileSync(path, 'utf8'), path);
+    const { manifest, warnings } = parseManifest(readFileSync(path, 'utf8'), path);
     assert.ok(manifest.workflows.size > 0, name);
+    assert.deepEqual(warnings, [], name);
+    assert.equal(fileStateProblem(manifest, { env: {}, home: tmpdir() })?.message, undefined, name);
   }
 });
 

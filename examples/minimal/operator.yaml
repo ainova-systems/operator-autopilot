@@ -6,6 +6,7 @@ project: acme-tasks
 # AINOFLOW_API_KEY, the state backend's key, from a file only the service user can read.
 envFile: ~/.config/operator/acme-tasks.env
 envKeys: [AINOFLOW_API_KEY]
+state: { provider: ainoflow }
 pools:
   # Two working directories, w1 and w2: locked git worktrees of the main checkout
   # (git worktree add --lock ../acme-w1). A run holds one for as long as it runs.

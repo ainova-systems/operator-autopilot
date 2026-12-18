@@ -249,5 +249,9 @@ The default prompts:
 - `validate --describe` also runs each script with `--describe` and expects `{"contract": 1}` on its
   output, so a script answers that flag before it reads its input, and prints the base slots start
   from and whether the manifest's `base` set it or it was taken from the main checkout.
+- An `agent` operation with `engine: claude` and `placement: herdr` is a warning, printed by
+  `validate` and by every command that reads the manifest, the daemon at start included: its tab shows
+  `claude -p` output nobody can talk to, so work a person should steer is `kind: interactive`. The
+  root sessions' own monitor is not judged.
 - With `base`, a main checkout on another branch or a detached HEAD is a warning; a base origin does
   not have, or an origin that cannot be asked, is a problem, unless `--offline` is passed.

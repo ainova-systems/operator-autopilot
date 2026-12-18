@@ -9,6 +9,23 @@ What init wrote (only what did not exist):
 - `operator/discover.mjs` - the starter discovery: every Markdown file in `tasks/` is a task;
 - `operator/root.md` - this project's instructions for the root sessions, still to be written.
 
+## Concepts
+
+The kinds and every key are in the Operator repository's docs/manifest.md > Operations; in short:
+
+- **Root sessions and slots.** You and the monitor are the root sessions, on the project's main
+  checkout. Slots are worktrees of it where the runtime places runs, one task at a time.
+- **Kinds.** `script` runs a shell command. `agent` runs an agent CLI that answers once and exits
+  (`claude -p`, `codex exec`): nobody can talk to it, so it suits unattended runs such as
+  background checks. `interactive` is a normal Claude session in a tab that the person can question
+  and redirect while it works. Work placed in a tab that the person should see and steer is
+  `interactive`; `agent` is for runs nobody attends.
+- **Placement.** `placement: herdr` opens a tab in the terminal the manifest names (`terminal`:
+  Herdr Core or herdr); `headless` runs without one.
+- **`tabs: per-subject`** keeps one session per subject - a pull request, a task - across its
+  phases, so each later run continues the conversation the person already had with it.
+- **The result file** is the only proof that a run ended: the runtime collects it, never the screen.
+
 ## Goal
 
 The repository is run by the runtime with a workflow of its own: tasks reach a slot, are done the
@@ -26,6 +43,7 @@ a closed card), and the person decides only what is theirs.
 - the operations do the work the way this repository does it: its branching, its checks, its
   review, its preview or QA environments, its existing agent rules and skills (`intelligence`, when
   the repository uses it, keeps shared skills in step);
+- every operation placed in a tab is `interactive` unless the person chose otherwise;
 - `operator validate --describe` passes, and a dry run (`operator run --dry-run`, stopped once it has
   shown its first passes) lists for the current tasks the operation each would get, and the person
   agrees with every line;

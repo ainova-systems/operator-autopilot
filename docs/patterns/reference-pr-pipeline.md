@@ -9,7 +9,7 @@ with a backend, a frontend and per-pull-request preview environments; numbers ar
 |---|---|
 | Slots | 3 delivery and 2 clarification slots, each a locked git worktree of the main checkout; a PR lives in the slot its branch names |
 | Discovery | a script every 5 minutes, exclusive, in the control checkout on the integration branch |
-| Engines | interactive Claude sessions for plan, implement, verify, clarify; a read-only review engine limited to 3 at once; agent runs for intake, review verdict, merge |
+| Engines | interactive Claude sessions for every phase placed in a slot's tab: intake, plan, implement, review verdict, verify, merge, clarify; a read-only review engine limited to 3 at once |
 | Queue | task files in the repository with ready / needs-decision status, and code-host issues carrying a queue label, taken only when a trusted project account opened the issue, or someone who can triage applied the label and neither title nor text changed since; quotas per source |
 | QA | a preview per ready PR; `readyLimit` 6; isolated test suites for every head, drafts included |
 | Tracker | the code host: milestones for phases, labels for owner signals and factors, comments for questions |
@@ -18,13 +18,13 @@ with a backend, a frontend and per-pull-request preview environments; numbers ar
 
 | Operation | Kind | Triggered by discovery when | Ends |
 |---|---|---|---|
-| intake | agent | a delivery slot is free and an eligible item exists, or a queue issue a merged PR already closes is still open | draft PR in In Queue, or the reason nothing fits; a taken issue gets one comment naming the PR, which closes it on merge |
+| intake | interactive | a delivery slot is free and an eligible item exists, or a queue issue a merged PR already closes is still open | draft PR in In Queue, or the reason nothing fits; a taken issue gets one comment naming the PR, which closes it on merge |
 | plan | interactive | In Queue | Development, or a question |
 | implement | interactive | Development with work pending; any later phase with a conflict | review request, Verification, or a question |
 | review | agent, read-only | implement pushed a head | review verdict |
-| review-verdict | agent | the review finished | report posted, factor written, back to implement |
+| review-verdict | interactive | the review finished | report posted, factor written, back to implement |
 | verify | interactive | Verification (admission, then verification); new owner input or tickets in Human Review; revalidate | Human Review, back to Development with evidence, or `noop` while QA catches up |
-| merge | agent | accepted, in Human Review or Merge Queue | merged, or one refusal comment |
+| merge | interactive | accepted, in Human Review or Merge Queue | merged, or one refusal comment |
 | clarify | interactive | a clarification slot is free; a clarification PR has new input or is settled | READY and merged, or a question |
 
 ## Discovery order for one pull request
