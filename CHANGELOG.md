@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-18
+
 - `terminal: hc` in `operator.yaml` places watched runs and the root sessions in Herdr Core terminals that Herdr App shows as tabs of the workspace's space, kept across a restart so the runtime resumes their sessions in place; a manifest without `terminal` keeps herdr, so a project switches with one line. `operator init` picks the terminal installed on the host, asks which when both are, and takes `--terminal`; `operator activity` reads the terminal the manifest names.
 - With root sessions, everything that waits on a person reaches the communication session from any host, on herdr too: a run whose agent becomes blocked (with what it asks, on Herdr Core), an idle session past its nudges, a tab whose next run waits too long, a quota continuation that needs a person, a failure when no monitor looks at it, and a full pause. A blocked agent is now seen on the next poll rather than at the next lease renewal.
 
