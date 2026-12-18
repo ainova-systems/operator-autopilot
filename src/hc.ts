@@ -275,7 +275,9 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
       naming.log?.info('gave up naming the Herdr App tab of a terminal; it keeps the App\'s own name', { terminal: address, tab: entry.tabId, title, why });
       return;
     }
-    // Not adopted yet, or the write lost a race: a later try, as long as the window lasts.
+    // Not adopted yet, or the write lost a race: a later try, as long as the window lasts. One chain
+    // per terminal: an attempt queued while another was in flight replaces that one's timer.
+    if (entry.timer) clearTimeout(entry.timer);
     entry.timer = setTimeout(() => { entry.busy = entry.busy.then(() => attemptNaming(address, entry)); }, naming.retryMs ?? NAMING_RETRY_MS);
     entry.timer.unref?.();
   };

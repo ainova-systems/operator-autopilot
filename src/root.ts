@@ -23,6 +23,21 @@ const RESTART_EVERY_MS = 5 * 60_000;
 const NOTICE_LIMIT = 400;
 const MESSAGE_LIMIT = 1_500;
 const ROOT_TAB = 'operator: root';
+/**
+ * The panes whose title this process has set, per terminal adapter: a session the runtime finds
+ * running - one `operator init` opened and exited before its tab could be named, or one a restart
+ * left - gets its title once, not on every pass.
+ */
+const titled = new WeakMap<Herdr, Set<string>>();
+
+/** Gives the session's pane its title once per adapter; display only, so a refusal is ignored. */
+async function titleOnce(herdr: Herdr, paneId: string): Promise<void> {
+  const panes = titled.get(herdr) ?? new Set<string>();
+  titled.set(herdr, panes);
+  if (panes.has(paneId)) return;
+  panes.add(paneId);
+  await herdr.setTitle(paneId, ROOT_TAB).catch(() => undefined);
+}
 
 export interface RootSession {
   host: string;
@@ -126,6 +141,7 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
   if (record && record.host === deps.host) {
     const state = await paneState(deps.herdr, record.paneId);
     if (state === 'unreachable') return { session: record, action: 'unreachable' };
+    if (state !== 'gone') await titleOnce(deps.herdr, record.paneId);
     if (state === 'agent') return { session: record, action: 'running' };
     if (state === 'shell') {
       if (now.getTime() - Date.parse(record.restartedAt ?? record.startedAt) < RESTART_EVERY_MS) return { session: record, action: 'running' };
@@ -139,7 +155,7 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
     }
   }
   const tab = await rootTab(deps);
-  await deps.herdr.setTitle(tab.paneId, ROOT_TAB).catch(() => undefined);
+  await titleOnce(deps.herdr, tab.paneId);
   const previous = record?.sessionId;
   const resume = previous !== undefined && claudeSessionExists(deps.manifest.root, previous, process.env) === true;
   const sessionId = resume && previous ? previous : randomUUID();

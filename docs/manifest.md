@@ -75,6 +75,8 @@ installed on the host, asks which when both are (offering `hc`), and takes `--te
   name into the App's layout (the Core document `herdr-app`), only for a tab its own terminal stands
   in, only while the tab has no name or one the runtime gave it - a name a person typed stays - and
   nothing else in the layout. A tab the App has not shown within two minutes keeps the App's own name.
+  The root session `operator init` opens is named by the daemon: the first time it finds the session
+  running it names that tab the same way, and so it does for a session a restart left running.
   Every terminal carries `operator.project=<project>` and `operator.title=<the run>`, and the
   runtime touches only the terminals it recorded starting. Each is kept (`hc run --keep`): after a
   restart it is back at the same address with a shell in its folder, and the runtime resumes the
