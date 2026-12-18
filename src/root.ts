@@ -180,6 +180,23 @@ export async function ensureCommunication(deps: RootDeps, options: { first?: str
   return { session, action: 'started' };
 }
 
+/**
+ * What the daemon appends to a run's question in the root inbox, telling the person how to answer.
+ * It is the runtime's own text, not the question: operator status takes it off again.
+ */
+export const WAIT_QUESTION_HINT = '(operator waits lists open questions; answer with operator trigger)';
+
+/**
+ * What stands between the asking run's title and its question in the root inbox. Like the hint, it is
+ * the runtime's own text: operator status takes the title and this lead-in off again.
+ */
+export const WAIT_QUESTION_LEAD = ' asks the person: ';
+
+/** The root inbox notice of a run that ends asking the person: who asks, the question, how to answer. */
+export function waitNotice(title: string, question: string): string {
+  return `${title}${WAIT_QUESTION_LEAD}${question} ${WAIT_QUESTION_HINT}`;
+}
+
 /** Leaves a notice for the person; the same key twice is one notice. */
 export async function postInbox(docs: DocStore, key: string, text: string, now = new Date()): Promise<void> {
   await docs.create<InboxItem>(ROOT_INBOX_COLLECTION, key, { text: text.length > NOTICE_LIMIT ? `${text.slice(0, NOTICE_LIMIT - 1)}…` : text, createdAt: now.toISOString() }, INBOX_TTL_MS);
