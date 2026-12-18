@@ -345,15 +345,35 @@ test('the terminal a manifest names hc opens through the real hc calls and names
 /** The fake `hc` itself: a node script that keeps its terminals and documents in store.json beside it. */
 const FAKE_HC = String.raw`#!/usr/bin/env node
 // A stand-in for Herdr Core's hc: terminals and documents in store.json next to this file.
+// The runtime calls it concurrently (the tab namer's hc connect beside get, label and kill), so a
+// write lands whole through a rename and every read-modify-write holds a lock: no call reads a
+// half-written store or overwrites what another call wrote meanwhile.
 const fs = require('node:fs');
 const path = require('node:path');
 const file = path.join(__dirname, 'store.json');
+const lock = file + '.lock';
 const load = () => JSON.parse(fs.readFileSync(file, 'utf8'));
-const save = (store) => fs.writeFileSync(file, JSON.stringify(store));
+const save = (store) => {
+  const temp = file + '.' + process.pid + '.tmp';
+  fs.writeFileSync(temp, JSON.stringify(store));
+  fs.renameSync(temp, file);
+};
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const update = (change) => {
+  for (let tries = 0; ; tries += 1) {
+    try { fs.mkdirSync(lock); break; } catch (error) { if (error.code !== 'EEXIST' || tries >= 2000) throw error; pause(5); }
+  }
+  try {
+    const store = load();
+    const answer = change(store);
+    save(store);
+    return answer;
+  } finally {
+    fs.rmdirSync(lock);
+  }
+};
 const args = process.argv.slice(2).filter((arg) => arg !== '--json');
-const store = load();
-store.calls.push(args.join(' '));
-save(store);
+update((store) => { store.calls.push(args.join(' ')); });
 if (args[0] === 'connect') {
   let input = '';
   process.stdin.on('data', (chunk) => { input += chunk; });
@@ -362,38 +382,38 @@ if (args[0] === 'connect') {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'hello', params: {} }) + '\n');
     for (const line of input.split('\n').filter(Boolean)) {
       const request = JSON.parse(line);
-      const current = load();
-      const doc = current.docs[request.params.name];
-      let reply;
-      if (request.method === 'doc.get') reply = doc ? { result: { name: request.params.name, value: doc.value, version: doc.version } } : { error: { code: -32004, message: 'no such document', data: { kind: 'not_found' } } };
-      else if (request.method === 'doc.set' && request.params.version !== (doc ? doc.version : 0)) reply = { error: { code: -32009, message: 'version conflict', data: { kind: 'conflict' } } };
-      else if (request.method === 'doc.set') {
-        current.docs[request.params.name] = { value: request.params.value, version: (doc ? doc.version : 0) + 1 };
-        save(current);
-        reply = { result: { version: current.docs[request.params.name].version } };
-      } else reply = { error: { code: -32601, message: 'method not found' } };
+      const reply = update((current) => {
+        const doc = current.docs[request.params.name];
+        if (request.method === 'doc.get') return doc ? { result: { name: request.params.name, value: doc.value, version: doc.version } } : { error: { code: -32004, message: 'no such document', data: { kind: 'not_found' } } };
+        if (request.method === 'doc.set' && request.params.version !== (doc ? doc.version : 0)) return { error: { code: -32009, message: 'version conflict', data: { kind: 'conflict' } } };
+        if (request.method === 'doc.set') {
+          current.docs[request.params.name] = { value: request.params.value, version: (doc ? doc.version : 0) + 1 };
+          return { result: { version: current.docs[request.params.name].version } };
+        }
+        return { error: { code: -32601, message: 'method not found' } };
+      });
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...reply }) + '\n');
     }
   });
 } else if (args[0] === 'run') {
   const labels = {};
   args.forEach((arg, index) => { if (args[index - 1] === '--label') labels[arg.slice(0, arg.indexOf('='))] = arg.slice(arg.indexOf('=') + 1); });
-  store.terminals.t7 = labels;
-  // The App adopts the terminal into the tab its labels name, with no name of its own.
-  const layout = store.docs['herdr-app'];
-  if (store.adopt && layout) {
-    let space = layout.value.spaces.find((each) => each.id === labels['herdr.space']);
-    if (!space) { space = { id: labels['herdr.space'], name: 'demo', tabs: [] }; layout.value.spaces.push(space); }
-    space.tabs.push({ id: labels['herdr.tab'], name: '' });
-    layout.version += 1;
-  }
-  save(store);
+  update((store) => {
+    store.terminals.t7 = labels;
+    // The App adopts the terminal into the tab its labels name, with no name of its own.
+    const layout = store.docs['herdr-app'];
+    if (store.adopt && layout) {
+      let space = layout.value.spaces.find((each) => each.id === labels['herdr.space']);
+      if (!space) { space = { id: labels['herdr.space'], name: 'demo', tabs: [] }; layout.value.spaces.push(space); }
+      space.tabs.push({ id: labels['herdr.tab'], name: '' });
+      layout.version += 1;
+    }
+  });
   process.stdout.write(JSON.stringify({ address: 't7', state: 'live' }) + '\n');
 } else if (args[0] === 'get') {
-  process.stdout.write(JSON.stringify({ address: args[1], state: 'live', labels: store.terminals[args[1]] ?? {} }) + '\n');
+  process.stdout.write(JSON.stringify({ address: args[1], state: 'live', labels: load().terminals[args[1]] ?? {} }) + '\n');
 } else if (args[0] === 'label') {
-  for (const label of args.slice(2)) store.terminals[args[1]][label.slice(0, label.indexOf('='))] = label.slice(label.indexOf('=') + 1);
-  save(store);
+  update((store) => { for (const label of args.slice(2)) store.terminals[args[1]][label.slice(0, label.indexOf('='))] = label.slice(label.indexOf('=') + 1); });
   process.stdout.write('{}\n');
 } else {
   process.stdout.write('{}\n');

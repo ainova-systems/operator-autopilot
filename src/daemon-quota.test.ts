@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { enqueue } from './jobs.ts';
@@ -124,7 +124,12 @@ async function fixture(options: { live?: boolean; limit?: boolean; timeout?: str
     sends: () => sends,
     setStatus: (value: typeof status) => { status = value; },
     failSend: () => { rejectSends = 1; },
-    modes: async (claude: Mode, codex: Mode = { mode: 'done' }) => writeFile(join(p.data, 'providers.json'), JSON.stringify({ claude, codex })),
+    // Written beside and renamed into place, so a fake provider the daemon starts meanwhile never reads a half-written file.
+    modes: async (claude: Mode, codex: Mode = { mode: 'done' }) => {
+      const target = join(p.data, 'providers.json');
+      await writeFile(`${target}.tmp`, JSON.stringify({ claude, codex }));
+      await rename(`${target}.tmp`, target);
+    },
     calls: async (): Promise<{ provider: string; args: string[]; sessionId?: string; subject: string; pid: number; cwd: string }[]> => {
       try { return (await readFile(join(p.data, 'provider-calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; }
     },
