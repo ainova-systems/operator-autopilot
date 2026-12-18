@@ -474,7 +474,7 @@ async function commandInit(values: Values): Promise<number> {
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(project)) throw new UsageError('--project expects lower-case letters, digits and dashes, starting with a letter');
   const state = values.state ?? 'file';
   if (state !== 'file' && state !== 'ainoflow') throw new UsageError('--state expects file or ainoflow');
-  // A manifest that exists already keeps its terminal unless --terminal says otherwise.
+  // A manifest that exists already keeps its terminal; a different --terminal is ignored with a warning.
   let named: TerminalKind | undefined;
   try { named = existsSync(join(dir, 'operator.yaml')) ? load({ ...values, manifest: join(dir, 'operator.yaml') }).terminal : undefined; } catch { named = undefined; }
   const kind = await initTerminal(values, named);
