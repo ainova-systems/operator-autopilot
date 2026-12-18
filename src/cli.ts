@@ -248,7 +248,7 @@ async function commandRun(values: Values): Promise<number> {
     backend = openState(manifest);
     await checkCapabilities(manifest, backend);
   }
-  const daemon = new Daemon({ manifest, backend, log, herdr: createTerminal(manifest.terminal, manifest.project), dryRun });
+  const daemon = new Daemon({ manifest, backend, log, herdr: createTerminal(manifest.terminal, manifest.project, log), dryRun });
   const stop = (signal: string): void => { log.info('stopping', { signal }); daemon.stop(); };
   process.on('SIGTERM', () => stop('SIGTERM'));
   process.on('SIGINT', () => stop('SIGINT'));

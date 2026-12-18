@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fixed `terminal: hc`: each Herdr App tab the runtime opens - a run, the root and monitor sessions - now carries the runtime's title (`item-1 op:plan`, `operator: root`) instead of its position, and a name a person gave the tab is never replaced.
+
 ## [0.19.0] - 2026-12-18
 
 - `operator status` prints a bounded, read-only snapshot of a project's health and work - slots and what runs in them, the queue, open questions and blocked runs, recent failures, provider cooldowns, each host's last report and run times - as a short summary, or with `--json` as schema 1, documented field by field in docs/status.md; `--all` prints it for every project with an `operator@<project>` service for this user, a project that cannot be read showing why without failing the rest.
