@@ -1,0 +1,88 @@
+# operator status
+
+`operator status` prints a bounded snapshot of one project's health and work, read from the state the
+runtime already keeps. It is read-only: it writes nothing, starts nothing and asks no terminal, so a
+dashboard or the root session can poll it as often as it likes instead of paging through every job
+record. `--json` prints the snapshot below; without it, a short summary with each section on its own
+line and its items indented under it.
+
+```bash
+operator status [--manifest operator.yaml] [--json]
+operator status --all [--json]
+```
+
+`--all` reads every project that has an `operator@<project>` service set up for this user: one per
+`~/.config/operator/<project>.env`, with the manifest its `OPERATOR_MANIFEST` line names. Nothing else in
+that file is read into the output. It prints an array with one entry per project, sorted by the env
+file's name: the project's snapshot, or `{ "project": "<name>", "error": "<why>" }` when its env file
+names no manifest, the manifest is not found or does not load, or its state cannot be opened (for
+example, `AINOFLOW_API_KEY` is not in reach). One broken project never fails the command: `--all`
+exits 0. Each project loads its own `envFile`, and what it loaded is taken out of the environment
+again before the next project, so one project's key never reaches another.
+
+The snapshot carries only generic runtime data. It never holds a job's `input`, a Claude or Codex
+session id, a run directory, a pane id, or a lock, lease or slot token. Free text - an agent's last
+message, a failure reason, a question, a cooldown reason - is cut to 300 characters and scrubbed of
+anything that reads as a credential, as host health records are.
+
+## Schema 1
+
+The snapshot is a contract other tools depend on. `schema` is `1`; a field whose meaning changes, or
+one that goes away, comes with a new schema number. Times are ISO 8601 UTC strings; a value that is
+not known is `null`, never a missing field.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1`. |
+| `at` | When the snapshot was read. Every age and window below is measured from it. |
+| `project.name` | The manifest's `project`. |
+| `project.primary` | The manifest's `primary` host, or `null`. |
+| `project.hosts` | The hosts the manifest names (workspace members' hosts and the primary), sorted; `[]` when it names none. |
+| `project.state` | `file` or `ainoflow`. |
+| `project.terminal` | `herdr` or `hc`. |
+| `project.version` | The version of the CLI that printed the snapshot (each host's daemon version is under `hosts`). |
+| `paused` | The project's pause - `{ since, by, reason, quietAt }`, `reason` and `quietAt` `null` when unset - or `null`. With hosts named, each host pauses on its own and this is always `null`: read `hosts[].paused`. |
+| `root.configured` | Whether the manifest has a `root` section. |
+| `root.monitor` | Whether the root's monitor is on (`root.monitor`). |
+| `root.communication.recorded` | Whether a communication session has been recorded. |
+| `root.communication.host` | The host it was recorded on, or `null`. |
+| `root.inbox.undelivered` | Notices for the person not yet typed into the communication session. |
+| `root.monitorLastRunAt` | When the newest retained monitor run finished (or started, while it runs), or `null`. |
+| `slots[]` | Every member of every `workspaces` pool in the manifest, then every on-demand slot. |
+| `slots[].pool`, `.member` | The pool and the member's name. |
+| `slots[].host` | The member's host, or `null` when it names none. |
+| `slots[].onDemand` | `true` for an on-demand slot (`operator slot add`). |
+| `slots[].job` | The running job in the slot, or `null`: `{ id, workflow, operation, subject, provider, startedAt, status, agent, lastMessage }`. `provider` is `claude`, `codex` or `null` for a command; `agent` is the pane status (`idle`, `working`, `blocked`, `done`, ...) and `lastMessage` the session's last reply, both as the job's host last recorded them, else `null`. A job placed for reading only is shown when no job holds the slot. |
+| `queue.count` | Queued jobs, the same number `operator jobs --status queued` lists. |
+| `queue.deferred` | How many of them wait on a provider cooldown or a `notBefore` still ahead. |
+| `queue.oldest` | The job longest in the queue, or `null`: `{ id, workflow, operation, subject, queuedAt, ageSeconds, waitingFor }`. `queuedAt` is when its current attempt was queued; `waitingFor` why it has not started, or `null`. |
+| `attention.waits.count` | Open waits. |
+| `attention.waits.items[]` | The oldest open waits: `{ id, workflow, resume, subject, createdAt, question }`. `resume` is the operation an answer starts; `question` is the run's question as the root inbox holds it, or `null`. |
+| `attention.blocked[]` | Running jobs whose agent its host last recorded as `blocked`: `{ id, workflow, operation, subject, host, lastMessage }`. |
+| `failures.lastDay` | Retained jobs that failed in the last 24 hours. |
+| `failures.recent[]` | The newest of them: `{ id, workflow, operation, subject, host, finishedAt, reason }`. |
+| `providers[]` | Provider cooldowns still in force: `{ provider, host, until, reason }`; `host` is `null` when the manifest names no hosts. |
+| `hosts[]` | Each host the manifest names, with its primary; with none named, each host that left a health record, or this host when none did. |
+| `hosts[].reported` | Whether the host has a health record. |
+| `hosts[].at` | When the host wrote that record, by its own clock, or `null`. |
+| `hosts[].stale` | `true` when the record is missing or older than 15 minutes. A missing record means no report, never an idle host. |
+| `hosts[].version`, `.startedAt` | The runtime version of the host's daemon and when it started, or `null`. |
+| `hosts[].disk` | `{ freeBytes, totalBytes }` of the disk that holds the project, `{ error }` when it could not be read, or `null`. |
+| `hosts[].errorsLastHour` | Errors the daemon logged in the hour before its record, or `null`. |
+| `hosts[].startsLastHour` | Daemon starts in the hour before `at`; three or more is a restart loop. `null` without a record. |
+| `hosts[].paused` | The pause this host obeys, shaped like `paused`, or `null`. |
+| `operations[]` | Per operation with a retained run that finished in the last 7 days: `{ workflow, operation, runs, medianSeconds, maxSeconds }`, the duration running from the run's start to its outcome. |
+
+## Bounds
+
+| List | At most |
+|---|---|
+| `slots` | 200 |
+| `attention.waits.items` | 20 (`count` is the total) |
+| `attention.blocked` | 20 |
+| `failures.recent` | 5 (`lastDay` is the total) |
+| `operations` | 100 |
+| `providers`, `hosts` | one per provider and host the manifest names |
+
+Failures and run times count only the job records still retained: `runtime.retention` decides how far
+back they reach, so a project keeping done jobs two days reports two days of run times.

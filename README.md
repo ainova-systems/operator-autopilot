@@ -534,6 +534,7 @@ operator event <name> [--subject s] [--input json] [--id id]   # one monitor run
 operator activity --hosts                       # every host's running jobs, as each last recorded them
 operator trigger <workflow> <name> --subject pr-7 --key q-1 --input '{"answer":"yes"}'
 operator jobs [--status queued]  |  operator job <id>  |  operator waits  |  operator tabs [--json]
+operator status [--json]  |  operator status --all [--json]   # a bounded snapshot of health and work (docs/status.md)
 operator activity [dir] [--json]                 # what works in a directory on this host: panes, sessions, last message
 operator state get|put|list|delete <collection> [key]   # project state for scripts and skills
 operator claim take|renew|release <subject> --run <id> [--ttl 1h]  |  operator claim show [subject]

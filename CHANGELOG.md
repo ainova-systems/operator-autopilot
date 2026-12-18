@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `operator status` prints a bounded, read-only snapshot of a project's health and work - slots and what runs in them, the queue, open questions and blocked runs, recent failures, provider cooldowns, each host's last report and run times - as a short summary, or with `--json` as schema 1, documented field by field in docs/status.md; `--all` prints it for every project with an `operator@<project>` service for this user, a project that cannot be read showing why without failing the rest.
+
 ## [0.18.0] - 2026-12-18
 
 - `terminal: hc` in `operator.yaml` places watched runs and the root sessions in Herdr Core terminals that Herdr App shows as tabs of the workspace's space, kept across a restart so the runtime resumes their sessions in place; a manifest without `terminal` keeps herdr, so a project switches with one line. `operator init` picks the terminal installed on the host, asks which when both are, and takes `--terminal`; `operator activity` reads the terminal the manifest names.
