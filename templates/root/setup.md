@@ -25,6 +25,24 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
 - **`tabs: per-subject`** keeps one session per subject - a pull request, a task - across its
   phases, so each later run continues the conversation the person already had with it.
 - **The result file** is the only proof that a run ended: the runtime collects it, never the screen.
+- **Subjects.** A subject is one piece of work - a task, a pull request. It starts with the first run
+  that names it and ends only when a result names it in `endSubjects`: that closes its per-subject
+  tabs, ends its waits, frees its slot hold and cancels its queued jobs in hold pools. Required: the
+  runtime never learns that work ended any other way (it does not watch the forge), so without it
+  tabs of finished work stay open and their slots stay taken.
+- **Slots.** A pool's members take queued work, and a member that still holds another subject's
+  unfinished work (a wait, a pinned job, a kept tab) is not given to it. Optional, each:
+  - `manual: true` on a member: only work that names it runs there; without it, queued work may take it.
+  - `hold: subject` on a pool: a slot stays with the subject of its run until the subject ends, also
+    while nothing runs (review, a usage-limit reset); without it, an idle slot goes to the next job.
+    With it, ending subjects is what frees slots, and every run's input lists the holds as
+    `slotHolds` for discovery to answer from.
+  - `slotSubject` in a result: hands the run's held slot to another subject, e.g. from an intake run
+    to the work it created; without it, the slot stays with the intake's subject.
+  - `operator slot release <pool> <member>`: frees a slot by hand when its work is known to be over.
+  - Turning `hold: subject` on is a one-time adoption step: `operator status` then lists slots held
+    for unknown work (nothing recorded what ran there); release each one known to be free, or it
+    stays held.
 
 ## Goal
 
@@ -40,6 +58,9 @@ a closed card), and the person decides only what is theirs.
 - discovery reads the place tasks really live - the starter's `tasks/` folder, another folder, the
   forge's issues (GitHub, GitLab, Bitbucket), Jira, a board - and honours the root's directives
   (`operator state list directives`: `hold`, `priority`); it is tested;
+- discovery ends every subject whose work is over - merged, closed, cancelled, done, whatever "over"
+  means here - by returning it in `endSubjects`, each cycle, from the `slotHolds` in its input and
+  the work it still sees; it is tested, and the dry run shows it;
 - the operations do the work the way this repository does it: its branching, its checks, its
   review, its preview or QA environments, its existing agent rules and skills (`intelligence`, when
   the repository uses it, keeps shared skills in step);
