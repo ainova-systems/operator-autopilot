@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A daemon whose run another host took over - its run lease lapsed while the host slept or lost the state store - gives back that run's workspace as it stops the run, instead of keeping the member busy for every job it places there until it restarts.
+
 ## [0.20.1] - 2026-12-19
 
 - A run in a per-subject tab that asks its question on another subject - a scheduled release asking on the pull request it found - is answered in the tab and session that asked it, instead of a new tab with a new session; a tab that subject kept from earlier work closes.
