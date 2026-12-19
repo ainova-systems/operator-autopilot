@@ -25,6 +25,7 @@ import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraS
 import { ensureWorktree, offBranch, removeWorktree, resetWorktree } from './worktrees.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
 import { Pools } from './pools.ts';
+import { endSubjectHolds, hasHoldPool, heldMember, inHoldPool, inputHolds, readSlotPins, recordAdoption, recordHold, SLOT_HOLDS_COLLECTION, slotHoldKey, transferHold, type SlotPins, type SubjectHold } from './slot-holds.ts';
 import { ageMs, processAlive, processIdentity, sameProcess, readJsonFile, runPath, writeJsonAtomic, type CommandInfo, type ExitInfo, type WrapperInfo } from './runfiles.ts';
 import type { Acquired, StateBackend } from './state/types.ts';
 import { dueFirings } from './triggers.ts';
@@ -234,6 +235,11 @@ export class Daemon {
   private readonly rootQuiet: { idleSince?: number } = {};
   /** The on-demand slots as the state last recorded them. */
   private extraSlots: ExtraSlot[] = [];
+  /** The slot pins of one dispatch pass, read once by the first job that picks a free member. */
+  private passPins: Promise<SlotPins> | undefined;
+  private passQueued: JobRecord[] = [];
+  /** Members already reported held for want of any record, so the log says it once per daemon. */
+  private readonly unknownHolds = new Set<string>();
 
   constructor(options: DaemonOptions) {
     this.manifest = options.manifest;
@@ -539,7 +545,9 @@ export class Daemon {
     if (this.paused) await this.reportQuiet(this.paused, now);
     else if (this.held === undefined) {
       await this.noticeCooldowns();
-      for (const job of await this.jobs.list('queued')) {
+      this.passQueued = await this.jobs.list('queued');
+      this.passPins = undefined;
+      for (const job of this.passQueued) {
         try { await this.dispatch(job, now); } catch (error) { this.log.error('starting a queued job failed', { job: job.id, error: errorText(error) }); }
       }
     }
@@ -789,11 +797,14 @@ export class Daemon {
     const waits = await this.waits.listOpen({});
     const subjectTabs = (await this.backend.docs.list<SubjectTab>(SUBJECT_TABS_COLLECTION)).map((item) => item.value);
     const tabJobs = await Promise.all((await this.backend.docs.list<TabRecord>(TABS_COLLECTION)).map((item) => this.jobs.get(item.value.jobId)));
+    const subjectHolds = (await this.backend.docs.list<SubjectHold>(SLOT_HOLDS_COLLECTION)).map((item) => item.value);
     for (const slot of mine) {
       const inUse = active.some((job) => job.member === slot.name)
         || waits.some((wait) => wait.member === slot.name || (slot.subject !== '' && wait.subject === slot.subject))
         || subjectTabs.some((tab) => tab.member === slot.name)
-        || tabJobs.some((job) => job?.member === slot.name);
+        || tabJobs.some((job) => job?.member === slot.name)
+        // Only a `hold: subject` pool records these: its subject's work there is not over yet.
+        || subjectHolds.some((held) => held.pool === slot.pool && held.member === slot.name);
       if (inUse) continue;
       if (!slot.adoptedAt) {
         // Never taken into use, so the directory it names was never its own: only its record goes.
@@ -806,6 +817,7 @@ export class Daemon {
       if (outcome.removed) {
         await this.backend.docs.delete(EXTRA_SLOTS_COLLECTION, key);
         await this.backend.docs.delete(SLOT_SUBJECTS_COLLECTION, key).catch(() => false);
+        await this.backend.docs.delete(SLOT_HOLDS_COLLECTION, slotHoldKey(slot.pool, slot.name)).catch(() => false);
         this.log.info('removed an on-demand slot: its task is over', { pool: slot.pool, member: slot.name, subject: slot.subject });
         continue;
       }
@@ -1063,7 +1075,12 @@ export class Daemon {
     const lapsing = this.endingLeases.remaining(`run.${job.id}`);
     if (lapsing > 0) { await queue('its run lease is being given back', lapsing); return; }
     if (op.pool) {
-      const decision = await this.pools.acquire(op.pool, job.id, { ...(job.member ? { member: job.member } : {}), read: op.access === 'read' });
+      // A job that names no member takes none that holds another subject's unfinished work.
+      const pool = this.manifest.pools.get(op.pool);
+      const pins = job.member === undefined && op.access !== 'read' && pool?.kind === 'workspaces' ? await this.pinsForPass() : undefined;
+      // In a `hold: subject` pool, a subject that holds a member runs there, as if its job named it.
+      const named = job.member ?? (pins && pool?.kind === 'workspaces' && pool.hold === 'subject' ? heldMember(pins, op.pool, job.subject) : undefined);
+      const decision = await this.pools.acquire(op.pool, job.id, { ...(named ? { member: named } : {}), read: op.access === 'read', subject: job.subject, ...(pins ? { pins } : {}) });
       if (!decision.granted && decision.elsewhere) { this.deferred.set(job.id, now.getTime() + decision.retryAfterMs); return; }
       if (!decision.granted) { await queue(decision.waitingFor, decision.retryAfterMs); return; }
       hold = decision.hold;
@@ -1130,12 +1147,89 @@ export class Daemon {
       if (busy) {
         await this.releaseRun(job.id, pending);
         await queue(busy, this.manifest.runtime.pollMs);
+      } else if (hold?.member && !hold.read && op.pool) {
+        const pool = this.manifest.pools.get(op.pool);
+        if (pool?.kind === 'workspaces' && pool.hold === 'subject') await this.holdForSubject(job, op.pool, hold.member);
       }
     } catch (error) {
       // Nothing was recorded on the job yet, so nobody else would ever give these back.
       await this.releaseRun(job.id, pending);
       throw error;
     }
+  }
+
+  /** The first run of a subject in a member of a `hold: subject` pool starts the subject's hold there. */
+  private async holdForSubject(job: JobRecord, pool: string, member: string): Promise<void> {
+    try {
+      const { hold, created } = await recordHold(this.backend.docs, { pool, member, subject: job.subject, since: new Date().toISOString(), by: this.host, job: job.id });
+      if (created) this.log.info('the slot is held for its subject until the subject ends or the slot is released', { pool, member, subject: job.subject, job: job.id });
+      // A run placed by a request that named the member leaves another subject's hold as it is.
+      else if (hold.subject !== job.subject) this.log.info('the slot keeps the hold of another subject; this run does not take it over', { pool, member, subject: job.subject, held: hold.subject, job: job.id });
+    } catch (error) {
+      this.log.warn('could not record the slot hold of a run; until a later run records it, the slot may be handed to other work', { pool, member, subject: job.subject, job: job.id, error: errorText(error) });
+    }
+  }
+
+  /** The slot pins of this pass, read once; what adopting members without a record found is recorded. */
+  private pinsForPass(): Promise<SlotPins> {
+    this.passPins ??= this.readPins();
+    return this.passPins;
+  }
+
+  private async readPins(): Promise<SlotPins> {
+    const { pins, adoption } = await readSlotPins(this.manifest, this.backend.docs, this.passQueued);
+    if (adoption.holds.length > 0 || adoption.free.length > 0) {
+      const written = await recordAdoption(this.backend.docs, adoption);
+      for (const hold of written.holds) this.log.info('rebuilt a slot hold from the last run in it', { pool: hold.pool, member: hold.member, subject: hold.subject, job: hold.job });
+      for (const slot of written.free) this.log.info('a slot whose last subject ended is free', { pool: slot.pool, member: slot.member });
+    }
+    for (const [pool, members] of pins) {
+      for (const [member, list] of members) {
+        if (!list.some((pin) => pin.kind === 'unknown') || this.unknownHolds.has(pool + '/' + member)) continue;
+        this.unknownHolds.add(pool + '/' + member);
+        this.log.info('a slot stays held: no record of the last work in it; operator slot release frees it', { pool, member });
+      }
+    }
+    return pins;
+  }
+
+  /**
+   * A subject's end, in `hold: subject` pools: its queued and deferred jobs in the workflow that existed
+   * before this result never start, since its slot goes to other work. The result's own requests stay.
+   */
+  private async cancelEndedJobs(job: JobRecord, subjects: string[], keep: string[]): Promise<void> {
+    for (const queued of await this.jobs.list('queued')) {
+      if (queued.workflow !== job.workflow || !subjects.includes(queued.subject) || keep.includes(queued.id) || queued.id === job.id) continue;
+      if (!inHoldPool(this.manifest, queued.workflow, queued.operation)) continue;
+      const reason = `its subject ended (job ${job.id})`;
+      const cancelled = await this.jobs.update(queued.id, (current) => {
+        if (current.status !== 'queued') return undefined;
+        current.status = 'cancelled';
+        delete current.waitingFor;
+        addHistory(current, 'cancelled', reason);
+        return current;
+      });
+      if (!cancelled) continue;
+      this.deferred.delete(queued.id);
+      this.log.info('cancelled a queued job of an ended subject', { job: queued.id, operation: queued.operation, subject: queued.subject, by: job.id });
+    }
+  }
+
+  /** What a result that did not fail does to slot holds: `slotSubject` moves this run's hold, `endSubjects` ends holds. */
+  private async applySlotResult(job: JobRecord, run: JobRun, result: OperationResult, nextIds: string[]): Promise<void> {
+    const pool = run.slot?.pool ? this.manifest.pools.get(run.slot.pool) : undefined;
+    const member = run.slot?.member;
+    if (result.slotSubject && result.slotSubject !== job.subject && member && !run.slot?.read && pool?.kind === 'workspaces' && pool.hold === 'subject') {
+      try {
+        if (await transferHold(this.backend.docs, pool.name, member, job.subject, result.slotSubject, job.id, this.host)) this.log.info('the slot moved to the subject the run named', { pool: pool.name, member, from: job.subject, to: result.slotSubject, job: job.id });
+        else this.log.info('the slot is held by another subject; the run\'s slotSubject leaves it as it is', { pool: pool.name, member, to: result.slotSubject, job: job.id });
+      } catch (error) { this.log.warn('could not move the slot to the subject the run named; it stays with its subject', { pool: pool.name, member, job: job.id, error: errorText(error) }); }
+    }
+    if (!result.endSubjects || !hasHoldPool(this.manifest)) return;
+    try {
+      for (const ended of await endSubjectHolds(this.backend.docs, result.endSubjects)) this.log.info('ended the slot hold of an ended subject; the slot is free for other work', { pool: ended.pool, member: ended.member, subject: ended.subject, job: job.id });
+    } catch (error) { this.log.warn('ending the slot holds of ended subjects failed; a later result naming them retries', { job: job.id, error: errorText(error) }); }
+    try { await this.cancelEndedJobs(job, result.endSubjects, nextIds); } catch (error) { this.log.warn('cancelling the queued jobs of ended subjects failed; a later result naming them retries', { job: job.id, error: errorText(error) }); }
   }
 
   /**
@@ -1205,7 +1299,9 @@ export class Daemon {
       }
     }
     const retained = placement.retained === true;
-    const prepared = await prepareRun(this.manifest, job, op, { cwd, dryRun: this.dryRun, attended, ...(threadId ? { threadId } : {}), ...(member ? { member } : {}), ...(session ? { session } : {}), ...(retained ? { retain: true } : {}), host: this.host });
+    // The holds as this pass read them, so a project's discovery can answer which subjects ended.
+    const slotHolds = hasHoldPool(this.manifest) ? inputHolds(await this.pinsForPass()) : undefined;
+    const prepared = await prepareRun(this.manifest, job, op, { cwd, dryRun: this.dryRun, attended, ...(slotHolds ? { slotHolds } : {}), ...(threadId ? { threadId } : {}), ...(member ? { member } : {}), ...(session ? { session } : {}), ...(retained ? { retain: true } : {}), host: this.host });
     pending.runDir = prepared.runDir;
     const run = pending;
     await this.ensureLeader();
@@ -1844,6 +1940,8 @@ export class Daemon {
       try { await this.endSubjects(job, result.endSubjects); } catch (error) { this.log.warn('closing the tabs of ended subjects failed; a later result naming them retries', { job: job.id, error: errorText(error) }); }
       try { await this.endSubjectWaits(job, result.endSubjects); } catch (error) { this.log.warn('ending the waits of ended subjects failed; a later result naming them retries', { job: job.id, error: errorText(error) }); }
     }
+    // A failed run changes no hold: in doubt its slot stays with its subject.
+    if (result.status !== 'failed') await this.applySlotResult(job, run, result, nextIds);
     const finishedAt = new Date().toISOString();
     await this.jobs.update(job.id, (current) => {
       if (current.status !== 'running' || current.attempt !== job.attempt) return undefined;
@@ -1858,6 +1956,8 @@ export class Daemon {
         exitCode: exit.exitCode,
         ...(result.message ? { message: result.message } : {}),
         ...(result.failure ? { failure: result.failure } : {}),
+        ...(result.status !== 'failed' && result.endSubjects ? { endSubjects: result.endSubjects } : {}),
+        ...(result.status !== 'failed' && result.slotSubject ? { slotSubject: result.slotSubject } : {}),
       };
       if (retry && op) {
         current.status = 'queued';

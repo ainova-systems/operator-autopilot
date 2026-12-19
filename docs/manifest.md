@@ -133,6 +133,7 @@ named working directories handed out one run at a time (Ainoflow Shield leases).
 | `shared` | boolean | `false` | Count the limit across every project on the Ainoflow account, for example one provider account several projects use. |
 | `perHost` | boolean | `false` | Count the limit on each host separately. At most one of `shared` and `perHost`. |
 | `workspaces` | list of member names, or mapping of member to spec | | The pool's members. A list gives each member the manifest's directory. |
+| `hold` | `subject` | none | Workspaces pools only. A member stays held for the subject of the run placed in it - across runs, idle time and daemon restarts - until a result names the subject in `endSubjects`, hands the slot to another subject with `slotSubject`, or `operator slot release` frees it. Turning it on has a one-time adoption step ([Slot holds](#slot-holds)). |
 
 A workspace member spec:
 
@@ -143,6 +144,7 @@ A workspace member spec:
 | `host` | name | every host | The one host whose daemon runs this member. A host's name is `OPERATOR_HOST` in its service's env file, else the machine's host name; it must be a valid name, so set `OPERATOR_HOST` where the host name has dots or capitals. Once any member names a host, each host runs its own daemon and places only its own members ([Several hosts](../README.md#several-hosts)). |
 | `count` | integer >= 1 | none | Make the key a prefix: `d: { count: 3 }` declares `d1`, `d2` and `d3`, and `{name}` in `cwd` and `herdr` stands for each member's name. |
 | `worktree` | boolean | `false` | The runtime manages the member's `cwd` as a detached, locked git worktree of the main checkout: it creates it before the first run, and when a run comes for another subject than the last, it checks out the newest base again (top-level `base`, else what the main checkout holds) and removes the `clean` paths - unless that would lose uncommitted changes or commits no branch holds, which keeps the worktree as it is and logs why. Needs a `cwd` other than the main checkout; an existing directory there must be a worktree of this repository, never a plain directory. A group with `count` and `worktree` is also the template `operator slot add` makes on-demand slots from (`<prefix>x1`, ...). |
+| `manual` | boolean | `false` | The member is never handed to a job that names no member; a job that names it (`--member`, a wait's or a follow-on's member) still runs there. `operator status` flags it `manual`. |
 | `clean` | list of relative paths | `[]` | With `worktree: true`: paths removed when the member switches to another subject, such as a scratch directory; what changed under them never counts as work to keep. Not `.` itself, no `..`, no `.git`. |
 
 ```yaml
@@ -155,6 +157,52 @@ pools:
       m: { count: 2, cwd: '../acme-{name}', herdr: acme, worktree: true, clean: [Temp] }
   codex-review: { limit: 2, perHost: true }
 ```
+
+### Slot holds
+
+A job that names no member takes a free member of its pool, and a member that still holds unfinished
+work of another subject is not free. With every pool, the runtime reads that work from the records it
+already keeps: an open wait whose answer resumes in the member, a queued job pinned to it (deferred ones
+included), and a per-subject tab kept there. A job of the same subject may still take the member, and
+a job that names the member always runs there. The member is free again once the last of those records
+is gone - the wait answered or ended, the job started or cancelled, the tab closed - with no step by
+anyone. Each waiting job's `waitingFor` says when every member was busy or held.
+
+`hold: subject` adds a durable subject hold, for work that goes on while nothing of it is recorded, such
+as a change waiting for a person's review or for a provider's usage limit to reset. The runtime knows
+only the slot, the subject and the runs in it:
+
+- A run of a subject placed in a member holds the member for that subject; a later job of the subject
+  that names no member runs there, and no other subject's job takes it.
+- A result may name `slotSubject`: the subject that takes the slot over, such as new work an intake
+  run created under its own subject.
+- A result that names the subject in `endSubjects` ends its hold. It also cancels that subject's queued
+  and deferred jobs in the same workflow whose operation runs in a `hold: subject` pool, except the
+  requests the same result makes, so old work never starts in a slot already given to other work; each
+  cancellation is logged at INFO. Pools without the option see no change.
+- A failed or interrupted run changes no hold, and while the runtime cannot read the hold state it
+  hands out no member of the pool: in doubt the slot is held.
+- Every run's input file carries the project's subject holds as `slotHolds` (at most 200), so a
+  project's discovery can answer the subjects whose work is over with `endSubjects`; a missed answer is
+  corrected on its next run.
+- An on-demand slot of such a pool stays while its hold does.
+
+`operator slot release <pool> <member>` frees a member by hand: it ends the subject hold and records a
+release time, after which every wait, queued job and tab recorded before it no longer holds the member
+(a job pinned there still runs there when the member is free). A record written after the release holds
+it again. The command prints what it released and logs an INFO line.
+
+**Turning `hold: subject` on.** A declared member with neither a hold nor a release recorded is judged
+once from the retained job history: the subject of the newest run placed there (or the subject its
+result moved the slot to) holds it, unless a later result ended that subject, which leaves it free.
+When no run there is retained, what works in it is not known, and it stays held - `operator status`
+shows it held with an unknown subject - until a release. So after turning the option on, run
+`operator status`, and `operator slot release` each slot it lists held for unknown work that you know
+is free. A member judged once, released once, or used once is never judged from history again: later,
+a member with no hold is simply free.
+
+`operator status` shows each member's state (`free`, `running`, `held`, `unavailable`) and what
+holds it ([docs/status.md](status.md)).
 
 ## Workflows
 

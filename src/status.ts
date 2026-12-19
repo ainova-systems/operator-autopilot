@@ -8,6 +8,7 @@ import { declaredHosts, MONITOR_OPERATION, namesHosts, ROOT_WORKFLOW, type Manif
 import { readPause, type PauseRecord } from './pause.ts';
 import { PROVIDER_COOLDOWNS, type QuotaWait } from './provider-quota.ts';
 import { ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, WAIT_QUESTION_HINT, WAIT_QUESTION_LEAD, type InboxItem, type RootSession } from './root.ts';
+import { readSlotPins, slotHold, type SlotHoldView } from './slot-holds.ts';
 import { listExtraSlots } from './slots.ts';
 import type { DocStore } from './state/types.ts';
 import type { TerminalKind } from './terminal.ts';
@@ -43,7 +44,16 @@ export interface SlotJobView {
   lastMessage: string | null;
 }
 
-export interface SlotView { pool: string; member: string; host: string | null; onDemand: boolean; job: SlotJobView | null }
+/**
+ * `running`: a job runs in it. `unavailable`: its host is stale or paused, or it is an on-demand slot
+ * being removed. `held`: unfinished work of one subject pins it (slot-holds.ts). `free`: none of these.
+ */
+export type SlotState = 'free' | 'running' | 'held' | 'unavailable';
+
+/** `manual`: a declared member taken only by a job that names it; its state reads as any other's. */
+export interface SlotView { pool: string; member: string; host: string | null; onDemand: boolean; manual: boolean; job: SlotJobView | null; state: SlotState; held: SlotHoldView | null }
+
+export interface SlotTotals { total: number; free: number; running: number; held: number; unavailable: number }
 
 export interface QueuedView { id: string; workflow: string; operation: string; subject: string; queuedAt: string; ageSeconds: number; waitingFor: string | null }
 
@@ -77,6 +87,7 @@ export interface StatusSnapshot {
   paused: PauseView | null;
   root: { configured: boolean; monitor: boolean; communication: { recorded: boolean; host: string | null }; inbox: { undelivered: number }; monitorLastRunAt: string | null };
   slots: SlotView[];
+  slotTotals: SlotTotals;
   queue: { count: number; deferred: number; oldest: QueuedView | null };
   attention: { waits: { count: number; items: WaitView[] }; blocked: BlockedView[] };
   failures: { lastDay: number; recent: FailureView[] };
@@ -169,6 +180,8 @@ export async function buildStatus(manifest: Manifest, docs: DocStore, options: {
     manifest.rootSessions ? docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication') : Promise.resolve(undefined),
     manifest.rootSessions ? docs.list<InboxItem>(ROOT_INBOX_COLLECTION) : Promise.resolve([]),
   ]);
+  // Read only: a member a hold pool would adopt is shown as the daemon would judge it, never written.
+  const { pins } = await readSlotPins(manifest, docs, undefined, jobs);
   const health = healthDocs.map((item) => item.value).filter(isHealthRecord);
   const activity = new Map<string, ActivityRun & { host: string }>();
   for (const record of activityDocs.map((item) => item.value)) {
@@ -199,10 +212,10 @@ export async function buildStatus(manifest: Manifest, docs: DocStore, options: {
   const hostNames = reportedHosts(manifest, health, options.host);
   // A manifest that names no hosts runs every slot on its one host; with several recorded, which one is not known.
   const slotHost = (named: string | undefined): string | null => named ?? (hostScoped || hostNames.length !== 1 ? null : hostNames[0] ?? null);
-  const slots: SlotView[] = [
-    ...[...manifest.pools.values()].flatMap((pool) => (pool.kind === 'workspaces' ? pool.members.map((member) => ({ pool: pool.name, member: member.name, host: slotHost(member.host), onDemand: false })) : [])),
-    ...extraSlots.map((slot) => ({ pool: slot.pool, member: slot.name, host: slotHost(slot.host), onDemand: true })),
-  ].slice(0, STATUS_LIMITS.slots).map((slot) => ({ ...slot, job: slotJob(slot.pool, slot.member) }));
+  const listedSlots = [
+    ...[...manifest.pools.values()].flatMap((pool) => (pool.kind === 'workspaces' ? pool.members.map((member) => ({ pool: pool.name, member: member.name, host: slotHost(member.host), onDemand: false, manual: member.manual === true, removing: false })) : [])),
+    ...extraSlots.map((slot) => ({ pool: slot.pool, member: slot.name, host: slotHost(slot.host), onDemand: true, manual: false, removing: slot.dispose === true })),
+  ].slice(0, STATUS_LIMITS.slots);
 
   const queued = jobs.filter((job) => job.status === 'queued').map((job) => ({ job, since: queuedSince(job) })).sort((a, b) => a.since.localeCompare(b.since));
   const deferred = queued.filter(({ job }) => (job.notBefore !== undefined && Date.parse(job.notBefore) > time) || (job.quotaWait !== undefined && Date.parse(job.quotaWait.until) > time)).length;
@@ -259,6 +272,18 @@ export async function buildStatus(manifest: Manifest, docs: DocStore, options: {
     } : { host, reported: false, at: null, stale: true, version: null, startedAt: null, disk: null, errorsLastHour: null, startsLastHour: null, paused });
   }
 
+  // A slot without a known host is unavailable only when no host could run it.
+  const down = (host: HostView | undefined): boolean => host === undefined || host.stale || host.paused !== null;
+  const hostDown = (name: string | null): boolean => (name === null ? hosts.length > 0 && hosts.every(down) : down(hosts.find((host) => host.host === name)));
+  const slots: SlotView[] = listedSlots.map(({ removing, ...slot }) => {
+    const job = slotJob(slot.pool, slot.member);
+    const held = slotHold(pins, slot.pool, slot.member);
+    const state: SlotState = job !== null ? 'running' : removing || hostDown(slot.host) ? 'unavailable' : held !== null ? 'held' : 'free';
+    return { ...slot, job, state, held };
+  });
+  const slotTotals: SlotTotals = { total: slots.length, free: 0, running: 0, held: 0, unavailable: 0 };
+  for (const slot of slots) slotTotals[slot.state] += 1;
+
   return {
     schema: STATUS_SCHEMA,
     at: now.toISOString(),
@@ -279,6 +304,7 @@ export async function buildStatus(manifest: Manifest, docs: DocStore, options: {
       monitorLastRunAt: monitorRuns.at(-1) ?? null,
     },
     slots,
+    slotTotals,
     queue: { count: queued.length, deferred, oldest },
     attention: {
       waits: {
@@ -337,6 +363,7 @@ export function statusText(status: StatusSnapshot): string {
   const p = status.project;
   const root = status.root;
   const oldest = status.queue.oldest;
+  const totals = status.slotTotals;
   const lines = [
     'project ' + p.name + ': operator ' + p.version + ', state ' + p.state + ', terminal ' + p.terminal + (p.primary ? ', primary ' + p.primary : '') + (p.hosts.length > 0 ? ', hosts ' + p.hosts.join(' ') : ''),
     'paused: ' + (status.paused ? pauseText(status.paused) : 'no'),
@@ -346,10 +373,10 @@ export function statusText(status: StatusSnapshot): string {
         + ', communication session ' + (root.communication.recorded ? 'on ' + (root.communication.host ?? '-') : 'not started')
         + ', ' + root.inbox.undelivered + ' undelivered notice(s)'
       : 'not configured'),
-    'slots: ' + status.slots.length + ', ' + status.slots.filter((slot) => slot.job !== null).length + ' busy',
-    ...status.slots.map((slot) => '  ' + slot.pool + '/' + slot.member + (slot.onDemand ? ' (on demand)' : '') + '  host ' + (slot.host ?? '-') + '  ' + (slot.job
-      ? slot.job.workflow + '/' + slot.job.operation + ' ' + (slot.job.subject || '-') + (slot.job.startedAt ? ', started ' + ago(slot.job.startedAt) : '') + (slot.job.agent ? ', agent ' + slot.job.agent : '')
-      : 'free')),
+    'slots: ' + totals.total + ' total, ' + totals.free + ' free, ' + totals.running + ' running, ' + totals.held + ' held, ' + totals.unavailable + ' unavailable',
+    ...status.slots.map((slot) => '  ' + slot.pool + '/' + slot.member + (slot.onDemand ? ' (on demand)' : '') + (slot.manual ? ' (manual)' : '') + '  host ' + (slot.host ?? '-') + '  ' + slot.state + (slot.job
+      ? ': ' + slot.job.workflow + '/' + slot.job.operation + ' ' + (slot.job.subject || '-') + (slot.job.startedAt ? ', started ' + ago(slot.job.startedAt) : '') + (slot.job.agent ? ', agent ' + slot.job.agent : '')
+      : '') + (slot.held ? ', held for ' + (slot.held.subject === null ? 'unknown work' : slot.held.subject || '-') + ' (' + slot.held.reasons.map((reason) => reason.kind + ' ' + (reason.reason ?? reason.id) + (reason.since ? ' since ' + reason.since : '')).join(', ') + ')' : '')),
     'queue: ' + status.queue.count + ' queued, ' + status.queue.deferred + ' deferred' + (oldest
       ? '; oldest ' + oldest.workflow + '/' + oldest.operation + ' ' + (oldest.subject || '-') + ', queued ' + shortDuration(oldest.ageSeconds) + ' ago' + (oldest.waitingFor ? ' (' + oldest.waitingFor + ')' : '')
       : ''),

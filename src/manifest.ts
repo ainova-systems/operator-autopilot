@@ -21,13 +21,15 @@ export interface LimitPool { kind: 'limit'; name: string; limit: number; slotTtl
  */
 export interface WorktreeSpec { clean: string[] }
 /** `host`: the one host whose daemon runs this member; a member without one is every host's. */
-export interface WorkspaceMember { name: string; cwd: string; herdr: string; host?: string; worktree?: WorktreeSpec }
+/** `manual`: taken only by a job that names it, never handed out as a free member. */
+export interface WorkspaceMember { name: string; cwd: string; herdr: string; host?: string; worktree?: WorktreeSpec; manual?: true }
 /**
  * A `count` group whose members are managed worktrees: the template an on-demand slot is made from.
  * `cwd` and `herdr` keep their `{name}` placeholder.
  */
 export interface WorkspaceGroup { prefix: string; cwd?: string; herdr?: string; host?: string; worktree: WorktreeSpec }
-export interface WorkspacePool { kind: 'workspaces'; name: string; members: WorkspaceMember[]; groups?: WorkspaceGroup[] }
+/** `hold: subject`: a member stays held for the subject whose run first took it until that subject ends (slot-holds.ts). */
+export interface WorkspacePool { kind: 'workspaces'; name: string; members: WorkspaceMember[]; groups?: WorkspaceGroup[]; hold?: 'subject' }
 export type PoolSpec = LimitPool | WorkspacePool;
 
 export type TriggerSpec =
@@ -261,10 +263,11 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
     const path = `pools.${name}`;
     if (!NAME.test(name)) { reader.problem(path, 'pool names are lower-case letters, digits and dashes'); continue; }
     if (!isObject(value)) { reader.problem(path, 'expected a mapping'); continue; }
-    reader.unknownKeys(value, ['limit', 'slotTtl', 'shared', 'perHost', 'workspaces'], path);
+    reader.unknownKeys(value, ['limit', 'slotTtl', 'shared', 'perHost', 'workspaces', 'hold'], path);
     const hasLimit = value['limit'] !== undefined;
     const hasWorkspaces = value['workspaces'] !== undefined;
     if (hasLimit === hasWorkspaces) { reader.problem(path, 'set exactly one of limit or workspaces'); continue; }
+    if (value['hold'] !== undefined && (hasLimit || value['hold'] !== 'subject')) reader.problem(`${path}.hold`, hasLimit ? 'hold applies to a workspaces pool' : 'expected subject');
     if (hasLimit) {
       const limit = reader.integer(value, 'limit', path, 1, 1);
       const slotTtlMs = reader.duration(value, 'slotTtl', path, 4 * 3_600_000);
@@ -284,7 +287,9 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
       if (!NAME.test(member)) { reader.problem(memberPath, 'workspace names are lower-case letters, digits and dashes'); continue; }
       const memberSpec = isObject(spec) ? spec : {};
       if (spec !== null && spec !== undefined && !isObject(spec)) reader.problem(memberPath, 'expected a mapping with cwd and herdr');
-      reader.unknownKeys(memberSpec, ['cwd', 'herdr', 'host', 'count', 'worktree', 'clean'], memberPath);
+      reader.unknownKeys(memberSpec, ['cwd', 'herdr', 'host', 'count', 'worktree', 'clean', 'manual'], memberPath);
+      if (memberSpec['manual'] !== undefined && typeof memberSpec['manual'] !== 'boolean') reader.problem(`${memberPath}.manual`, 'expected true or false');
+      const manual = memberSpec['manual'] === true;
       const cwd = reader.string(memberSpec, 'cwd', memberPath);
       const herdr = reader.string(memberSpec, 'herdr', memberPath);
       const host = reader.string(memberSpec, 'host', memberPath, { pattern: NAME });
@@ -299,7 +304,7 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
         const dir = fill(cwd);
         const memberCwd = dir === undefined ? root : resolve(root, expandHome(dir));
         if (worktree && memberCwd === root) reader.problem(`${memberPath}.cwd`, 'a managed worktree is never the main checkout itself');
-        members.push({ name: one, cwd: memberCwd, herdr: fill(herdr) ?? one, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}) });
+        members.push({ name: one, cwd: memberCwd, herdr: fill(herdr) ?? one, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}), ...(manual ? { manual: true as const } : {}) });
       }
       // A group's members, and the on-demand slots made from it, each need a directory of their own.
       const varies = cwd !== undefined && resolve(root, expandHome(cwd.replaceAll('{name}', 'a1'))) !== resolve(root, expandHome(cwd.replaceAll('{name}', 'b2')));
@@ -311,7 +316,7 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
       const near = (other: WorkspaceMember): boolean => other.host === undefined || member.host === undefined || other.host === member.host;
       if (member.worktree && members.some((other) => other !== member && other.cwd === member.cwd && near(other))) reader.problem(`${path}.workspaces.${member.name}.cwd`, `managed worktree ${member.cwd} is shared with another member`);
     }
-    pools.set(name, { kind: 'workspaces', name, members, ...(groups.length > 0 ? { groups } : {}) });
+    pools.set(name, { kind: 'workspaces', name, members, ...(groups.length > 0 ? { groups } : {}), ...(value['hold'] === 'subject' ? { hold: 'subject' as const } : {}) });
   }
   return pools;
 }
