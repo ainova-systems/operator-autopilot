@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-19
+
 - A workspace member that still holds unfinished work of one subject - an open wait, a queued job pinned to it, or a kept per-subject tab - is no longer handed to another subject's job, and `operator slot release` frees one by hand.
 - A workspaces pool with `hold: subject` keeps each member for the subject of its run until a result ends the subject (`endSubjects`, which also cancels that subject's old queued jobs there) or moves the slot to another subject (`slotSubject`); every run's input lists the holds as `slotHolds`.
 - A workspace member with `manual: true` runs only work that names it.
