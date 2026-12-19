@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.20.2] - 2026-12-19
+
 - A daemon whose run another host took over - its run lease lapsed while the host slept or lost the state store - gives back that run's workspace as it stops the run, instead of keeping the member busy for every job it places there until it restarts.
 
 ## [0.20.1] - 2026-12-19
