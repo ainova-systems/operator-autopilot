@@ -173,7 +173,9 @@ as a change waiting for a person's review or for a provider's usage limit to res
 only the slot, the subject and the runs in it:
 
 - A run of a subject placed in a member holds the member for that subject; a later job of the subject
-  that names no member runs there, and no other subject's job takes it.
+  that names no member runs there, and no other subject's job takes it. A subject holds at most one
+  member of the pool: its second job, even one queued together with the first, waits for that member
+  while it is busy rather than taking another free one.
 - A result may name `slotSubject`: the subject that takes the slot over, such as new work an intake
   run created under its own subject.
 - A result that names the subject in `endSubjects` ends its hold. It also cancels that subject's queued

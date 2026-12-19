@@ -306,6 +306,29 @@ test('a hold: subject pool keeps a member for its subject between runs; ending t
   await settle(daemon);
 });
 
+test('a subject holds one member of a hold: subject pool: its jobs queued together run there one after the other, and another subject gets the other member', async () => {
+  const { p, daemon } = await setup();
+  await reported(p, 'h1');
+  await releaseAll(p);
+  const a1 = await job(daemon, 'keep', 'item-a');
+  const a2 = await job(daemon, 'keep', 'item-a');
+  const b = await job(daemon, 'keep', 'item-b');
+  await daemon.poll();
+  // Jobs queued in the same millisecond start in no set order: one item-a job runs, the other waits for its member.
+  const first = [await placedIn(daemon, a1), await placedIn(daemon, a2)];
+  assert.equal(first.filter((member) => member !== undefined).length, 1);
+  const held = first.find((member) => member !== undefined);
+  const other = held === 'h1' ? 'h2' : 'h1';
+  assert.equal(await placedIn(daemon, b), other);
+  const later = first[0] === undefined ? a1 : a2;
+  assert.match((await daemon.jobs.get(later))?.waitingFor ?? '', new RegExp('workspace ' + held + ' of pool held is busy'));
+  const holds = (await p.backend.docs.list<SubjectHold>(SLOT_HOLDS_COLLECTION)).map((item) => item.value).filter((hold) => hold.subject === 'item-a');
+  assert.deepEqual(holds.map((hold) => hold.member), [held]);
+  await pollUntil(daemon, async () => (await placedIn(daemon, later)) !== undefined, 40_000);
+  assert.equal(await placedIn(daemon, later), held);
+  await settle(daemon);
+});
+
 test('a result\'s slotSubject moves the slot to that subject; a failed run changes no hold; each run\'s input carries the holds', async () => {
   const { p, daemon } = await setup();
   await releaseAll(p);
@@ -323,7 +346,8 @@ test('a result\'s slotSubject moves the slot to that subject; a failed run chang
   await pollUntil(daemon, async () => (await daemon.jobs.get(other))?.status === 'done');
   const input = JSON.parse(await readFile(join(p.data, 'done', 'item-o.input.json'), 'utf8'));
   assert.equal(input.member, 'h2');
-  assert.deepEqual(input.slotHolds.map((hold: { pool: string; member: string; subject: string; since: string }) => [hold.pool, hold.member, hold.subject, typeof hold.since]), [['held', 'h1', 'item-n', 'string']]);
+  // The run's own hold is written before it starts, so its input carries that hold too.
+  assert.deepEqual(input.slotHolds.map((hold: { pool: string; member: string; subject: string; since: string }) => [hold.pool, hold.member, hold.subject, typeof hold.since]), [['held', 'h1', 'item-n', 'string'], ['held', 'h2', 'item-o', 'string']]);
 });
 
 test('in doubt the slot is held: when the hold state cannot be read, no member of the pool is handed out', async () => {
@@ -384,6 +408,8 @@ test('a manual member runs only work that names it', async () => {
   const named = await job(daemon, 'byhand', 'item-z', { member: 'm1' });
   await daemon.poll();
   assert.equal(await placedIn(daemon, named), 'm1');
+  // The waiting job would start only after its retry delay; it is not what this test is about.
+  await daemon.jobs.update(waiting, (current) => (current.status === 'queued' ? { ...current, status: 'cancelled' } : undefined));
   await settle(daemon);
 });
 

@@ -169,6 +169,18 @@ export function heldFromSubject(pins: SlotPins | undefined, pool: string, member
   return (pins?.get(pool)?.get(member) ?? []).some((pin) => pin.subject !== subject);
 }
 
+/**
+ * Adds a subject hold to pins already read, so a later job of the same dispatch pass sees it: without
+ * it, a second job of a subject that just took a member would take another free member too.
+ */
+export function addHoldPin(pins: SlotPins, hold: SubjectHold): void {
+  let members = pins.get(hold.pool);
+  if (!members) { members = new Map(); pins.set(hold.pool, members); }
+  const list = members.get(hold.member) ?? [];
+  if (list.some((pin) => pin.kind === 'hold' && pin.subject === hold.subject)) return;
+  members.set(hold.member, [...list, { kind: 'hold' as const, id: hold.job ?? hold.by, subject: hold.subject, at: hold.since }].sort((a, b) => a.at.localeCompare(b.at)));
+}
+
 /** The member a subject's durable hold keeps in a pool, if any. */
 export function heldMember(pins: SlotPins, pool: string, subject: string): string | undefined {
   return [...(pins.get(pool)?.entries() ?? [])].find(([, list]) => list.some((pin) => pin.kind === 'hold' && pin.subject === subject))?.[0];

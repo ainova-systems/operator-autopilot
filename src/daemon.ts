@@ -25,7 +25,7 @@ import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraS
 import { ensureWorktree, offBranch, removeWorktree, resetWorktree } from './worktrees.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
 import { Pools } from './pools.ts';
-import { endSubjectHolds, hasHoldPool, heldMember, inHoldPool, inputHolds, readSlotPins, recordAdoption, recordHold, SLOT_HOLDS_COLLECTION, slotHoldKey, transferHold, type SlotPins, type SubjectHold } from './slot-holds.ts';
+import { addHoldPin, endSubjectHolds, hasHoldPool, heldMember, inHoldPool, inputHolds, readSlotPins, recordAdoption, recordHold, SLOT_HOLDS_COLLECTION, slotHoldKey, transferHold, type SlotPins, type SubjectHold } from './slot-holds.ts';
 import { ageMs, processAlive, processIdentity, sameProcess, readJsonFile, runPath, writeJsonAtomic, type CommandInfo, type ExitInfo, type WrapperInfo } from './runfiles.ts';
 import type { Acquired, StateBackend } from './state/types.ts';
 import { dueFirings } from './triggers.ts';
@@ -1172,6 +1172,12 @@ export class Daemon {
       if (created) this.log.info('the slot is held for its subject until the subject ends or the slot is released', { pool, member, subject: job.subject, job: job.id });
       // A run placed by a request that named the member leaves another subject's hold as it is.
       else if (hold.subject !== job.subject) this.log.info('the slot keeps the hold of another subject; this run does not take it over', { pool, member, subject: job.subject, held: hold.subject, job: job.id });
+      // The pins of this pass were read before the hold: a later job of the subject in this pass goes
+      // to this member, waiting for it while it is busy, instead of taking another free one.
+      if (hold.subject === job.subject && this.passPins) {
+        const pins = await this.passPins.catch(() => undefined);
+        if (pins) addHoldPin(pins, hold);
+      }
     } catch (error) {
       this.log.warn('could not record the slot hold of a run; the run does not start and its job tries again', { pool, member, subject: job.subject, job: job.id, error: errorText(error) });
       return false;
