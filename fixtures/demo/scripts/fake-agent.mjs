@@ -20,4 +20,8 @@ if (input.input.fail === 'retryable') {
   writeResult({ status: 'failed', failure: { reason: 'demo failure', retryable: true } });
   process.exit(0);
 }
+if (input.input.wait) {
+  writeResult({ status: 'needs-input', message: `worked ${seconds}s, then asked`, wait: input.input.wait });
+  process.exit(0);
+}
 writeResult({ status: 'done', message: `worked ${seconds}s`, evidence: [`launch ${input.run.id}`], next: [{ operation: 'finish', input: { worked: seconds } }] });
