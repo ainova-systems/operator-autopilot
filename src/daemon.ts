@@ -1091,6 +1091,13 @@ export class Daemon {
         if (typeof waiting === 'object') { await this.pools.release(job.id, hold); await this.finishWithoutRun(job, 'failed', waiting.fail); return; }
         if (waiting) { await this.pools.release(job.id, hold); await queue(waiting, SLOT_RETRY_MS); return; }
       }
+      // In a `hold: subject` pool the hold is written before the run starts: a run whose hold could not
+      // be written does not start, so its member is never left unheld while the subject works in it.
+      if (member && op.access !== 'read' && pool?.kind === 'workspaces' && pool.hold === 'subject' && !(await this.holdForSubject(job, op.pool, member.name))) {
+        await this.pools.release(job.id, hold);
+        await queue(`the hold of workspace ${member.name} of pool ${op.pool} could not be recorded; the job tries again`, this.manifest.runtime.pollMs);
+        return;
+      }
     }
     const leaseKey = `run.${job.id}`;
     let lease: Acquired;
@@ -1147,9 +1154,6 @@ export class Daemon {
       if (busy) {
         await this.releaseRun(job.id, pending);
         await queue(busy, this.manifest.runtime.pollMs);
-      } else if (hold?.member && !hold.read && op.pool) {
-        const pool = this.manifest.pools.get(op.pool);
-        if (pool?.kind === 'workspaces' && pool.hold === 'subject') await this.holdForSubject(job, op.pool, hold.member);
       }
     } catch (error) {
       // Nothing was recorded on the job yet, so nobody else would ever give these back.
@@ -1158,16 +1162,21 @@ export class Daemon {
     }
   }
 
-  /** The first run of a subject in a member of a `hold: subject` pool starts the subject's hold there. */
-  private async holdForSubject(job: JobRecord, pool: string, member: string): Promise<void> {
+  /**
+   * The first run of a subject in a member of a `hold: subject` pool starts the subject's hold there.
+   * Answers false when the hold could not be written: in doubt the run does not start.
+   */
+  private async holdForSubject(job: JobRecord, pool: string, member: string): Promise<boolean> {
     try {
       const { hold, created } = await recordHold(this.backend.docs, { pool, member, subject: job.subject, since: new Date().toISOString(), by: this.host, job: job.id });
       if (created) this.log.info('the slot is held for its subject until the subject ends or the slot is released', { pool, member, subject: job.subject, job: job.id });
       // A run placed by a request that named the member leaves another subject's hold as it is.
       else if (hold.subject !== job.subject) this.log.info('the slot keeps the hold of another subject; this run does not take it over', { pool, member, subject: job.subject, held: hold.subject, job: job.id });
     } catch (error) {
-      this.log.warn('could not record the slot hold of a run; until a later run records it, the slot may be handed to other work', { pool, member, subject: job.subject, job: job.id, error: errorText(error) });
+      this.log.warn('could not record the slot hold of a run; the run does not start and its job tries again', { pool, member, subject: job.subject, job: job.id, error: errorText(error) });
+      return false;
     }
+    return true;
   }
 
   /** The slot pins of this pass, read once; what adopting members without a record found is recorded. */

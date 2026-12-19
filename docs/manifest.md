@@ -180,8 +180,9 @@ only the slot, the subject and the runs in it:
   and deferred jobs in the same workflow whose operation runs in a `hold: subject` pool, except the
   requests the same result makes, so old work never starts in a slot already given to other work; each
   cancellation is logged at INFO. Pools without the option see no change.
-- A failed or interrupted run changes no hold, and while the runtime cannot read the hold state it
-  hands out no member of the pool: in doubt the slot is held.
+- A failed or interrupted run changes no hold. While the runtime cannot read the hold state it hands
+  out no member of the pool, and a run whose hold it cannot write does not start: its member is given
+  back and its job tries again. In doubt the slot is held.
 - Every run's input file carries the project's subject holds as `slotHolds` (at most 200), so a
   project's discovery can answer the subjects whose work is over with `endSubjects`; a missed answer is
   corrected on its next run.

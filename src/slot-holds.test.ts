@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { SUBJECT_TABS_COLLECTION, type Daemon, type SubjectTab } from './daemon.ts';
 import { HOST_HEALTH_COLLECTION, type HostHealth } from './health.ts';
@@ -343,14 +344,43 @@ test('in doubt the slot is held: when the hold state cannot be read, no member o
   assert.ok(p.lines.some((line) => line.includes('ERROR') && line.includes('state unreachable')));
 });
 
+test('in doubt the slot is held: a run whose hold cannot be written does not start, and no other subject gets its member', async () => {
+  const { p } = await setup();
+  await releaseAll(p);
+  const docs = p.backend.docs;
+  const failing = { ...docs, create: async <T>(collection: string, key: string, value: T, ttlMs?: number) => {
+    if (collection === SLOT_HOLDS_COLLECTION) throw new Error('hold write refused');
+    return docs.create(collection, key, value, ttlMs);
+  } };
+  await p.backend.locks.release('leader');
+  const daemon = p.daemon({ backend: { ...p.backend, docs: failing } });
+  assert.equal(await daemon.acquireLeader(), true);
+  const a = await job(daemon, 'keep', 'item-a');
+  const b = await job(daemon, 'keep', 'item-b');
+  await daemon.poll();
+  for (const id of [a, b]) {
+    const queued = await daemon.jobs.get(id);
+    assert.equal(queued?.status, 'queued');
+    assert.match(queued?.waitingFor ?? '', /the hold of workspace h\d of pool held could not be recorded/);
+  }
+  assert.equal((await daemon.jobs.list('running')).length, 0);
+  assert.deepEqual(await p.launches(), []);
+  // The members were given back: each lease ends by its token within a second or two.
+  await sleep(2_500);
+  for (const member of ['h1', 'h2']) assert.equal(await p.backend.locks.exists('member.held.' + member), false);
+  assert.ok(p.lines.some((line) => line.includes('WARN') && line.includes('could not record the slot hold of a run; the run does not start')));
+});
+
 test('a manual member runs only work that names it', async () => {
   const { daemon } = await setup();
   const x = await job(daemon, 'byhand', 'item-x');
   const y = await job(daemon, 'byhand', 'item-y');
   await daemon.poll();
-  assert.equal(await placedIn(daemon, x), 'm2');
-  assert.equal(await placedIn(daemon, y), undefined);
-  assert.match((await daemon.jobs.get(y))?.waitingFor ?? '', /every workspace of pool hand is busy \(m2\)/);
+  // Two jobs queued in the same millisecond start in no set order: whichever came first takes m2.
+  const placed = [await placedIn(daemon, x), await placedIn(daemon, y)];
+  assert.deepEqual(placed.filter((member) => member !== undefined), ['m2']);
+  const waiting = placed[0] === undefined ? x : y;
+  assert.match((await daemon.jobs.get(waiting))?.waitingFor ?? '', /every workspace of pool hand is busy \(m2\)/);
   const named = await job(daemon, 'byhand', 'item-z', { member: 'm1' });
   await daemon.poll();
   assert.equal(await placedIn(daemon, named), 'm1');
