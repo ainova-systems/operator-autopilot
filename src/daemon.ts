@@ -843,6 +843,14 @@ export class Daemon {
       if (running.some((job) => job.id === local.jobId && job.attempt === local.attempt && job.run?.runDir === runDir)) continue;
       this.localRuns.delete(runDir);
       if (!running.some((job) => job.id === local.jobId)) this.runTokens.delete(local.jobId);
+      // The run's workspace went with it. A hold left here would keep the member busy for every job
+      // this host places there until the daemon restarts, while the lease behind it is long gone.
+      if (!running.some((job) => job.id === local.jobId && job.run?.runDir && this.mine(job.run.host, job.run.runDir))) {
+        for (const holds of this.pools.held.values()) {
+          const hold = holds.get(local.jobId);
+          if (hold) await this.pools.release(local.jobId, hold).catch((error: unknown) => this.log.warn('could not give back the workspace of a run another daemon took over', { job: local.jobId, error: errorText(error) }));
+        }
+      }
       if (await readExit(runDir)) continue;
       // A process id can be reused, so a process is signalled only while the kernel still reports the
       // boot and start time its run recorded; one recorded without them is left alone. The command

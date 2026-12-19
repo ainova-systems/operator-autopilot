@@ -168,6 +168,9 @@ test('a run whose job another daemon took over is stopped on its own host', asyn
   await vm2.jobs.update(id, (job) => { job.status = 'queued'; job.attempt += 1; delete job.run; job.notBefore = new Date(Date.now() + 3_600_000).toISOString(); return job; });
   await vm2.poll();
   await pollUntil(vm2, async () => { try { process.kill(wrapper?.pid ?? 0, 0); return false; } catch { return true; } });
+  // Its workspace is free again on this host: the next job for the member starts instead of waiting.
+  const next = await enqueue(vm2.jobs, { project: 'demo', workflow: 'demo', operation: 'hosted', subject: 'next', input: { seconds: 1 }, trigger: { id: 'next', name: 'test', kind: 'manual' }, member: 'r1' });
+  await pollUntil(vm2, async () => (await vm2.jobs.get(next.id))?.status === 'done', 20_000);
 });
 
 test('a restarted daemon still stops a run taken over before its first observation', async () => {
