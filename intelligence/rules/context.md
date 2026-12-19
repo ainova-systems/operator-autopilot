@@ -16,6 +16,14 @@ a tab is `kind: interactive`. `kind: agent` (`claude -p`, `codex exec`) answers 
 can talk to it, so it belongs to unattended runs; in a tab it only shows output, and a change that
 polishes that output instead of making the run interactive solves the wrong problem.
 
+**Projects set themselves up from the setup task alone.** `operator init` hands a project's root
+session `templates/root/setup.md`, and that task is the only place a project learns what Operator
+needs from it. A change that adds or changes what a project can or must do - a manifest key, a result
+or input contract field, a CLI command a project's scripts call, an obligation such as ending its
+subjects - updates the setup task in the same change: what it is, whether it is required or optional,
+and what goes wrong without it. A review treats a missing setup-task update for such a change as a
+Critical finding, because the project that needs the feature never hears of it.
+
 ## Layout
 
 ```
