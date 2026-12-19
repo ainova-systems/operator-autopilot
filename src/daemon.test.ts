@@ -13,7 +13,7 @@ import { processAlive, processIdentity, readJsonFile, runPath, type CommandInfo,
 import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 import { fireTrigger } from './triggers.ts';
 import { parseManifest } from './manifest.ts';
-import { Daemon } from './daemon.ts';
+import { Daemon, subjectTabKey } from './daemon.ts';
 import { clearPause, readPause, requestPause } from './pause.ts';
 import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
 
@@ -1280,6 +1280,84 @@ test('a result naming ended subjects closes their open waits, and leaves other s
   assert.equal(ended?.status, 'ended');
   assert.equal(ended?.resolvedBy, close?.id);
   await assert.rejects(fireTrigger(p.manifest, daemon.jobs, daemon.waits, { workflow: 'demo', name: 'answer', subject: 'pr-5', key: 'q1', input: {} }), /matched no open wait/);
+});
+
+test('a question asked on another subject is answered in the tab that asked it, and that subject\'s earlier tab closes', async () => {
+  const p = await perSubjectProject();
+  const { herdr, created, closed } = tabHerdr();
+  const daemon = p.daemon({ herdr });
+  await daemon.acquireLeader();
+  await runOnce(daemon, 'look', 'pr-7', 'look-7');
+  const wait = { on: 'answer', subject: 'pr-7', key: 'q1', resume: 'look', input: {} };
+  const asked = await runOnce(daemon, 'look', 'release', 'look-release', { status: 'needs-input', wait });
+  assert.equal(asked?.status, 'needs-input');
+  assert.equal(asked?.run?.placement.tabId, 'wT:t2');
+  const tabs = (await p.backend.docs.list<{ subject: string; tabId: string; jobId: string }>('subject-tabs')).map((item) => item.value);
+  assert.deepEqual(tabs.map((tab) => `${tab.subject} ${tab.tabId}`), ['pr-7 wT:t2']);
+  await pollUntil(daemon, async () => closed.includes('wT:t1'));
+  // The same result handled again - its final update failed - must not leave the asking subject
+  // holding the moved conversation's Codex thread, which collecting the result writes back.
+  const threadKey = (job: JobRecord) => (daemon as unknown as { threadKey(job: JobRecord): string }).threadKey(job);
+  await p.backend.docs.replace('threads', threadKey(asked as JobRecord), { threadId: 'thread-1', updatedAt: new Date().toISOString() });
+  await (daemon as unknown as { moveSubjectTab(job: JobRecord, member: string | undefined, subject: string): Promise<void> }).moveSubjectTab(asked as JobRecord, undefined, 'pr-7');
+  assert.equal(await p.backend.docs.get('threads', threadKey(asked as JobRecord)), undefined);
+  const answered = await fireTrigger(p.manifest, daemon.jobs, daemon.waits, { workflow: 'demo', name: 'answer', subject: 'pr-7', key: 'q1', input: {} });
+  assert.equal(answered.resumed.length, 1);
+  await pollUntil(daemon, async () => (await daemon.jobs.get(answered.resumed[0]?.jobId ?? ''))?.status === 'done');
+  const resumed = await daemon.jobs.get(answered.resumed[0]?.jobId ?? '');
+  assert.equal(resumed?.run?.placement.tabId, 'wT:t2');
+  assert.deepEqual(created, ['wT:t1', 'wT:t2']);
+  assert.ok(p.lines.some((line) => line.includes('its tab and session move there for the answer')));
+  await endAll(daemon);
+});
+
+test('a question asked on a subject whose tab a run still works in leaves both tabs where they are', async () => {
+  const p = await perSubjectProject();
+  const { herdr, created } = tabHerdr();
+  const daemon = p.daemon({ herdr });
+  await daemon.acquireLeader();
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'toil', subject: 'pr-7', input: { seconds: 8 }, trigger: { id: 'toil-7', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'toil', 'pr-7'))[0]?.status === 'running');
+  const wait = { on: 'answer', subject: 'pr-7', key: 'q1', resume: 'toil', input: {} };
+  const asked = await runOnce(daemon, 'toil', 'release', 'toil-release', { seconds: 1, wait });
+  assert.equal(asked?.status, 'needs-input');
+  assert.equal((await jobsBy(daemon, 'toil', 'pr-7'))[0]?.status, 'running');
+  const tabs = (await p.backend.docs.list<{ subject: string; tabId: string }>('subject-tabs')).map((item) => `${item.value.subject} ${item.value.tabId}`);
+  assert.deepEqual(tabs.sort(), ['pr-7 wT:t1', 'release wT:t2']);
+  assert.deepEqual(created, ['wT:t1', 'wT:t2']);
+  assert.ok(p.lines.some((line) => line.includes('whose tab a run still works in')));
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'toil', 'pr-7'))[0]?.status === 'done', 30_000);
+  await endAll(daemon);
+});
+
+test('a move that cannot remove the asking record leaves the records as they were', async () => {
+  const p = await perSubjectProject();
+  const { herdr, closed } = tabHerdr();
+  const docs = p.backend.docs;
+  const asking = subjectTabKey('demo', 'release', 'look', undefined);
+  let failures = 0;
+  const backend = {
+    ...p.backend,
+    docs: {
+      ...docs,
+      delete: (collection: string, key: string) => {
+        if (collection === 'subject-tabs' && key === asking && failures === 0) { failures += 1; return Promise.reject(new Error('storage did not answer')); }
+        return docs.delete(collection, key);
+      },
+    },
+  };
+  const daemon = p.daemon({ herdr, backend });
+  await daemon.acquireLeader();
+  await runOnce(daemon, 'look', 'pr-8', 'look-8');
+  const wait = { on: 'answer', subject: 'pr-8', key: 'q1', resume: 'look', input: {} };
+  const asked = await runOnce(daemon, 'look', 'release', 'look-release', { status: 'needs-input', wait });
+  assert.equal(asked?.status, 'needs-input');
+  const tabs = (await docs.list<{ subject: string; tabId: string }>('subject-tabs')).map((item) => `${item.value.subject} ${item.value.tabId}`);
+  assert.deepEqual(tabs.sort(), ['pr-8 wT:t1', 'release wT:t2']);
+  assert.ok(p.lines.some((line) => line.includes('could not move the tab to the subject of its question')));
+  await daemon.poll(new Date(Date.now() + 120_000));
+  assert.deepEqual(closed, [], 'the earlier tab of the subject stays');
+  await endAll(daemon);
 });
 
 test('a wait that cannot be ended leaves the ended subject\'s tabs closed and the job done', async () => {

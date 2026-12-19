@@ -1376,11 +1376,6 @@ export class Daemon {
     }
   }
 
-  /**
-   * Closes the per-subject tabs of subjects a result named as ended and forgets their sessions and
-   * Codex threads. A tab a run or a person still works in moves to the close retries, which close it
-   * once that work is over.
-   */
   /** A question on a subject whose work is over will never be answered: its wait ends with it. */
   private async endSubjectWaits(job: JobRecord, subjects: string[]): Promise<void> {
     for (const wait of await this.waits.listOpen({ workflow: job.workflow })) {
@@ -1393,17 +1388,78 @@ export class Daemon {
     }
   }
 
+  /**
+   * Hands a kept tab to the close retries and drops it from the registry. It enters the retries
+   * first, so a failure between the two leaves it in one of them; the retries close it once nobody
+   * works in it.
+   */
+  private async retireSubjectTab(key: string, value: SubjectTab): Promise<void> {
+    await this.closeKeptTabLater(value);
+    await this.backend.docs.delete(SUBJECT_TABS_COLLECTION, key);
+  }
+
+  /** Enters a kept tab in the close retries, which close it once nobody works in it. */
+  private async closeKeptTabLater(value: SubjectTab): Promise<void> {
+    const now = new Date().toISOString();
+    await this.backend.docs.replace(TABS_COLLECTION, value.tabId, { tabId: value.tabId, jobId: value.jobId, since: now, refreshedAt: now, paneId: value.paneId, runDir: value.runDir, guard: true, ...(value.host ? { host: value.host } : {}) } satisfies TabRecord, { ttlMs: TAB_RECORD_TTL_MS });
+    this.tabsPending = true;
+    this.nextTabRetry = 0;
+  }
+
+  /**
+   * A run that asks its question on another subject - one started on a schedule asking about the
+   * item it found - is answered under that subject. Its kept tab, with the session and the
+   * Codex thread in it, moves there, so the answer continues the session that asked rather than
+   * opening a new one. A tab that subject kept from earlier work goes to the close retries; one a run
+   * still works in stays, and the answer waits for that run there, one conversation per key.
+   * Until the asking record is gone nothing is closed, and a failure before then puts back what the
+   * move changed, so the answer opens a new tab as it would without the move.
+   */
+  private async moveSubjectTab(job: JobRecord, member: string | undefined, subject: string): Promise<void> {
+    const from = subjectTabKey(job.workflow, job.subject, job.operation, member);
+    const kept = (await this.backend.docs.get<SubjectTab>(SUBJECT_TABS_COLLECTION, from))?.value;
+    const to = subjectTabKey(job.workflow, subject, job.operation, member);
+    const found = (await this.backend.docs.get<SubjectTab>(SUBJECT_TABS_COLLECTION, to))?.value;
+    if (!kept && found?.jobId === job.id) {
+      // The same result handled again after the move: collecting it wrote the asking thread back.
+      await this.backend.docs.delete('threads', this.threadKey(job));
+      return;
+    }
+    if (!kept || kept.jobId !== job.id) return;
+    const earlier = found && found.tabId !== kept.tabId ? found : undefined;
+    if (earlier && (await this.jobs.get(earlier.jobId))?.status === 'running') {
+      this.log.info('the question was asked on a subject whose tab a run still works in; the answer continues there', { job: job.id, subject, tab: earlier.tabId, run: earlier.jobId });
+      return;
+    }
+    const threadFrom = this.threadKey(job);
+    const threadTo = this.threadKey({ ...job, subject });
+    const thread = (await this.backend.docs.get<{ threadId: string; updatedAt: string }>('threads', threadFrom))?.value;
+    const threadBefore = thread ? (await this.backend.docs.get<{ threadId: string; updatedAt: string }>('threads', threadTo))?.value : undefined;
+    try {
+      if (thread) await this.backend.docs.replace('threads', threadTo, thread, { ttlMs: 30 * 86_400_000 });
+      await this.backend.docs.replace(SUBJECT_TABS_COLLECTION, to, { ...kept, subject, updatedAt: new Date().toISOString() }, { ttlMs: SUBJECT_TAB_TTL_MS });
+      await this.backend.docs.delete(SUBJECT_TABS_COLLECTION, from);
+    } catch (error) {
+      // Two records naming one tab would let the asking subject's next run take the answer's session.
+      await (found ? this.backend.docs.replace(SUBJECT_TABS_COLLECTION, to, found, { ttlMs: SUBJECT_TAB_TTL_MS }) : this.backend.docs.delete(SUBJECT_TABS_COLLECTION, to)).catch(() => undefined);
+      if (thread) await (threadBefore ? this.backend.docs.replace('threads', threadTo, threadBefore, { ttlMs: 30 * 86_400_000 }) : this.backend.docs.delete('threads', threadTo)).catch(() => undefined);
+      throw error;
+    }
+    if (earlier) await this.closeKeptTabLater(earlier).catch((error: unknown) => this.log.warn('could not hand the subject\'s earlier tab to the close retries; it stays open', { job: job.id, subject, tab: earlier.tabId, error: errorText(error) }));
+    if (thread) await this.backend.docs.delete('threads', threadFrom).catch((error: unknown) => this.log.warn('could not forget the asking subject\'s Codex thread after moving it', { job: job.id, error: errorText(error) }));
+    this.log.info('the question was asked on another subject; its tab and session move there for the answer', { job: job.id, from: job.subject, to: subject, tab: kept.tabId, ...(earlier ? { closing: earlier.tabId } : {}) });
+  }
+
+  /**
+   * Closes the per-subject tabs of subjects a result named as ended and forgets their sessions and
+   * Codex threads. A tab a run or a person still works in moves to the close retries, which close it
+   * once that work is over.
+   */
   private async endSubjects(job: JobRecord, subjects: string[]): Promise<void> {
     for (const { key, value } of await this.backend.docs.list<SubjectTab>(SUBJECT_TABS_COLLECTION)) {
       if (value.workflow !== job.workflow || !subjects.includes(value.subject)) continue;
       try {
-        // The tab enters the close retries before it leaves the registry, so a failure between the two
-        // leaves it in one of them; the retries close it once nobody works in it.
-        const now = new Date().toISOString();
-        await this.backend.docs.replace(TABS_COLLECTION, value.tabId, { tabId: value.tabId, jobId: value.jobId, since: now, refreshedAt: now, paneId: value.paneId, runDir: value.runDir, guard: true, ...(value.host ? { host: value.host } : {}) } satisfies TabRecord, { ttlMs: TAB_RECORD_TTL_MS });
-        this.tabsPending = true;
-        this.nextTabRetry = 0;
-        await this.backend.docs.delete(SUBJECT_TABS_COLLECTION, key);
+        await this.retireSubjectTab(key, value);
         this.log.info('the tab of an ended subject closes once nobody works in it', { subject: value.subject, operation: value.operation, tab: value.tabId });
       } catch (error) {
         this.log.warn('could not end a subject\'s tab; a later result naming the subject retries', { subject: value.subject, tab: value.tabId, error: errorText(error) });
@@ -1763,6 +1819,11 @@ export class Daemon {
     if (result.wait) {
       const member = result.wait.member ?? stay(result.wait.resume);
       await this.waits.open(this.manifest.project, job.workflow, job.id, job.attempt, { ...result.wait, ...(member ? { member } : {}) });
+      // The answer resumes this operation in this workspace under the question's subject: the
+      // session that asked moves there with it. Without the move the answer starts a new session.
+      if (run.placement.retained && result.wait.subject !== job.subject && result.wait.resume === job.operation && member === run.slot?.member) {
+        try { await this.moveSubjectTab(job, member, result.wait.subject); } catch (error) { this.log.warn('could not move the tab to the subject of its question; the answer opens a new one', { job: job.id, subject: result.wait.subject, error: errorText(error) }); }
+      }
     }
 
     const retryCount = job.retryCount ?? job.attempt - 1;

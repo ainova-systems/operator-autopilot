@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A run in a per-subject tab that asks its question on another subject - a scheduled release asking on the pull request it found - is answered in the tab and session that asked it, instead of a new tab with a new session; a tab that subject kept from earlier work closes.
+
 ## [0.20.0] - 2026-12-18
 
 - `operator status` names the host a slot runs on when the manifest names no hosts, shows an open wait's question alone, without the asking run's title or the runtime's answering hint, reads the monitor as running on events instead of as never run, and gives a failed `--all` entry `project` as `{ name }` like every other entry, as docs/status.md describes.

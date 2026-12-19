@@ -209,7 +209,11 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   the tab continues it with `--resume`, so a step that needs more work picks up where it stopped;
   other operations keep tabs and sessions of their own, so a reviewer never shares the implementer's
   context. One conversation per key: while a run of the key still works in the tab, the next one
-  waits rather than forking it. The tab stays open until a result names its subject in
+  waits rather than forking it. A run that asks its question on another subject - one started on a
+  schedule asking on the pull request it found - moves its tab and session to that subject, so the
+  answer, which resumes the same operation there, continues the session that asked; a tab that
+  subject kept from earlier work closes, unless a run still works in it, and then the answer waits
+  for that run there. The tab stays open until a result names its subject in
   `endSubjects`; `operator tabs` lists the tabs kept and their sessions, and the records survive a
   daemon restart and are renewed while their tabs stay open. A tab is recorded as soon as it opens,
   so a run that fails to start leaks none. A tab closed by hand is replaced, with a new session, by
