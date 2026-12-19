@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-19
+
 - A run in a per-subject tab that asks its question on another subject - a scheduled release asking on the pull request it found - is answered in the tab and session that asked it, instead of a new tab with a new session; a tab that subject kept from earlier work closes.
 
 ## [0.20.0] - 2026-12-18
