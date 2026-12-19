@@ -153,7 +153,9 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   and Codex threads are forgotten and their open waits in the workflow end unanswered (`ended`);
   a result without it is read as before. `evidence` is only recorded, so any shape is read as a
   list of strings (a map as `key: value` entries, other values as JSON), and `next` written as one
-  request is read as the list it means. Exit 0 without a valid result is a failure.
+  request is read as the list it means. In a `hold: subject` pool a result may name `slotSubject`,
+  the subject that takes the run's slot over, and the input file carries the project's subject holds as
+  `slotHolds` ([Slot holds](docs/manifest.md#slot-holds)). Exit 0 without a valid result is a failure.
 - **Dedupe, not exactly-once.** A job's id is derived from (workflow, operation, subject, trigger
   id); the same trigger twice is one job. A `next` request may carry a `key`: requests with the
   same operation, subject and key are one job while its record is kept, so a discovery that runs
@@ -386,6 +388,11 @@ pools:
   tab of it is left (after ten minutes' grace, or at once after `operator slot remove`), keeping it
   when that would lose work. The slot's host takes it into use before its first run, and refuses one
   whose directory, as that host resolves it, another slot already holds.
+- **Slot holds.** A member that still holds unfinished work of one subject - an open wait, a queued
+  job pinned to it, a kept per-subject tab, or with `hold: subject` on the pool the subject's durable
+  hold, kept from its run until a result ends the subject - is handed to no other subject's job that
+  names no member. `operator slot release` frees one by hand, and a member with `manual: true` runs
+  only work that names it ([docs/manifest.md](docs/manifest.md#slot-holds)).
 - **Directives.** The root steers discovery through the project state collection `directives`,
   keyed by subject: `{"hold": true}` and `{"priority": 10}` are what the starter discovery honours; a
   project's own discovery may honour more.
@@ -540,6 +547,7 @@ operator run --dry-run                          # scripts run, agents are only l
 operator run --allow-root                       # start even as root (not recommended: see below)
 operator init [--project name]                  # check, write a starter, start the root's communication session
 operator slot add <pool> --subject s [--host h]  |  operator slot list  |  operator slot remove <name>
+operator slot release <pool> <member>             # free a slot a subject still holds
 operator event <name> [--subject s] [--input json] [--id id]   # one monitor run per event id
 operator activity --hosts                       # every host's running jobs, as each last recorded them
 operator trigger <workflow> <name> --subject pr-7 --key q-1 --input '{"answer":"yes"}'

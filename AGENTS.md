@@ -113,6 +113,7 @@ src/
   terminal.ts     which of the two the manifest's `terminal` names (herdr when unset)
   pause.ts        the control/pause record the daemon reads before it starts anything
   claims.ts       compare-and-set leases on opaque subjects (reserved collection subject-claims)
+  slot-holds.ts   which members hold a subject's unfinished work; subject holds and releases
   queue.ts        a private work queue with fixed status transitions (reserved collection work-queue)
   locks.ts        ends a lock only by its token (shortened to a second), never by deleting its key
   redact.ts       strips lock, lease and slot tokens from everything a command prints
@@ -141,6 +142,11 @@ fixtures/demo/    a complete example project used by tests and the live demo
   later poll, however long. One exception: the retry of an interrupted run replaces its tab when herdr
   reports the pane working or blocked and names the session there as that run's own, which herdr
   resumed after the run's wrapper was gone.
+- A workspace member that holds unfinished work of one subject (an open wait, a queued job, a kept
+  tab, or a `hold: subject` pool's subject hold) is never handed to another subject's job that names
+  no member. Holds come from the runtime's own records - slot, subject and the runs in it - never from
+  a project's process; they end with those records, a result's `endSubjects`, or `operator slot
+  release`. In doubt - a failed run, an unreadable state, a member with no record - the slot is held.
 - The file state driver is for tests and dry runs; a live daemon refuses it unless told explicitly.
 - Every Ainoflow feature the runtime relies on is checked through `/api/v1/capabilities` at start.
 

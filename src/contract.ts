@@ -48,6 +48,8 @@ export interface OperationResult {
   failure?: { reason: string; retryable: boolean };
   /** Subjects whose work is over: their per-subject tabs close and their agent sessions are forgotten. */
   endSubjects?: string[];
+  /** In a `hold: subject` pool: the subject that takes over the slot this run held, e.g. new work an intake run created. */
+  slotSubject?: string;
 }
 
 export interface OperationInput {
@@ -60,6 +62,8 @@ export interface OperationInput {
   dryRun: boolean;
   /** The workspace member the run holds or reads; follow-ons in its pool stay there unless they name another. */
   member?: string;
+  /** With a `hold: subject` pool in the manifest: the project's subject holds when the run was placed, bounded. */
+  slotHolds?: { pool: string; member: string; subject: string; since: string }[];
   agent?: { engine: string; skill?: string; agent?: string; outputPath?: string };
 }
 
@@ -162,6 +166,9 @@ export function parseResult(raw: unknown, defaultSubject: string): ParseOutcome<
     else if (raw['endSubjects'].length > 0) endSubjects = [...new Set(raw['endSubjects'] as string[])];
   }
 
+  const slotSubject = raw['slotSubject'];
+  if (slotSubject !== undefined && (typeof slotSubject !== 'string' || slotSubject === '')) errors.push('slotSubject: expected a non-empty subject');
+
   let failure: OperationResult['failure'];
   if (status === 'failed') {
     const rawFailure = raw['failure'];
@@ -184,6 +191,7 @@ export function parseResult(raw: unknown, defaultSubject: string): ParseOutcome<
       ...(wait ? { wait } : {}),
       ...(failure ? { failure } : {}),
       ...(endSubjects ? { endSubjects } : {}),
+      ...(typeof slotSubject === 'string' ? { slotSubject } : {}),
     },
   };
 }

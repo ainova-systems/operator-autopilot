@@ -46,6 +46,9 @@ export interface JobOutcome {
   next: string[];
   exitCode?: number | null;
   failure?: { reason: string; retryable: boolean };
+  /** The result's `endSubjects` and `slotSubject`, kept so a slot hold can be rebuilt from history. */
+  endSubjects?: string[];
+  slotSubject?: string;
 }
 
 export interface JobRecord {

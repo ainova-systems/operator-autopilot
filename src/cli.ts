@@ -31,12 +31,13 @@ import { baseInUse, validateProject } from './validate.ts';
 import { credentialsFileFor, ensureCredentialsFile, manifestName, preflight, scaffold, trustAdvice } from './init.ts';
 import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
 import { allStatusText, buildStatus, serviceProjects, statusText, type ProjectStatus } from './status.ts';
+import { releaseSlot, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION } from './slot-holds.ts';
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
 import { WaitStore } from './waits.ts';
 import { RUNTIME_VERSION } from './version.ts';
 
 const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
-  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION]);
+  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION]);
 const PAUSE_POLL_MS = 5_000;
 const DEFAULT_CLAIM_TTL = '1h';
 
@@ -65,6 +66,8 @@ Commands:
   slot add <pool> --subject <s>    An on-demand slot for one task, removed once the task is over [--host h]
   slot list                        The on-demand slots
   slot remove <name>               Remove an on-demand slot as soon as nothing works in it
+  slot release <pool> <member>     Free a member a subject still holds: its hold ends, and the waits, queued
+                                   jobs and tabs recorded before now no longer keep other subjects out
   event <name>                     Hand an event to the root's monitor [--subject s] [--input json] [--id id]
   pause                            Start no new job while running ones finish; --wait until none runs.
                                    The service resumes by itself when it starts again
@@ -75,7 +78,7 @@ Commands:
   state <get|put|list|delete> <collection> [key]
                                    Project state for scripts and skills (reserved: jobs, waits, threads, deliveries,
                                    tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue,
-                                   extra-slots, slot-subjects, root-sessions, root-inbox, root-events, host-activity, host-health,
+                                   extra-slots, slot-subjects, slot-holds, slot-releases, root-sessions, root-inbox, root-events, host-activity, host-health,
                                    host-health-episodes)
   claim <take|renew|release|show> [subject] --run <id> [--ttl 1h]
                                    A compare-and-set lease on an opaque subject; show without a subject lists live claims
@@ -561,9 +564,14 @@ async function commandInit(values: Values): Promise<number> {
   return 0;
 }
 
-/** On-demand slots: one task each, removed by the daemon once that task is over. */
+/** The INFO lines a slot command writes, on stderr so --json output stays one document. */
+function slotLog(): ReturnType<typeof createLogger> {
+  return createLogger({ level: 'info', write: (line) => { process.stderr.write(`${line}\n`); } });
+}
+
+/** On-demand slots: one task each, removed by the daemon once that task is over; holds on members. */
 async function commandSlot(values: Values, positionals: string[]): Promise<number> {
-  const [action, arg] = positionals;
+  const [action, arg, memberArg] = positionals;
   const manifest = load(values);
   const docs = openForCommand(manifest).docs;
   switch (action) {
@@ -588,8 +596,17 @@ async function commandSlot(values: Values, positionals: string[]): Promise<numbe
       print(values, disposed, () => `slot ${slot.name} goes as soon as nothing works in it; work it would lose keeps it (operator slot list)`);
       return 0;
     }
+    case 'release': {
+      if (!arg || !memberArg) throw new UsageError('usage: operator slot release <pool> <member>');
+      const { release, held } = await releaseSlot(manifest, docs, arg, memberArg);
+      slotLog().info('slot released', { pool: release.pool, member: release.member, subject: held ? held.subject ?? 'unknown' : undefined, reasons: held ? held.reasons.map((reason) => reason.kind + ' ' + reason.id).join(',') : undefined });
+      print(values, { ...release, released: held }, () => held
+        ? `released ${release.pool}/${release.member} from ${held.subject === null ? 'unknown work' : held.subject || '-'} (${held.reasons.map((reason) => reason.kind + ' ' + reason.id).join(', ')}); any subject may take it now`
+        : `${release.pool}/${release.member} was not held; released anyway, so nothing recorded before now holds it`);
+      return 0;
+    }
     default:
-      throw new UsageError('usage: operator slot <add|list|remove>');
+      throw new UsageError('usage: operator slot <add|list|remove|release>');
   }
 }
 
