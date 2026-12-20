@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { basename } from 'node:path';
 import { promisify } from 'node:util';
 import { OperatorError } from './errors.ts';
 import type { Logger } from './log.ts';
@@ -200,17 +201,45 @@ export function nameAppTab(layout: unknown, tabId: string, title: string, ours: 
 }
 
 /**
+ * The App layout with one space named after the workspace, or why it stays as it is: `absent` while
+ * the App has not created the space, `person` when it carries a name that is neither empty nor the
+ * folder the App names a new space after (one of `folders`, the folders the runtime started terminals
+ * from), `named` when it already carries the name. Only that space's `name` changes.
+ */
+export function nameAppSpace(layout: unknown, spaceId: string, name: string, folders: ReadonlySet<string>): { layout: unknown } | 'absent' | 'person' | 'named' {
+  const spaces = (layout as { spaces?: unknown } | undefined)?.spaces;
+  if (!Array.isArray(spaces)) return 'absent';
+  const index = (spaces as { id?: unknown }[]).findIndex((space) => space?.id === spaceId);
+  if (index < 0) return 'absent';
+  const current = (spaces as { name?: unknown }[])[index]?.name;
+  const shown = typeof current === 'string' ? current : '';
+  if (shown === name) return 'named';
+  if (shown !== '' && !folders.has(shown)) return 'person';
+  const copy = structuredClone(layout) as { spaces: { name?: unknown }[] };
+  const target = copy.spaces[index];
+  if (!target) return 'absent';
+  target.name = name;
+  return { layout: copy };
+}
+
+/** A space of the runtime's own to name after its workspace, with the folders its terminals started from. */
+export interface SpaceNaming { id: string; name: string; folders: ReadonlySet<string> }
+
+/**
  * Names one App tab: reads the layout, and writes it back at the version read; a write someone beat
  * is read and tried again, a few times. `written`: this call named it; `failure`: Core did not answer.
  */
-export async function nameAppTabOnce(docs: HcDocs, tabId: string, title: string, ours: ReadonlySet<string>): Promise<'written' | 'named' | 'absent' | 'person' | 'conflict' | 'failure'> {
+export async function nameAppTabOnce(docs: HcDocs, tabId: string, title: string, ours: ReadonlySet<string>, space?: SpaceNaming): Promise<'written' | 'named' | 'absent' | 'person' | 'conflict' | 'failure'> {
   for (let write = 0; write < NAMING_WRITES; write += 1) {
     const doc = await docs.get(APP_LAYOUT_DOC).catch(() => undefined);
     if (!doc) return 'failure';
     const named = nameAppTab(doc.value, tabId, title, ours);
-    if (typeof named === 'string') return named;
-    const outcome = await docs.set(APP_LAYOUT_DOC, named.layout, doc.version).catch(() => 'failure' as const);
-    if (outcome === 'ok') return 'written';
+    // The tab's space, when the runtime made it, is named in the same write; it never decides the outcome.
+    const spaced = space ? nameAppSpace(typeof named === 'string' ? doc.value : named.layout, space.id, space.name, space.folders) : 'named';
+    const layout = typeof spaced === 'object' ? spaced.layout : typeof named === 'object' ? named.layout : undefined;
+    if (layout === undefined) return named as 'named' | 'absent' | 'person';
+    const outcome = await docs.set(APP_LAYOUT_DOC, layout, doc.version).catch(() => 'failure' as const);
+    if (outcome === 'ok') return typeof named === 'object' ? 'written' : named;
     if (outcome === 'failure') return 'failure';
   }
   return 'conflict';
@@ -251,12 +280,14 @@ export function appSpace(layout: unknown, project: string, workspace: string): s
  */
 export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc: HcDocReader = defaultHcDocReader, naming?: { docs: HcDocs; log?: Logger; windowMs?: number; retryMs?: number }): Herdr {
   /** Terminals whose App tab is being named: the tab, the title it should carry, and the names the runtime gave it. */
-  interface Naming { tabId: string; title: string; ours: Set<string>; deadline: number; busy: Promise<void>; done: boolean; timer?: ReturnType<typeof setTimeout> }
+  interface Naming { tabId: string; title: string; ours: Set<string>; space?: SpaceNaming; deadline: number; busy: Promise<void>; done: boolean; timer?: ReturnType<typeof setTimeout> }
   const namings = new Map<string, Naming>();
+  /** The folders this runtime started terminals from: the App names a new space after one of them. */
+  const folders = new Set<string>();
   const attemptNaming = async (address: string, entry: Naming): Promise<void> => {
     if (!naming || namings.get(address) !== entry || entry.done) return;
     const title = entry.title;
-    const outcome = await nameAppTabOnce(naming.docs, entry.tabId, title, entry.ours);
+    const outcome = await nameAppTabOnce(naming.docs, entry.tabId, title, entry.ours, entry.space);
     if (namings.get(address) !== entry) return;
     if (outcome === 'written' || outcome === 'named') {
       entry.ours.add(title);
@@ -282,7 +313,7 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
     entry.timer.unref?.();
   };
   /** Starts naming a terminal's App tab after `title`; `previous` is a title the runtime gave it before. */
-  const nameTab = (address: string, tabId: string, title: string, previous?: string): void => {
+  const nameTab = (address: string, tabId: string, title: string, previous?: string, space?: SpaceNaming): void => {
     if (!naming) return;
     let entry = namings.get(address);
     if (!entry || entry.tabId !== tabId) {
@@ -290,6 +321,7 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
       entry = { tabId, title, ours: new Set(), deadline: 0, busy: Promise.resolve(), done: false };
       namings.set(address, entry);
     }
+    if (space) entry.space = space;
     if (previous && previous !== title) entry.ours.add(previous);
     if (entry.timer) clearTimeout(entry.timer);
     entry.title = title;
@@ -311,12 +343,14 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
   };
   const open = async (workspace: string, cwd: string, label: string): Promise<HerdrTab> => {
     const space = appSpace(await readDoc(APP_LAYOUT_DOC).catch(() => undefined), project, workspace);
+    folders.add(basename(cwd));
     const tab = `tb${randomBytes(16).toString('hex')}`;
     const created = parse(await exec(['run', '--bg', '--no-parent', '--no-notify', '--outlive-parent', '--keep', '--cwd', cwd,
       '--label', `${APP_LABELS.space}=${space}`, '--label', `${APP_LABELS.tab}=${tab}`, '--label', `${HC_LABELS.project}=${project}`, '--label', `${HC_LABELS.workspace}=${workspace}`, '--label', `${HC_LABELS.title}=${label}`, '--label', `where=${workspace} / ${label}`]), 'run');
     const address = created['address'];
     if (typeof address !== 'string' || !address) throw new OperatorError('HERDR_PROTOCOL', 'hc run returned no terminal address');
-    nameTab(address, tab, label);
+    // A space of the runtime's own carries the workspace's name; one a person named keeps theirs.
+    nameTab(address, tab, label, undefined, { id: space, name: workspace, folders });
     return { tabId: address, paneId: address, workspaceId: workspace };
   };
   return {

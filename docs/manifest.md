@@ -70,11 +70,13 @@ installed on the host, asks which when both are (offering `hc`), and takes `--te
   in Herdr App as a tab, where a person watches it, types into it and gets the App's alerts when its
   agent is done or blocked. The terminals of a workspace (`herdr.workspace`, default the project, or a
   member's `herdr`) go to the App space named after it, and to a space of the runtime's own when the
-  App has none by that name; the App names that space after the folder. Each tab is named after the
+  App has none by that name. The runtime names a space of its own after the workspace in the same
+  write as its tab, while the space has no name or the folder name the App gave it - a name a person
+  typed stays. Each tab is named after the
   run (`item-1 op:plan`, `operator: root`): once the App shows the terminal, the runtime writes that
   name into the App's layout (the Core document `herdr-app`), only for a tab its own terminal stands
-  in, only while the tab has no name or one the runtime gave it - a name a person typed stays - and
-  nothing else in the layout. A tab the App has not shown within two minutes keeps the App's own name.
+  in, only while the tab has no name or one the runtime gave it - a name a person typed stays - and,
+  besides its own space's name, nothing else in the layout. A tab the App has not shown within two minutes keeps the App's own name.
   The root session `operator init` opens is named by the daemon: the first time it finds the session
   running it names that tab the same way, and so it does for a session a restart left running.
   Every terminal carries `operator.project=<project>` and `operator.title=<the run>`, and the
