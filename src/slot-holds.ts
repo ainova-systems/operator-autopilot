@@ -28,6 +28,8 @@ export const SLOT_HOLDS_COLLECTION = 'slot-holds';
 export const SLOT_RELEASES_COLLECTION = 'slot-releases';
 /** The reasons a status entry lists for one held slot, and the holds a run's input carries. */
 export const HOLD_REASONS_LIMIT = 10;
+/** The subjects a status entry's `heldBy` counts pins for, at most; `subjects` is the full number. */
+export const HOLD_GROUPS_LIMIT = 10;
 export const INPUT_HOLDS_LIMIT = 200;
 export const UNKNOWN_HOLD_REASON = 'no record of the last work in this slot';
 
@@ -42,6 +44,11 @@ export type SlotPins = Map<string, Map<string, SlotPin[]>>;
 /** `since` only on a `hold` reason; `reason` only on an `unknown` one. */
 export interface HoldReason { kind: PinKind; id: string; since?: string; reason?: string }
 export interface SlotHoldView { subject: string | null; reasons: HoldReason[] }
+/** How many pins of each kind one subject has on a member; a kind it has none of is left out. */
+export type HoldKindCounts = Partial<Record<PinKind, number>>;
+/** Every subject that pins a member, as counts only: `groups[0]` is the subject `SlotHoldView` names. */
+export interface SlotHeldByView { subjects: number; groups: { kinds: HoldKindCounts }[]; truncated: boolean }
+const PIN_KINDS: readonly PinKind[] = ['wait', 'queued', 'tab', 'hold', 'unknown'];
 /** What adopting the members without a record found: holds rebuilt from history, and members found free. */
 export interface Adoption { holds: SubjectHold[]; free: { pool: string; member: string }[] }
 
@@ -211,6 +218,25 @@ export function slotHold(pins: SlotPins, pool: string, member: string): SlotHold
       ...(pin.kind === 'unknown' ? { reason: UNKNOWN_HOLD_REASON } : {}),
     })),
   };
+}
+
+/**
+ * Every subject that pins one member, oldest pin first, each as how many pins of each kind it has. It
+ * names no subject, id or text, so it shows what `slotHold` leaves out - the pins of the other subjects
+ * - without revealing more than that they exist. `null` when nothing pins the member.
+ */
+export function slotHeldBy(pins: SlotPins, pool: string, member: string): SlotHeldByView | null {
+  const list = pins.get(pool)?.get(member) ?? [];
+  if (list.length === 0) return null;
+  // The pins are sorted oldest first, so the first subject met is the one `slotHold` names.
+  const bySubject = new Map<string | null, Map<PinKind, number>>();
+  for (const pin of list) {
+    const counts = bySubject.get(pin.subject) ?? new Map<PinKind, number>();
+    counts.set(pin.kind, (counts.get(pin.kind) ?? 0) + 1);
+    bySubject.set(pin.subject, counts);
+  }
+  const groups = [...bySubject.values()].map((counts) => ({ kinds: Object.fromEntries(PIN_KINDS.filter((kind) => counts.has(kind)).map((kind) => [kind, counts.get(kind) ?? 0])) as HoldKindCounts }));
+  return { subjects: groups.length, groups: groups.slice(0, HOLD_GROUPS_LIMIT), truncated: groups.length > HOLD_GROUPS_LIMIT };
 }
 
 /**

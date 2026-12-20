@@ -39,7 +39,7 @@ title in front or the runtime's answering hint behind it, and a
 failed `--all` entry carries `project` as `{ name }` like a snapshot does.
 
 Fields added later, without changing the meaning of one already there, keep schema 1: `slots[].state`,
-`slots[].held`, `slots[].manual` and `slotTotals`.
+`slots[].held`, `slots[].heldBy`, `slots[].manual` and `slotTotals`.
 
 | Field | Meaning |
 |---|---|
@@ -65,6 +65,7 @@ Fields added later, without changing the meaning of one already there, keep sche
 | `slots[].manual` | `true` for a member with `manual: true`, which only a job naming it takes. Its `state` reads as any other's, so a free manual member is `free` here and in `slotTotals.free`. |
 | `slots[].state` | `running` when `job` is not `null`; else `unavailable` when its host is stale or paused (a slot without a known host: when every host is), or it is an on-demand slot being removed; else `held` when `held` is not `null`; else `free`. |
 | `slots[].held` | What holds the slot for one subject ([Slot holds](manifest.md#slot-holds)), or `null`: `{ subject, reasons }`. `subject` is the subject of its oldest pin, `null` when it is not known; `reasons` lists that subject's pins, `{ kind, id }`: `wait` (an open wait's id), `queued` (a queued job's id), `tab` (a kept per-subject tab's id), `hold` (a subject hold of a `hold: subject` pool, with `since`; `id` is the job whose run started or moved it), `unknown` (a member of such a pool with no record of the last work in it, with `reason`; `id` is `<pool>.<member>`; `operator slot release` frees it). Pins recorded before `operator slot release` are left out. Shown whatever the `state`. |
+| `slots[].heldBy` | Every subject that pins the slot, as counts, or `null` exactly when `held` is: `{ subjects, groups, truncated }`. `subjects` is how many subjects pin it (pins whose subject is not known count as one); `groups` has one entry per subject, oldest pin first, so `groups[0]` is the subject `held` names, each `{ kinds }`, how many pins of each kind (`wait`, `queued`, `tab`, `hold`, `unknown`) that subject has there, a kind with none left out; `truncated` is `true` when `subjects` is more than `groups` lists. It names no subject, id or text: it shows, say, a wait of a second subject behind the tab `held` names, without saying whose. It changes neither `state` nor `slotTotals`, where a slot counts once however many subjects hold it. |
 | `slots[].job` | The running job in the slot, or `null`: `{ id, workflow, operation, subject, provider, startedAt, status, agent, lastMessage }`. `provider` is `claude`, `codex` or `null` for a command; `agent` is the pane status (`idle`, `working`, `blocked`, `done`, ...) and `lastMessage` the session's last reply, both as the job's host last recorded them, else `null`. A job placed for reading only is shown when no job holds the slot. |
 | `slotTotals` | `{ total, free, running, held, unavailable }`: how many `slots` entries are in each state; the parts sum to `total`, the length of `slots`. |
 | `queue.count` | Queued jobs, the same number `operator jobs --status queued` lists. |
@@ -93,6 +94,7 @@ Fields added later, without changing the meaning of one already there, keep sche
 |---|---|
 | `slots` | 200 |
 | `slots[].held.reasons` | 10 |
+| `slots[].heldBy.groups` | 10 (`subjects` is the total) |
 | `attention.waits.items` | 20 (`count` is the total) |
 | `attention.blocked` | 20 |
 | `failures.recent` | 5 (`lastDay` is the total) |

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `operator status --json` counts, for each slot, the pins of every subject that holds it by kind as `heldBy`, so a wait of other work behind the tab `held` names shows, without naming that work.
+
 ## [0.21.1] - 2026-12-20
 
 - The notes the runtime writes once an interactive session has handed over its result - kept open, or closing in a few seconds - go to the run's log only, not over the session in its terminal, where they could leave the session's last frame half drawn so that the terminal reported the idle session as working and its tab's next step waited for good.
