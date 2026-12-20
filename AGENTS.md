@@ -146,7 +146,7 @@ fixtures/demo/    a complete example project used by tests and the live demo
   tab, or a `hold: subject` pool's subject hold) is never handed to another subject's job that names
   no member. Holds come from the runtime's own records - slot, subject and the runs in it - never from
   a project's process; they end with those records, a result's `endSubjects`, or `operator slot
-  release`. In doubt - a failed run, an unreadable state, a member with no record - the slot is held.
+  release`. In doubt - a failed run, an unreadable state - the slot is held; a member nothing ran in is free.
 - The file state driver is for tests and dry runs; a live daemon refuses it unless told explicitly.
 - Every Ainoflow feature the runtime relies on is checked through `/api/v1/capabilities` at start.
 

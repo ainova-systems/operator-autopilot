@@ -553,7 +553,7 @@ async function commandInit(values: Values): Promise<number> {
   print(values, { checks, written, project, session: started.session, action: started.action, ...(trustNote ? { trust: trustNote } : {}) }, () => [
     '',
     written.length > 0 ? `wrote ${written.join(', ')}` : 'every starter file existed already; none was changed',
-    `${started.action === 'started' ? 'started' : started.action === 'restarted' ? 'restarted' : 'found'} the communication session in ${manifest.terminal === 'hc' ? `${TERMINAL_NAMES.hc}, terminal labelled operator.title=operator: root` : `herdr workspace ${manifest.herdr.workspace ?? project}, tab "operator: root"`}`,
+    `${started.action === 'started' ? 'started' : started.action === 'restarted' ? 'restarted' : 'found'} the communication session in ${manifest.terminal === 'hc' ? `${TERMINAL_NAMES.hc}, terminal labelled operator.title=operator: root` : `herdr workspace ${manifest.herdr.workspace}, tab "operator: root"`}`,
     ...(state === 'ainoflow' && written.includes('operator.yaml') ? [
       'operator.yaml names no host, so this host runs everything. To add hosts, give each a logical name in the manifest',
       '(a workspace member\'s host, and primary for the one that runs the root sessions) and set OPERATOR_HOST=<that name>',
