@@ -16,6 +16,7 @@ import { requestPause } from './pause.ts';
 import { ensureCommunication } from './root.ts';
 import { createFileBackend } from './state/file.ts';
 import type { DocStore, StateBackend } from './state/types.ts';
+import { SLOT_HOLDS_COLLECTION, slotHoldKey, type SubjectHold } from './slot-holds.ts';
 import { SUBJECT_TABS_COLLECTION, subjectTabKey } from './subject-tabs.ts';
 import { stripPublishedTasks, tasksText, applyTasks, buildTask, buildTasks, clearTasks, parseTasks, projectId, taskLimit, taskPhases, TASKS_COLLECTION, TASKS_STATE_KEY, BODY_PREFIX, keptCards, type StoredTask, type TasksState } from './tasks.ts';
 import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
@@ -117,6 +118,9 @@ test('each rule a list breaks is refused with its code', () => {
   assert.equal(code([task('item-1', { subjects: Array.from({ length: 21 }, (_, index) => ({ workflow: 'tasks', subject: 's' + index })) })]), 'invalid');
   assert.equal(code([task('item-1', { subjects: [{ subject: 'item-1' }] })]), 'invalid');
   assert.equal(code([task('item-1'), task('item-2'), task('item-1')]), 'duplicate-id');
+  const duplicate = parseTasks({ list: [task('item-1'), task('item-7'), task('item-1'), task('item-7')], complete: true });
+  assert.ok(duplicate && !duplicate.ok);
+  assert.equal(duplicate.detail, 'tasks: 2 ids are listed more than once', 'the count, never the ids');
   assert.equal(code(Array.from({ length: 1001 }, (_, index) => task('item-' + index))), 'too-many');
   assert.equal(code(Array.from({ length: 1000 }, (_, index) => task('item-' + index, { description: 'word '.repeat(400) }))), 'too-large');
   const invalid = parseTasks({ list: [task('item-1', { phase: 'doing' })], complete: true });
@@ -687,4 +691,90 @@ test('the bodies kept stay bounded over many racing publications, each read veri
   await applyTasks(spy.docs, discover, publish([task(last)]));
   assert.equal(spy.writes(), 0);
   assert.ok((await bodies(docs)).length <= 2);
+});
+
+/** A store that hands every value back with its object keys in reverse order, as a backend that reorders keys may. */
+function reorderingDocs(docs: DocStore): DocStore {
+  const reorder = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(reorder);
+    if (typeof value !== 'object' || value === null) return value;
+    return Object.fromEntries(Object.keys(value).sort().reverse().map((key) => [key, reorder((value as Record<string, unknown>)[key])]));
+  };
+  return {
+    ...docs,
+    get: async <T>(collection: string, key: string) => { const found = await docs.get<T>(collection, key); return found ? { ...found, value: reorder(found.value) as T } : found; },
+    list: async <T>(collection: string, filter?: Parameters<DocStore['list']>[1]) => (await docs.list<T>(collection, filter)).map((item) => ({ ...item, value: reorder(item.value) as T })),
+    delete: (collection, key) => docs.delete(collection, key),
+    create: (collection, key, value, ttlMs) => docs.create(collection, key, value, ttlMs),
+    replace: (collection, key, value, options) => docs.replace(collection, key, value, options),
+  };
+}
+
+test('a body whose keys the store returns in another order still verifies, and the same list again writes no body', async () => {
+  const { manifest, docs } = await setup();
+  const reordering = reorderingDocs(docs);
+  const cards = [
+    task('a', { phase: 'in_progress', stage: 'implementing', links: [{ name: 'issue', ref: 'https://example.test/1' }], subjects: [{ workflow: 'tasks', subject: 'a' }] }),
+    task('b', { description: 'line one', updatedAt: '2026-12-20T10:00:00Z' }),
+  ];
+  assert.equal((await applyTasks(reordering, discover, publish(cards))).outcome, 'stored');
+  const list = await buildTasks(manifest, reordering, { host: 'vm1' });
+  assert.deepEqual(ids(list), ['a', 'b']);
+  assert.equal(list.snapshot?.error, null, 'the reordered body verifies');
+  const again = await applyTasks(reordering, discover, publish(cards));
+  assert.ok(again.outcome === 'stored' && !again.bodyWritten, 'the same cards are recognised as the kept ones');
+  const partial = await applyTasks(reordering, discover, publish([task('c')], false));
+  assert.equal(partial.outcome, 'stored');
+  assert.deepEqual(ids(await buildTasks(manifest, reordering, { host: 'vm1' })), ['a', 'b', 'c'], 'a partial list merges into the reordered cards');
+});
+
+test('the same list published over a missing or altered current body writes a fresh one and reads clean', async () => {
+  const { manifest, docs } = await setup();
+  const cards = [task('a'), task('b')];
+  await applyTasks(docs, discover, publish([task('old')]));
+  await applyTasks(docs, discover, publish(cards));
+  for (const damage of ['delete', 'tamper', 'delete', 'tamper']) {
+    const state = (await docs.get<TasksState>(TASKS_COLLECTION, TASKS_STATE_KEY))?.value;
+    const key = state?.body?.key ?? '';
+    if (damage === 'delete') await docs.delete(TASKS_COLLECTION, key);
+    else {
+      const body = (await docs.get<{ tasks: unknown[] }>(TASKS_COLLECTION, key))?.value;
+      await docs.replace(TASKS_COLLECTION, key, { ...body, tasks: [task('foreign')] });
+    }
+    assert.equal((await buildTasks(manifest, docs, { host: 'vm1' })).snapshot?.error, 'body-missing', damage + ': the damage is seen');
+    const applied = await applyTasks(docs, discover, publish(cards));
+    assert.ok(applied.outcome === 'stored' && applied.bodyWritten, damage + ': a fresh body is written');
+    const list = await buildTasks(manifest, docs, { host: 'vm1' });
+    assert.deepEqual(ids(list), ['a', 'b'], damage + ': the list reads again');
+    assert.equal(list.snapshot?.error, null, damage + ': with no error');
+    assert.ok((await bodies(docs)).length <= 2, damage + ': the bodies stay bounded');
+  }
+});
+
+test('a slot held for the subject of another workflow is not shown on the task; a hold whose run is gone counts by pool', async () => {
+  const { manifest, docs } = await setup();
+  const jobs = new JobStore(docs, manifest.runtime.retentionMs);
+  const queue = (workflow: string, subject: string, id: string, member: string) => enqueue(jobs, { project: 'demo', workflow, operation: 'work', subject, member, input: {}, trigger: { id, name: 'test', kind: 'manual' } });
+  // Workflow other pins w2 for its own item-1 with a queued job; workflow tasks pins w1 for item-2 with a wait.
+  await queue('other', 'item-1', 'o1', 'w2');
+  await new WaitStore(docs).open('demo', 'tasks', 'j1', 1, { on: 'answer', subject: 'item-2', resume: 'work', member: 'w1', input: {} });
+  // A subject hold of item-3 on w2 whose starting run is no longer retained names no workflow.
+  const since = new Date().toISOString();
+  await docs.create(SLOT_HOLDS_COLLECTION, slotHoldKey('slot', 'w2'), { pool: 'slot', member: 'w2', subject: 'item-3', since, by: 'run', job: 'gone' } satisfies SubjectHold);
+  await docs.create(SLOT_HOLDS_COLLECTION, slotHoldKey('slot', 'w1'), { pool: 'slot', member: 'w1', subject: 'item-4', since, by: 'run', job: (await queue('other', 'item-4', 'o4', 'w1')).id } satisfies SubjectHold);
+  await applyTasks(docs, discover, publish([
+    task('item-1', { subjects: [{ workflow: 'tasks', subject: 'item-1' }, { workflow: 'other', subject: 'item-1' }] }),
+    task('item-2', { subjects: [{ workflow: 'tasks', subject: 'item-2' }, { workflow: 'other', subject: 'item-2' }] }),
+    task('item-3', { subjects: [{ workflow: 'tasks', subject: 'item-3' }] }),
+    task('item-4', { subjects: [{ workflow: 'tasks', subject: 'item-4' }, { workflow: 'other', subject: 'item-4' }] }),
+  ]));
+  const list = await buildTasks(manifest, docs, { host: 'vm1' });
+  const slot = (id: string, index: number) => list.tasks.find((card) => card.id === id)?.subjects[index]?.runtime.slot ?? null;
+  assert.equal(slot('item-1', 0), null, 'the other workflow\'s queued job does not hold the slot for tasks/item-1');
+  assert.equal(slot('item-1', 1)?.member, 'w2');
+  assert.equal(slot('item-2', 0)?.member, 'w1');
+  assert.equal(slot('item-2', 1), null, 'the tasks wait does not hold the slot for other/item-2');
+  assert.equal(slot('item-3', 0)?.member, 'w2', 'a hold whose run is gone counts in a pool the workflow uses');
+  assert.equal(slot('item-4', 0), null, 'a hold started by another workflow\'s run');
+  assert.equal(slot('item-4', 1)?.member, 'w1');
 });

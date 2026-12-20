@@ -12,7 +12,7 @@ adds only facts from its own records.
 
 One operation of the project - normally its discovery, a `kind: script` with no pool, which runs
 whether or not any slot is free - adds two fields to its result file
-([contract 1](contract.md)):
+([contract 1](../README.md#how-it-works)):
 
 ```json
 {
@@ -83,13 +83,18 @@ project that shares its state:
 
 A publication read at generation N writes generation N+1. Cards that differ from the current ones
 go to a new body first, under a key of generation N+1; then the state moves to N+1, naming it. The
-same cards again write no body: only the state moves. The source is decided and claimed in that
+same cards again write no body while the current body verifies: only the state moves. When it is
+missing or does not agree, the same cards go to a new body of generation N+1 like any other change,
+and the state names it, so the next publication repairs the list; `previous` then keeps the body
+before the damaged one. The source is decided and claimed in that
 same state write, so of two operations publishing first one becomes the source and the other is
 refused (`other-source`). A publisher whose state write lost reads the state again and decides anew
 for the generation after it, with a new body; it never names a body it wrote before.
 
 A reader reads the state, then the body it names, and takes it only when key, generation and hash
-agree. When the current body is missing or does not agree, the previous one is shown, verified the
+agree. The hash is SHA-256 over the cards' canonical JSON - every object's keys sorted, at every
+level, arrays in their order - both when a body is written and when it is read, so a backend that
+returns the keys in another order still verifies. When the current body is missing or does not agree, the previous one is shown, verified the
 same way, and the snapshot says `error: "body-missing"` with the `at` and `complete` of the list
 actually shown; when neither verifies, `tasks` is empty, `at` null and `complete` false, with the
 same error - never an empty complete list. A partial list merges only into verified cards.
@@ -203,7 +208,8 @@ Phases `done` and `cancelled` come last.
   `false` while only refused lists arrived); its age is `at` minus `snapshot.at`. `error` is
   `body-missing` when the current list cannot be read (above), else `null`.
   `attempt` is the last publication made or refused, `error` one of the codes above or `null`, and
-  `detail` a short scrubbed sentence on what was wrong (which field of which task), or `null`. `notRunning` says why the
+  `detail` a short scrubbed sentence on what was wrong (which field of which task, by its position;
+  for `duplicate-id` only how many ids repeat, never the ids), or `null`. `notRunning` says why the
   source is not running now, when the runtime knows: `paused`, `base-not-checked-out`, or
   `host-stale` (no live daemon on the host that would run it).
 - `seenAt` is when the task was last in a published list.
@@ -216,7 +222,9 @@ Phases `done` and `cancelled` come last.
     host running it (`null` while queued), `member` its workspace member or `null`.
   - `slot` is the member a running job of the pair holds, else a member pinned for the subject (an
     open wait, a pinned queued job, a kept tab, a `hold: subject` hold) in a pool the workflow's
-    operations use; `held` says the member stays with the subject between runs.
+    operations use, whose record names the same workflow - the wait's, the job's, the tab's, or for
+    a hold the run that started it. A hold whose starting run is no longer retained names no
+    workflow any more, so it is matched on pool and subject only; `held` says the member stays with the subject between runs.
   - `terminal.kind` is the manifest's `terminal` (`hc` or `herdr`), `address` the terminal (hc) or
     pane (herdr) to open.
 

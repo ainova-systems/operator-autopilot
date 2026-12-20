@@ -59,9 +59,13 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
 - **Task list (optional).** Discovery may add `tasks` (the cards: `id`, `title`, `phase` - one of
   `backlog`, `ready`, `in_progress`, `review`, `done`, `cancelled` - and optionally `stage`,
   `needsOwner`, `why`, `next`, `links`, `description`, and the `subjects` - `{workflow, subject}`
-  pairs - its runs use) and `tasksComplete` to its result. The runtime keeps the last valid list
-  and `operator tasks` (and Herdr's task board) shows each card with the runs, waits, slot and
-  terminal of its subjects. Only the first operation that publishes is read; at most 1000 tasks and
+  pairs - its runs use) and `tasksComplete` to its result. `tasksComplete` is required with `tasks`:
+  `true` when the list is every task, `false` when the read was partial; a list without it is
+  refused and the kept list stays. The runtime keeps the last valid list, and `operator tasks` (and
+  Herdr's task board) shows each card with the runs, waits, slot and terminal of its subjects;
+  `operator task <projectId> <id>` shows one card with its description. Only the first operation
+  that publishes is read; a list from another operation is refused, so to move publishing to another
+  operation run `operator tasks clear`, which forgets the list and its source. At most 1000 tasks and
   1 MiB; a refused list never fails the run. Without it there is no task board: the person sees runs
   and slots, never which task they belong to. Every field is in the Operator repository's docs/tasks.md.
 - **Subjects.** A subject is one piece of work - a task, a pull request. It starts with the first run
