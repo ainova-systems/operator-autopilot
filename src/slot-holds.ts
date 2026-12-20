@@ -1,5 +1,5 @@
 import { hostname, userInfo } from 'node:os';
-import { SUBJECT_TABS_COLLECTION, type SubjectTab } from './daemon.ts';
+import { SUBJECT_TABS_COLLECTION, type SubjectTab } from './subject-tabs.ts';
 import { OperatorError } from './errors.ts';
 import type { JobRecord } from './jobs.ts';
 import type { Manifest } from './manifest.ts';

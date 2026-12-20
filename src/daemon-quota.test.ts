@@ -10,7 +10,8 @@ import type { Herdr } from './herdr.ts';
 import { DEFAULT_QUOTA_WAIT_MS, PROVIDER_COOLDOWNS, clearCooldown, quotaFromEvent, rememberQuota, type QuotaWait } from './provider-quota.ts';
 import { processAlive, readJsonFile, runPath, type CommandInfo } from './runfiles.ts';
 import { createTestProject, pollUntil, type TestProject } from './test-support/project.ts';
-import { PROVIDER_AFFINITIES, SUBJECT_TABS_COLLECTION, type Daemon } from './daemon.ts';
+import { PROVIDER_AFFINITIES, type Daemon } from './daemon.ts';
+import { SUBJECT_TABS_COLLECTION } from './subject-tabs.ts';
 
 const FAKE = `#!/usr/bin/env node
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync } from 'node:fs';

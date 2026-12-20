@@ -114,6 +114,7 @@ src/
   pause.ts        the control/pause record the daemon reads before it starts anything
   claims.ts       compare-and-set leases on opaque subjects (reserved collection subject-claims)
   slot-holds.ts   which members hold a subject's unfinished work; subject holds and releases
+  subject-tabs.ts the per-subject tab record: its collection, shape and key
   queue.ts        a private work queue with fixed status transitions (reserved collection work-queue)
   locks.ts        ends a lock only by its token (shortened to a second), never by deleting its key
   redact.ts       strips lock, lease and slot tokens from everything a command prints

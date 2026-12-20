@@ -13,7 +13,8 @@ import { processAlive, processIdentity, readJsonFile, runPath, type CommandInfo,
 import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 import { fireTrigger } from './triggers.ts';
 import { parseManifest, thisHost } from './manifest.ts';
-import { Daemon, subjectTabKey } from './daemon.ts';
+import { Daemon } from './daemon.ts';
+import { subjectTabKey } from './subject-tabs.ts';
 import { clearPause, readPause, requestPause } from './pause.ts';
 import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
 

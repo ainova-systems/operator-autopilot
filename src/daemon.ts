@@ -11,6 +11,7 @@ import { OperatorError } from './errors.ts';
 import { countingErrors, DiskReader, ErrorTally, HEALTH_RECORD_MS, HEALTH_SWEEP_MS, HEALTH_TTL_MS, HEALTH_WINDOW_MS, HealthWatch, HOST_HEALTH_COLLECTION, isHealthRecord, scrub, type HostHealth } from './health.ts';
 import { RUNTIME_VERSION } from './version.ts';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
+import { SUBJECT_TABS_COLLECTION, subjectTabKey, type SubjectTab } from './subject-tabs.ts';
 import { addHistory, enqueue, JobStore, stableId, type JobRecord, type JobRun, type SlotHold } from './jobs.ts';
 import { resultProblems, resultWritten, signalCommand } from './job-exec.ts';
 import { jobTitle, openHerdrTab, prepareRun, runDirFor, startHeadless, startInHerdr } from './launch.ts';
@@ -88,8 +89,6 @@ const EXTRAS_READ_MS = 30_000;
 /** How long a new on-demand slot is kept before its first job, so the request that made it can queue one. */
 const EXTRA_GRACE_MS = 10 * 60_000;
 const SLOT_RETRY_MS = 60_000;
-/** Per-subject herdr tabs, one per workflow, subject, operation and workspace member. */
-export const SUBJECT_TABS_COLLECTION = 'subject-tabs';
 const SUBJECT_TAB_TTL_MS = 30 * 86_400_000;
 /** How long a retained session gets to end before the next run in its tab; then it is killed. */
 const END_SESSION_WAIT_MS = 15_000;
@@ -108,36 +107,9 @@ interface TabPane { paneId?: string; runDir?: string; guard?: boolean }
 /** `host`: the host whose herdr holds the tab, the only one that may close it. */
 interface TabRecord extends TabPane { tabId: string; jobId: string; since: string; closeAt?: string; refreshedAt?: string; host: string }
 
-/** A herdr tab kept for its subject: later runs of the same operation there run in it. */
-export interface SubjectTab {
-  provider?: Provider;
-  workflow: string;
-  subject: string;
-  operation: string;
-  member?: string;
-  /** The host whose herdr holds the tab. */
-  host: string;
-  workspaceId: string;
-  tabId: string;
-  paneId: string;
-  /** The claude session the tab's runs continue; absent until a claude run left one to continue. */
-  sessionId?: string;
-  /** The last run in the tab, and its run directory. */
-  jobId: string;
-  runDir: string;
-  since: string;
-  updatedAt: string;
-  /** When the record's lifetime was last renewed; it is renewed while the tab stays open. */
-  refreshedAt?: string;
-}
-
 /** When a kept tab record was last written or renewed. */
 function lastRenewal(value: TabRecord | SubjectTab): number {
   return Date.parse(value.refreshedAt ?? ('updatedAt' in value ? value.updatedAt : value.since));
-}
-
-export function subjectTabKey(workflow: string, subject: string, operation: string, member: string | undefined): string {
-  return stableId('st', workflow, subject, operation, member ?? '');
 }
 
 /**
