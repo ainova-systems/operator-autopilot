@@ -43,6 +43,8 @@ export interface HostHealth {
   version: string;
   /** Why the daemon is paused, while it is. */
   paused?: string;
+  /** What the main checkout holds instead of the manifest's base while the daemon holds for it, when not paused. */
+  offBase?: string;
   /** The free space of the disk that holds the project, or why it could not be read. */
   disk: { freeBytes: number; totalBytes: number } | { error: string };
   errors: { lastHour: number; spans: number; recent: string[] };
@@ -114,7 +116,15 @@ const redacted = (value: string): string => {
  * the next space, quote, `&`, `;` or `)` - a token of a well-known shape, and a long opaque run. The rest stays, because it is what says what failed.
  */
 export function scrub(text: string): string {
-  const clean = text.slice(0, SCRUB_INPUT_LIMIT)
+  return scrubText(text, ERROR_TEXT_LIMIT, SCRUB_INPUT_LIMIT);
+}
+
+/**
+ * Free text scrubbed as `scrub` scrubs it, at most `limit` characters and an ellipsis; only the first
+ * `inputLimit` characters are read.
+ */
+export function scrubText(text: string, limit: number, inputLimit: number = Math.max(limit, SCRUB_INPUT_LIMIT)): string {
+  const clean = text.slice(0, inputLimit)
     // Escaped JSON reads as JSON, so its names and values are found.
     .replace(/\\"/g, '"')
     .replace(/:\/\/[^/\s]*@/g, '://[redacted]@')
@@ -124,7 +134,7 @@ export function scrub(text: string): string {
     .replace(NAMED_FLAG, (match, name: string, space: string, value: string) => (SECRET_NAME.test(name) ? `${name}${space}${redacted(value)}` : match))
     .replace(KNOWN_TOKEN, '[redacted]')
     .replace(OPAQUE_RUN, (run) => (opaque(run) ? '[redacted]' : run));
-  return clean.length > ERROR_TEXT_LIMIT ? `${clean.slice(0, ERROR_TEXT_LIMIT - 1)}…` : clean;
+  return clean.length > limit ? `${clean.slice(0, limit - 1)}…` : clean;
 }
 
 /**

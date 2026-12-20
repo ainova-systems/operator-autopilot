@@ -119,6 +119,7 @@ src/
   locks.ts        ends a lock only by its token (shortened to a second), never by deleting its key
   redact.ts       strips lock, lease and slot tokens from everything a command prints
   status.ts       operator status: a bounded, read-only, versioned snapshot of health and work (docs/status.md)
+  tasks.ts        the task list a result publishes: rules, the kept state and cards, the read with the runtime's facts (docs/tasks.md)
   service.ts      the systemd user unit and `operator service` install / uninstall / status
   state/          one interface; ainoflow.ts (HTTP) and file.ts (tests and dry runs only)
 fixtures/demo/    a complete example project used by tests and the live demo

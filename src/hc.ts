@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 import { promisify } from 'node:util';
 import { OperatorError } from './errors.ts';
 import type { Logger } from './log.ts';
-import { HerdrRefusal, type Herdr, type HerdrPane, type HerdrTab } from './herdr.ts';
+import { HerdrRefusal, type Herdr, type HerdrPane, type HerdrTab, type TerminalTags } from './herdr.ts';
 
 const run = promisify(execFile);
 
@@ -12,7 +12,13 @@ const run = promisify(execFile);
 export type HcExec = (args: string[], timeoutMs?: number) => Promise<string>;
 
 /** Labels the runtime puts on every terminal it starts, so `hc ls --label operator.project=<project>` lists them. */
-export const HC_LABELS = { project: 'operator.project', workspace: 'operator.workspace', title: 'operator.title' } as const;
+export const HC_LABELS = { project: 'operator.project', workspace: 'operator.workspace', title: 'operator.title', projectId: 'operator.projectId', workflow: 'operator.workflow', subject: 'operator.subject' } as const;
+
+/** The labels a terminal's tags become (docs/tasks.md); an empty or missing value is left out. */
+export function tagLabels(tags: TerminalTags | undefined): string[] {
+  const pairs: [string, string | undefined][] = [[HC_LABELS.projectId, tags?.projectId], [HC_LABELS.workflow, tags?.workflow], [HC_LABELS.subject, tags?.subject]];
+  return pairs.flatMap(([name, value]) => (value ? [name + '=' + value] : []));
+}
 
 /**
  * The labels Herdr App reads: a terminal with `herdr.space=<id>` shows in that space of the App, and
@@ -341,12 +347,12 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
     if (terminal.state === 'finished') throw new HerdrRefusal('pane_not_found', `hc terminal ${address} has finished`);
     return terminal;
   };
-  const open = async (workspace: string, cwd: string, label: string): Promise<HerdrTab> => {
+  const open = async (workspace: string, cwd: string, label: string, tags?: TerminalTags): Promise<HerdrTab> => {
     const space = appSpace(await readDoc(APP_LAYOUT_DOC).catch(() => undefined), project, workspace);
     folders.add(basename(cwd));
     const tab = `tb${randomBytes(16).toString('hex')}`;
     const created = parse(await exec(['run', '--bg', '--no-parent', '--no-notify', '--outlive-parent', '--keep', '--cwd', cwd,
-      '--label', `${APP_LABELS.space}=${space}`, '--label', `${APP_LABELS.tab}=${tab}`, '--label', `${HC_LABELS.project}=${project}`, '--label', `${HC_LABELS.workspace}=${workspace}`, '--label', `${HC_LABELS.title}=${label}`, '--label', `where=${workspace} / ${label}`]), 'run');
+      '--label', `${APP_LABELS.space}=${space}`, '--label', `${APP_LABELS.tab}=${tab}`, '--label', `${HC_LABELS.project}=${project}`, '--label', `${HC_LABELS.workspace}=${workspace}`, '--label', `${HC_LABELS.title}=${label}`, '--label', `where=${workspace} / ${label}`, ...tagLabels(tags).flatMap((tag) => ['--label', tag])]), 'run');
     const address = created['address'];
     if (typeof address !== 'string' || !address) throw new OperatorError('HERDR_PROTOCOL', 'hc run returned no terminal address');
     // A space of the runtime's own carries the workspace's name; one a person named keeps theirs.
@@ -362,7 +368,11 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
       return labelOrId;
     },
     createTab: open,
-    createWorkspace: (cwd, label) => open(label, cwd, label),
+    createWorkspace: (cwd, label, tags) => open(label, cwd, label, tags),
+    async setTags(paneId: string, tags: TerminalTags): Promise<void> {
+      const labels = tagLabels(tags);
+      if (labels.length > 0) await exec(['label', paneId, ...labels]);
+    },
     async runInPane(paneId: string, command: string): Promise<void> {
       await exec(['send', paneId, command], SEND_TIMEOUT_MS);
     },

@@ -9,6 +9,7 @@ import { enqueue, stableId, type JobRecord, type JobStore } from './jobs.ts';
 import { errorText, type Logger } from './log.ts';
 import { MONITOR_OPERATION, namesHosts, packageFile, ROOT_WORKFLOW, type Manifest } from './manifest.ts';
 import type { DocStore } from './state/types.ts';
+import { projectId } from './tasks.ts';
 
 /** The root's long-lived sessions, by role: `communication`, the person's chat. */
 export const ROOT_SESSIONS_COLLECTION = 'root-sessions';
@@ -119,10 +120,12 @@ export interface RootDeps {
 /** A new tab for the session in the root's herdr workspace; a workspace made for it lends its first tab. */
 async function rootTab(deps: RootDeps): Promise<HerdrTab> {
   const label = deps.manifest.herdr.workspace;
+  // A root session runs no job: it is labelled with its project only (docs/tasks.md).
+  const tags = { projectId: projectId(deps.manifest.state, deps.host) };
   const found = await deps.herdr.findWorkspace(label);
-  if (found) return deps.herdr.createTab(found, deps.manifest.root, ROOT_TAB);
+  if (found) return deps.herdr.createTab(found, deps.manifest.root, ROOT_TAB, tags);
   if (!deps.herdr.createWorkspace) throw new Error(`herdr workspace ${label} does not exist`);
-  return deps.herdr.createWorkspace(deps.manifest.root, label);
+  return deps.herdr.createWorkspace(deps.manifest.root, label, tags);
 }
 
 /**

@@ -11,7 +11,8 @@ import { OperatorError } from './errors.ts';
 import { countingErrors, DiskReader, ErrorTally, HEALTH_RECORD_MS, HEALTH_SWEEP_MS, HEALTH_TTL_MS, HEALTH_WINDOW_MS, HealthWatch, HOST_HEALTH_COLLECTION, isHealthRecord, scrub, type HostHealth } from './health.ts';
 import { RUNTIME_VERSION } from './version.ts';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
-import { SUBJECT_TABS_COLLECTION, subjectTabKey, type SubjectTab } from './subject-tabs.ts';
+import { SUBJECT_TABS_COLLECTION, subjectTabKey, TABS_COLLECTION, type SubjectTab } from './subject-tabs.ts';
+import { applyTasks, projectId, stripPublishedTasks, type TasksApplied } from './tasks.ts';
 import { addHistory, enqueue, JobStore, stableId, type JobRecord, type JobRun, type SlotHold } from './jobs.ts';
 import { resultProblems, resultWritten, signalCommand } from './job-exec.ts';
 import { jobTitle, openHerdrTab, prepareRun, runDirFor, startHeadless, startInHerdr } from './launch.ts';
@@ -78,8 +79,6 @@ export function idleNudgeText(minutes: number): string {
 export function invalidResultNudgeText(problems: string[]): string {
   return `operator: your result file ($OPERATOR_RESULT) breaks the result contract, so nothing reads it: ${problems.slice(0, 5).join('; ')}${problems.length > 5 ? `; and ${problems.length - 5} more` : ''}. Rewrite it per operator-contract now; the run ends only when it is valid.`;
 }
-/** Herdr tabs a finished run could not close; a tab never expires by itself. */
-export const TABS_COLLECTION = 'tabs';
 /** What each host's runs are doing, for the other hosts: one record per host, renewed every minute. */
 export const HOST_ACTIVITY_COLLECTION = 'host-activity';
 const ROOT_PASS_MS = 30_000;
@@ -129,6 +128,8 @@ export class Daemon {
   readonly herdr: Herdr;
   readonly dryRun: boolean;
   readonly host: string;
+  /** The project's id (tasks.ts): the label a terminal carries, so a task board finds a task's terminals. */
+  readonly projectId: string;
   /**
    * Set when the manifest names hosts: each host runs its own daemon, under its own leader lease, and
    * keeps its own provider cooldowns and pause, because its accounts and its restarts are its own.
@@ -219,6 +220,7 @@ export class Daemon {
     this.herdr = options.herdr;
     this.dryRun = options.dryRun === true;
     this.host = options.host ?? thisHost();
+    this.projectId = projectId(this.manifest.state, this.host);
     this.hostScope = namesHosts(this.manifest) ? this.host : undefined;
     this.jobs = new JobStore(this.backend.docs, this.manifest.runtime.retentionMs);
     this.waits = new WaitStore(this.backend.docs);
@@ -643,7 +645,7 @@ export class Daemon {
       at: now.toISOString(),
       startedAt: this.startedAt,
       version: RUNTIME_VERSION,
-      ...(this.paused ? { paused: this.paused.reason ?? `paused by ${this.paused.by}` } : this.held !== undefined ? { paused: `the main checkout is on ${this.held}, not the base ${this.manifest.base ?? ''}` } : {}),
+      ...(this.paused ? { paused: this.paused.reason ?? `paused by ${this.paused.by}` } : this.held !== undefined ? { paused: `the main checkout is on ${this.held}, not the base ${this.manifest.base ?? ''}`, offBase: this.held } : {}),
       disk,
       errors: this.errorTally.lastHour(now.getTime()),
       starts: this.recentStarts.filter((start) => now.getTime() - Date.parse(start) < HEALTH_WINDOW_MS),
@@ -1238,7 +1240,7 @@ export class Daemon {
         if (reuse.busy) return reuse.busy;
         kept = reuse.tab;
         retain = reuse.retain;
-        const tab = kept ?? await openHerdrTab(this.herdr, herdrWorkspace, cwd, jobTitle(job));
+        const tab = kept ?? await openHerdrTab(this.herdr, herdrWorkspace, cwd, jobTitle(job), { projectId: this.projectId, workflow: job.workflow, subject: job.subject });
         if ('degraded' in tab) placement.degraded = tab.degraded;
         else {
           Object.assign(placement, { kind: 'herdr', workspace: tab.workspaceId, tabId: tab.tabId, paneId: tab.paneId });
@@ -1526,6 +1528,8 @@ export class Daemon {
     if (earlier) await this.closeKeptTabLater(earlier).catch((error: unknown) => this.log.warn('could not hand the subject\'s earlier tab to the close retries; it stays open', { job: job.id, subject, tab: earlier.tabId, error: errorText(error) }));
     if (thread) await this.backend.docs.delete('threads', threadFrom).catch((error: unknown) => this.log.warn('could not forget the asking subject\'s Codex thread after moving it', { job: job.id, error: errorText(error) }));
     this.log.info('the question was asked on another subject; its tab and session move there for the answer', { job: job.id, from: job.subject, to: subject, tab: kept.tabId, ...(earlier ? { closing: earlier.tabId } : {}) });
+    // Display only: a terminal still labelled with the subject it came from costs the move nothing.
+    await this.herdr.setTags?.(kept.paneId, { subject })?.catch((error: unknown) => this.log.warn('could not label the moved tab with its new subject', { job: job.id, tab: kept.tabId, error: errorText(error) }));
   }
 
   /**
@@ -1832,11 +1836,13 @@ export class Daemon {
     const op = configured && (run.codexContract || job.codexContract) ? codexFallback(configured)
       : configured && (run.provider ?? job.provider) === 'claude' ? onProvider(configured, 'claude') : configured;
     let result: OperationResult;
+    let resultPath: string | undefined;
     if (!op) {
       result = { contract: 1, status: 'failed', evidence: [], next: [], failure: { reason: 'operation no longer configured', retryable: false } };
     } else {
       const collected = await collectRun(job, op, run.runDir, exit);
       result = collected.result;
+      resultPath = collected.resultPath;
       const threadId = collected.threadId;
       if (threadId) {
         await this.jobs.update(job.id, (current) => { if (current.status !== 'running' || current.attempt !== job.attempt) return undefined; current.codexThreadId = threadId; return current; });
@@ -1904,6 +1910,14 @@ export class Daemon {
       }
     }
 
+    // Applied before the job ends, then taken out of the run's result file, so the list is kept once in
+    // the state and never in every run directory. A crash after the strip collects the stripped file,
+    // which publishes nothing; one before it applies the same list again, which changes no card.
+    const published = await this.publishTasks(job, result.status === 'failed', result.tasks);
+    if (published && resultPath) {
+      await stripPublishedTasks(resultPath, published).catch((error: unknown) => this.log.warn('could not take the applied task list out of the run\'s result file', { job: job.id, error: errorText(error) }));
+    }
+
     const retryCount = job.retryCount ?? job.attempt - 1;
     const retry = result.status === 'failed' && result.failure?.retryable === true && op !== undefined && retryCount < op.retries;
     // Like the requests and the wait above, written before the job ends: a crash or a failed write
@@ -1958,6 +1972,24 @@ export class Daemon {
     if (op && !retry && op.notify.includes(result.status)) await this.notifyOwner(job, result);
   }
 
+  /**
+   * Keeps the task list a result publishes (tasks.ts, docs/tasks.md): a failed run of the source
+   * records `run-failed`, a refused list leaves the kept one. Neither a refused list nor a failed write
+   * ever changes how the rest of the result is applied.
+   */
+  private async publishTasks(job: JobRecord, failed: boolean, tasks: OperationResult['tasks']): Promise<TasksApplied | undefined> {
+    try {
+      const applied = await applyTasks(this.backend.docs, { workflow: job.workflow, operation: job.operation }, { failed, tasks });
+      if (applied.outcome === 'stored') this.log.info('stored the task list the run published', { job: job.id, operation: job.operation, tasks: applied.tasks, complete: applied.complete });
+      else if (applied.outcome === 'refused') this.log.warn('refused the task list the run published; the kept list stays', { job: job.id, operation: job.operation, code: applied.code, detail: applied.detail });
+      if (applied.outcome !== 'unchanged' && applied.sweepError) this.log.warn('could not delete task list versions nothing names any more; the next publication tries again', { job: job.id, error: applied.sweepError });
+      return applied;
+    } catch (error) {
+      this.log.warn('could not keep the task list the run published; the kept list stays', { job: job.id, operation: job.operation, error: errorText(error) });
+      return undefined;
+    }
+  }
+
   /** Tells the owner a run ended in a status its operation names under `notify`; delivery is best effort. */
   private async notifyOwner(job: JobRecord, result: OperationResult): Promise<void> {
     const body = result.message ?? result.failure?.reason ?? result.status;
@@ -1981,6 +2013,7 @@ export class Daemon {
     const interruptions = job.history.filter((entry) => entry.event === 'interrupted').length + 1;
     const giveUp = interruptions >= MAX_INTERRUPTIONS;
     if (giveUp) await this.afterEnd(job, 'failed', `interrupted ${interruptions} times; last: ${reason}`);
+    if (giveUp) await this.publishTasks(job, true, undefined);
     if (job.run) await this.releaseRun(job.id, job.run);
     await this.jobs.update(job.id, (current) => {
       if (current.status !== 'running' || current.attempt !== job.attempt) return undefined;

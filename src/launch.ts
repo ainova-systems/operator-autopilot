@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { CONTRACT_VERSION, type OperationInput } from './contract.ts';
 import { readCodexAgent } from './codex-agent.ts';
 import { buildCommand, type EngineCommand } from './engines.ts';
-import { shellQuote, type Herdr, type HerdrTab } from './herdr.ts';
+import { shellQuote, type Herdr, type HerdrTab, type TerminalTags } from './herdr.ts';
 import type { JobRecord } from './jobs.ts';
 import type { Manifest, OperationSpec } from './manifest.ts';
 import { runPath, writeJsonAtomic, type LaunchSpec } from './runfiles.ts';
@@ -120,11 +120,11 @@ export async function startHeadless(runDir: string): Promise<number> {
 }
 
 /** Opens a tab of its own in the target herdr workspace; the wrapper starts there separately. */
-export async function openHerdrTab(herdr: Herdr, workspace: string, cwd: string, title: string): Promise<HerdrTab | { degraded: string }> {
+export async function openHerdrTab(herdr: Herdr, workspace: string, cwd: string, title: string, tags?: TerminalTags): Promise<HerdrTab | { degraded: string }> {
   if (!(await herdr.available())) return { degraded: 'herdr is not reachable' };
   const workspaceId = await herdr.findWorkspace(workspace);
   if (!workspaceId) return { degraded: `herdr workspace ${workspace} not found` };
-  return herdr.createTab(workspaceId, cwd, title);
+  return herdr.createTab(workspaceId, cwd, title, tags);
 }
 
 export async function startInHerdr(herdr: Herdr, paneId: string, runDir: string): Promise<void> {

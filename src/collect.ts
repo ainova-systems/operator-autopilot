@@ -10,6 +10,8 @@ export interface Collected {
   result: OperationResult;
   threadId?: string;
   contractProvided?: boolean;
+  /** The result file the result was read from, when it held JSON: the daemon takes its task list out once applied. */
+  resultPath?: string;
 }
 
 function failed(reason: string, retryable: boolean, message?: string): OperationResult {
@@ -104,19 +106,25 @@ export async function collectRun(job: JobRecord, op: OperationSpec, runDir: stri
     return collected({ contract: CONTRACT_VERSION, status: 'done', evidence: [outputPath], next });
   }
 
-  const raw = await readText(runPath(runDir, 'result')) ?? (op.contractResult ? await readText(`${runDir}/output.json`) : undefined);
+  let resultPath = runPath(runDir, 'result');
+  let raw = await readText(resultPath);
+  if (raw === undefined && op.contractResult) {
+    resultPath = `${runDir}/output.json`;
+    raw = await readText(resultPath);
+  }
   if (raw === undefined) {
     return collected(failed(exit.exitCode === 0 ? 'exited 0 without writing a result file' : `exited ${exit.exitCode ?? exit.signal} without a result file`, false));
   }
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return collected(failed('result file is not valid JSON', false)); }
+  const read = (collectedResult: Collected): Collected => ({ ...collectedResult, resultPath });
   const outcome = parseResult(parsed, job.subject);
-  if (!outcome.ok) return collected(failed(`invalid result: ${outcome.errors.join('; ')}`, false));
+  if (!outcome.ok) return read(collected(failed(`invalid result: ${outcome.errors.join('; ')}`, false)));
   // An attended session ended or released after its result ended as intended, whatever signal it took.
   if (exit.exitCode !== 0 && !exit.closedAfterResult && !exit.released && outcome.value.status !== 'failed') {
-    return collected(failed(`exited ${exit.exitCode ?? exit.signal} although the result says ${outcome.value.status}`, false, outcome.value.message));
+    return read(collected(failed(`exited ${exit.exitCode ?? exit.signal} although the result says ${outcome.value.status}`, false, outcome.value.message)));
   }
-  return collected(outcome.value, true);
+  return read(collected(outcome.value, true));
 }
 
 export async function readExit(runDir: string): Promise<ExitInfo | undefined> {
