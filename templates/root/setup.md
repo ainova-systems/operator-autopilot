@@ -4,7 +4,7 @@ root session of project {{project}}: make the Operator workflow fit this reposit
 What init wrote (only what did not exist):
 
 - `operator.yaml` - the root sessions on the host the runtime runs on (no machine's name is written
-  into it), one pool of slots (worktrees of this checkout the runtime creates when needed), and a `tasks` workflow: discovery every 5 minutes and a
+  into it), one pool of slots (worktrees of this checkout the runtime creates when needed, each with its tabs in a terminal space named after its folder), and a `tasks` workflow: discovery every 5 minutes and a
   `work` operation that does one task in a slot and opens a change for it;
 - `operator/discover.mjs` - the starter discovery: every Markdown file in `tasks/` is a task;
 - `operator/root.md` - this project's instructions for the root sessions, still to be written.
@@ -46,7 +46,10 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
   `interactive`; `agent` is for runs nobody attends.
 - **Placement.** `placement: herdr` opens a tab in the terminal the manifest names (`terminal`:
   `hc`, Herdr Core, when left out, or `herdr`, whose tabs open in the herdr workspace named after the
-  project unless `herdr.workspace` names another); `headless` runs without one.
+  project unless `herdr.workspace` names another); `headless` runs without one. A slot's runs open in
+  the space its member's `herdr` names: the starter gives each slot the space of its worktree folder,
+  where a terminal the person opens there by hand also shows; `herdr: <project>` on the pool's group
+  puts them beside the root instead - a choice to make with the person.
 - **State.** `state.provider` is required: `file` keeps the queue, claims and leases on this host,
   `ainoflow` shares them between hosts. The starter names it; a manifest without it fails
   `operator validate` and the daemon does not start.

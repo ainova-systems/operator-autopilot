@@ -16,9 +16,11 @@ root:
 pools:
   # Slots w1 and w2: worktrees of this checkout the runtime creates when first needed and resets when
   # their task changes. `count` is how many stay; `operator slot add` makes one more for a single task.
+  # Each slot's runs open in a terminal space of its own, named after its worktree folder, beside the
+  # root's space; `herdr: __PROJECT__` puts them all in the project's space instead.
   slot:
     workspaces:
-      w: { count: 2, cwd: '../__DIR__-{name}', herdr: __PROJECT__, worktree: true }
+      w: { count: 2, cwd: '../__DIR__-{name}', herdr: '__DIR__-{name}', worktree: true }
 workflows:
   tasks:
     triggers:
