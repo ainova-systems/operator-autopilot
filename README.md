@@ -326,7 +326,6 @@ talks to the project and where the project watches itself. The design and its ru
 
 ```yaml
 primary: vm1                       # the host that runs the root and every job no workspace pool binds
-herdr: { workspace: acme }
 root:
   instructions: operator/root.md   # the project's own: where tasks live, what the person decided
   args: ['--permission-mode', 'auto']
@@ -564,16 +563,13 @@ operator service install <project> --manifest operator.yaml [--env-file secrets.
 operator service status <project>  |  operator service uninstall <project>
 ```
 
-A project keeps its state - queue, claims, leases, slots - in a folder on its host unless the manifest
-says `state: { provider: ainoflow }`: `~/.local/state/operator/_state`, one folder for every project
-of the user so a `shared` limit is counted across them, readable by its owner only; the daemon removes
-its expired entries every ten minutes. A project on several hosts needs Ainoflow, which they all
+A project keeps its state - queue, claims, leases, slots - in a folder on its host with
+`state: { provider: file }`, or in Ainoflow with `state: { provider: ainoflow }`. The folder is
+`~/.local/state/operator/_state`, one for every project of the user so a `shared` limit is counted
+across them, readable by its owner only; the daemon removes its expired entries every ten minutes. A project on several hosts needs Ainoflow, which they all
 share; with file state, a manifest that names more than one host is refused. `operator init --state
-ainoflow` starts a project there. A manifest that names no provider is refused too while an Ainoflow
-key is in reach - in the environment, in `envKeys`, or named in the manifest's `envFile`, the
-project's `~/.config/operator/<project>.credentials`, its `~/.config/operator/<project>.env` or the
-secrets file that one points to - so a project
-that kept its state in Ainoflow before file became the default names it instead of starting afresh.
+ainoflow` starts a project there. `state.provider` is required, so a manifest always says where its
+state lives; `operator init` writes it.
 
 `AINOFLOW_API_KEY` comes from the environment, or from the manifest's `envFile` /
 `OPERATOR_ENV_FILE` (`envKeys` / `OPERATOR_ENV_KEYS` limit what is taken, and a missing file is fine

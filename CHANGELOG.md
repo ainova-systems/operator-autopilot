@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Changed: `state.provider` is required - a manifest without it is refused with the fix to write, `state: { provider: file }` or `state: { provider: ainoflow }`; an existing manifest that leaves it out must add it.
+- Changed: a manifest without `terminal` opens its watched runs and root sessions in Herdr Core (`hc`); an existing herdr project that leaves it out must add `terminal: herdr`.
+- `herdr.workspace` defaults to the project's name with `terminal: herdr` too, so root sessions need none written and `operator init` no longer writes it.
+- A member of a `hold: subject` pool with no hold, no release and no run retained is free at once, instead of held for unknown work until `operator slot release`.
+
 ## [0.21.2] - 2026-12-20
 
 - `operator status --json` counts, for each slot, the pins of every subject that holds it by kind as `heldBy`, so a wait of other work behind the tab `held` names shows, without naming that work.

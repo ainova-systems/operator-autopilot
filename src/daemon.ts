@@ -106,7 +106,7 @@ const RECORD_REFRESH_MS = 3_600_000;
 interface TabPane { paneId?: string; runDir?: string; guard?: boolean }
 /** A tab a later poll closes. */
 /** `host`: the host whose herdr holds the tab, the only one that may close it. */
-interface TabRecord extends TabPane { tabId: string; jobId: string; since: string; closeAt?: string; refreshedAt?: string; host?: string }
+interface TabRecord extends TabPane { tabId: string; jobId: string; since: string; closeAt?: string; refreshedAt?: string; host: string }
 
 /** A herdr tab kept for its subject: later runs of the same operation there run in it. */
 export interface SubjectTab {
@@ -116,7 +116,7 @@ export interface SubjectTab {
   operation: string;
   member?: string;
   /** The host whose herdr holds the tab. */
-  host?: string;
+  host: string;
   workspaceId: string;
   tabId: string;
   paneId: string;
@@ -238,8 +238,6 @@ export class Daemon {
   /** The slot pins of one dispatch pass, read once by the first job that picks a free member. */
   private passPins: Promise<SlotPins> | undefined;
   private passQueued: JobRecord[] = [];
-  /** Members already reported held for want of any record, so the log says it once per daemon. */
-  private readonly unknownHolds = new Set<string>();
 
   constructor(options: DaemonOptions) {
     this.manifest = options.manifest;
@@ -1196,14 +1194,7 @@ export class Daemon {
     if (adoption.holds.length > 0 || adoption.free.length > 0) {
       const written = await recordAdoption(this.backend.docs, adoption);
       for (const hold of written.holds) this.log.info('rebuilt a slot hold from the last run in it', { pool: hold.pool, member: hold.member, subject: hold.subject, job: hold.job });
-      for (const slot of written.free) this.log.info('a slot whose last subject ended is free', { pool: slot.pool, member: slot.member });
-    }
-    for (const [pool, members] of pins) {
-      for (const [member, list] of members) {
-        if (!list.some((pin) => pin.kind === 'unknown') || this.unknownHolds.has(pool + '/' + member)) continue;
-        this.unknownHolds.add(pool + '/' + member);
-        this.log.info('a slot stays held: no record of the last work in it; operator slot release frees it', { pool, member });
-      }
+      for (const slot of written.free) this.log.info('a slot no unfinished subject holds is free', { pool: slot.pool, member: slot.member });
     }
     return pins;
   }
@@ -1262,7 +1253,7 @@ export class Daemon {
   }
 
   /** Starts the run, or answers why it waits: its per-subject tab is in use. */
-  private async startRun(job: JobRecord, op: OperationSpec, pending: JobRun, cwd: string, herdrWorkspace: string | undefined): Promise<string | undefined> {
+  private async startRun(job: JobRecord, op: OperationSpec, pending: JobRun, cwd: string, herdrWorkspace: string): Promise<string | undefined> {
     const threadId = job.codexThreadId ?? (op.thread === 'per-subject' ? (await this.backend.docs.get<{ threadId: string }>('threads', this.threadKey(job)))?.value.threadId : undefined);
     const placement = pending.placement;
     const member = pending.slot?.member;
@@ -1270,25 +1261,22 @@ export class Daemon {
     let reuse: { tab?: SubjectTab; retain: boolean; busy?: string; sessionId?: string } | undefined;
     let retain = false;
     if (op.placement === 'herdr') {
-      if (!herdrWorkspace) placement.degraded = 'no herdr workspace configured';
-      else {
-        try {
-          reuse = op.tabs === 'per-subject' ? await this.reusableTab(job, member) : { retain: false };
-          if (reuse.busy) return reuse.busy;
-          kept = reuse.tab;
-          retain = reuse.retain;
-          const tab = kept ?? await openHerdrTab(this.herdr, herdrWorkspace, cwd, jobTitle(job));
-          if ('degraded' in tab) placement.degraded = tab.degraded;
-          else {
-            Object.assign(placement, { kind: 'herdr', workspace: tab.workspaceId, tabId: tab.tabId, paneId: tab.paneId });
-            // The title is display-only; a refusal must not cost the run its tab.
-            await this.herdr.setTitle(tab.paneId, jobTitle(job)).catch((error: unknown) => {
-              this.log.warn('herdr refused the pane title; the run keeps its tab', { job: job.id, pane: tab.paneId, error: errorText(error) });
-            });
-          }
-        } catch (error) {
-          placement.degraded = `herdr refused the tab: ${errorText(error)}`;
+      try {
+        reuse = op.tabs === 'per-subject' ? await this.reusableTab(job, member) : { retain: false };
+        if (reuse.busy) return reuse.busy;
+        kept = reuse.tab;
+        retain = reuse.retain;
+        const tab = kept ?? await openHerdrTab(this.herdr, herdrWorkspace, cwd, jobTitle(job));
+        if ('degraded' in tab) placement.degraded = tab.degraded;
+        else {
+          Object.assign(placement, { kind: 'herdr', workspace: tab.workspaceId, tabId: tab.tabId, paneId: tab.paneId });
+          // The title is display-only; a refusal must not cost the run its tab.
+          await this.herdr.setTitle(tab.paneId, jobTitle(job)).catch((error: unknown) => {
+            this.log.warn('herdr refused the pane title; the run keeps its tab', { job: job.id, pane: tab.paneId, error: errorText(error) });
+          });
         }
+      } catch (error) {
+        placement.degraded = `herdr refused the tab: ${errorText(error)}`;
       }
     }
     // The command depends on the placement: an interactive run without its terminal runs as an agent.
@@ -1376,8 +1364,7 @@ export class Daemon {
     const kept = (await this.backend.docs.get<SubjectTab>(SUBJECT_TABS_COLLECTION, key))?.value;
     if (!kept) return { retain: true };
     // Another host's tab stays that host's: this run gets a tab of its own that closes after it.
-    // A record from before hosts were named is this host's only when its run directory is here.
-    if (kept.host !== undefined ? !this.mine(kept.host, kept.runDir) : this.hostScope !== undefined && !existsSync(kept.runDir)) return { retain: false };
+    if (!this.mine(kept.host, kept.runDir)) return { retain: false };
     // One conversation per key: a run still working in the tab is waited for, never forked.
     if (kept.jobId !== job.id && (await this.jobs.get(kept.jobId))?.status === 'running') return { retain: true, busy: `per-subject tab ${kept.tabId} is busy with ${kept.jobId}` };
     // Someone still works in the kept session - the owner after its result, most likely - so the
@@ -1520,7 +1507,7 @@ export class Daemon {
   /** Enters a kept tab in the close retries, which close it once nobody works in it. */
   private async closeKeptTabLater(value: SubjectTab): Promise<void> {
     const now = new Date().toISOString();
-    await this.backend.docs.replace(TABS_COLLECTION, value.tabId, { tabId: value.tabId, jobId: value.jobId, since: now, refreshedAt: now, paneId: value.paneId, runDir: value.runDir, guard: true, ...(value.host ? { host: value.host } : {}) } satisfies TabRecord, { ttlMs: TAB_RECORD_TTL_MS });
+    await this.backend.docs.replace(TABS_COLLECTION, value.tabId, { tabId: value.tabId, jobId: value.jobId, since: now, refreshedAt: now, paneId: value.paneId, runDir: value.runDir, guard: true, host: value.host } satisfies TabRecord, { ttlMs: TAB_RECORD_TTL_MS });
     this.tabsPending = true;
     this.nextTabRetry = 0;
   }
@@ -2215,9 +2202,8 @@ export class Daemon {
     let left = 0;
     let confirming = false;
     for (const { key, value } of pending) {
-      // A tab in another host's herdr is closed by that host's daemon. A record an older daemon wrote
-      // names no host: with hosts named it is this host's only when its run directory is here.
-      if (value.host !== undefined ? !this.mine(value.host, value.runDir) : this.hostScope !== undefined && !(value.runDir && existsSync(value.runDir))) continue;
+      // A tab in another host's herdr is closed by that host's daemon.
+      if (!this.mine(value.host, value.runDir)) continue;
       if (value.closeAt && Date.parse(value.closeAt) > now.getTime()) { left += 1; continue; }
       if (value.guard) {
         const held = (await this.jobs.get(value.jobId))?.status === 'running';

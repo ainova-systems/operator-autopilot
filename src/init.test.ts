@@ -16,7 +16,7 @@ test('a project name is made from the directory name', () => {
   assert.equal(manifestName('___', 'project'), 'project');
 });
 
-test('the preflight requires git, herdr and claude, the Ainoflow key only for Ainoflow state, and only reports codex and intelligence', async () => {
+test('the preflight requires git, the terminal (hc unless named) and claude, the Ainoflow key only for Ainoflow state, and only reports codex and intelligence', async () => {
   const home = mkdtempSync(join(tmpdir(), 'operator-init-'));
   try {
     const installed = new Set(['git', 'claude']);
@@ -47,7 +47,7 @@ test('the preflight requires git, herdr and claude, the Ainoflow key only for Ai
     assert.match(checks.find((check) => check.name === 'state key')?.detail ?? '', /readable by others: chmod 600/);
     chmodSync(file, 0o600);
     checks = await preflight(home, 'acme', { herdr: absentHerdr, exec, env: {}, home, state: 'ainoflow' });
-    assert.deepEqual(checks.filter((check) => check.required && !check.ok).map((check) => check.name), ['herdr']);
+    assert.deepEqual(checks.filter((check) => check.required && !check.ok).map((check) => check.name), ['hc'], 'Herdr Core when no terminal is named');
     assert.doesNotMatch(JSON.stringify(checks), /secret-value/);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -75,9 +75,9 @@ test('the starter is written once, parses, and runs its tasks in managed worktre
     await scaffold(legacy, 'acme', 'file', undefined, 'herdr');
     const herdrManifest = parseManifest(readFileSync(join(legacy, 'operator.yaml'), 'utf8'), join(legacy, 'operator.yaml')).manifest;
     assert.equal(herdrManifest.terminal, 'herdr');
-    assert.equal(herdrManifest.herdr.workspace, 'acme');
+    assert.equal(herdrManifest.herdr.workspace, 'acme', 'the herdr workspace is the project\'s name by default');
+    assert.doesNotMatch(readFileSync(join(legacy, 'operator.yaml'), 'utf8'), /^herdr:/m, 'so init does not write it');
     assert.equal(manifest.state.provider, 'file', 'a new project keeps its state on this host');
-    assert.equal(manifest.state.providerDefaulted, undefined, 'and says so, so an Ainoflow key set later never moves it');
     assert.equal(manifest.envFile, undefined);
     assert.equal(manifest.base, undefined, 'outside a git checkout no base is known');
     assert.match(readFileSync(join(repo, 'operator.yaml'), 'utf8'), /^# No base: .*\n# Name the branch work integrates into, such as base: main/m);

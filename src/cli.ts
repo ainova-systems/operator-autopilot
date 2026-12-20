@@ -553,7 +553,7 @@ async function commandInit(values: Values): Promise<number> {
   print(values, { checks, written, project, session: started.session, action: started.action, ...(trustNote ? { trust: trustNote } : {}) }, () => [
     '',
     written.length > 0 ? `wrote ${written.join(', ')}` : 'every starter file existed already; none was changed',
-    `${started.action === 'started' ? 'started' : started.action === 'restarted' ? 'restarted' : 'found'} the communication session in ${manifest.terminal === 'hc' ? `${TERMINAL_NAMES.hc}, terminal labelled operator.title=operator: root` : `herdr workspace ${manifest.herdr.workspace ?? project}, tab "operator: root"`}`,
+    `${started.action === 'started' ? 'started' : started.action === 'restarted' ? 'restarted' : 'found'} the communication session in ${manifest.terminal === 'hc' ? `${TERMINAL_NAMES.hc}, terminal labelled operator.title=operator: root` : `herdr workspace ${manifest.herdr.workspace}, tab "operator: root"`}`,
     ...(state === 'ainoflow' && written.includes('operator.yaml') ? [
       'operator.yaml names no host, so this host runs everything. To add hosts, give each a logical name in the manifest',
       '(a workspace member\'s host, and primary for the one that runs the root sessions) and set OPERATOR_HOST=<that name>',
@@ -599,9 +599,9 @@ async function commandSlot(values: Values, positionals: string[]): Promise<numbe
     case 'release': {
       if (!arg || !memberArg) throw new UsageError('usage: operator slot release <pool> <member>');
       const { release, held } = await releaseSlot(manifest, docs, arg, memberArg);
-      slotLog().info('slot released', { pool: release.pool, member: release.member, subject: held ? held.subject ?? 'unknown' : undefined, reasons: held ? held.reasons.map((reason) => reason.kind + ' ' + reason.id).join(',') : undefined });
+      slotLog().info('slot released', { pool: release.pool, member: release.member, subject: held ? held.subject : undefined, reasons: held ? held.reasons.map((reason) => reason.kind + ' ' + reason.id).join(',') : undefined });
       print(values, { ...release, released: held }, () => held
-        ? `released ${release.pool}/${release.member} from ${held.subject === null ? 'unknown work' : held.subject || '-'} (${held.reasons.map((reason) => reason.kind + ' ' + reason.id).join(', ')}); any subject may take it now`
+        ? `released ${release.pool}/${release.member} from ${held.subject || '-'} (${held.reasons.map((reason) => reason.kind + ' ' + reason.id).join(', ')}); any subject may take it now`
         : `${release.pool}/${release.member} was not held; released anyway, so nothing recorded before now holds it`);
       return 0;
     }

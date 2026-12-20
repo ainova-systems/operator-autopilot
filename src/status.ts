@@ -376,7 +376,7 @@ export function statusText(status: StatusSnapshot): string {
     'slots: ' + totals.total + ' total, ' + totals.free + ' free, ' + totals.running + ' running, ' + totals.held + ' held, ' + totals.unavailable + ' unavailable',
     ...status.slots.map((slot) => '  ' + slot.pool + '/' + slot.member + (slot.onDemand ? ' (on demand)' : '') + (slot.manual ? ' (manual)' : '') + '  host ' + (slot.host ?? '-') + '  ' + slot.state + (slot.job
       ? ': ' + slot.job.workflow + '/' + slot.job.operation + ' ' + (slot.job.subject || '-') + (slot.job.startedAt ? ', started ' + ago(slot.job.startedAt) : '') + (slot.job.agent ? ', agent ' + slot.job.agent : '')
-      : '') + (slot.held ? ', held for ' + (slot.held.subject === null ? 'unknown work' : slot.held.subject || '-') + ' (' + slot.held.reasons.map((reason) => reason.kind + ' ' + (reason.reason ?? reason.id) + (reason.since ? ' since ' + reason.since : '')).join(', ') + ')' : '')
+      : '') + (slot.held ? ', held for ' + (slot.held.subject || '-') + ' (' + slot.held.reasons.map((reason) => reason.kind + ' ' + reason.id + (reason.since ? ' since ' + reason.since : '')).join(', ') + ')' : '')
       + (slot.heldBy && slot.heldBy.subjects > 1 ? ', and by ' + (slot.heldBy.subjects - 1) + ' other subject(s)' : '')),
     'queue: ' + status.queue.count + ' queued, ' + status.queue.deferred + ' deferred' + (oldest
       ? '; oldest ' + oldest.workflow + '/' + oldest.operation + ' ' + (oldest.subject || '-') + ', queued ' + shortDuration(oldest.ageSeconds) + ' ago' + (oldest.waitingFor ? ' (' + oldest.waitingFor + ')' : '')

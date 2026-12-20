@@ -118,7 +118,7 @@ export interface RootDeps {
 
 /** A new tab for the session in the root's herdr workspace; a workspace made for it lends its first tab. */
 async function rootTab(deps: RootDeps): Promise<HerdrTab> {
-  const label = deps.manifest.herdr.workspace ?? deps.manifest.project;
+  const label = deps.manifest.herdr.workspace;
   const found = await deps.herdr.findWorkspace(label);
   if (found) return deps.herdr.createTab(found, deps.manifest.root, ROOT_TAB);
   if (!deps.herdr.createWorkspace) throw new Error(`herdr workspace ${label} does not exist`);

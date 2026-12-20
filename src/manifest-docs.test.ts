@@ -46,7 +46,7 @@ test('every example manifest parses without a warning, and names state every hos
     const { manifest, warnings } = parseManifest(readFileSync(path, 'utf8'), path);
     assert.ok(manifest.workflows.size > 0, name);
     assert.deepEqual(warnings, [], name);
-    assert.equal(fileStateProblem(manifest, { env: {}, home: tmpdir() })?.message, undefined, name);
+    assert.equal(fileStateProblem(manifest)?.message, undefined, name);
   }
 });
 

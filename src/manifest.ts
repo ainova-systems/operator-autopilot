@@ -129,10 +129,8 @@ export interface Manifest {
   envFile?: string;
   envKeys?: string[];
   state: {
-    /** `file` keeps the state on this host (the default); `ainoflow` shares it, as several hosts need. */
+    /** Required: `file` keeps the state on this host; `ainoflow` shares it, as several hosts need. */
     provider: 'ainoflow' | 'file';
-    /** Set when the manifest names no provider, so a project that kept its state in Ainoflow is not moved by the default. */
-    providerDefaulted?: true;
     namespace: string;
     dir?: string;
     baseUrl: string;
@@ -147,9 +145,10 @@ export interface Manifest {
     idleNudgeMs: number;
     retentionMs: { done: number; noop: number; failed: number; waiting: number };
   };
-  /** Where runs a person can watch are placed: herdr (the default) or Herdr Core, `hc`. */
+  /** Where runs a person can watch are placed: Herdr Core, `hc` (the default), or herdr. */
   terminal: TerminalKind;
-  herdr: { workspace?: string };
+  /** The herdr workspace of the root sessions and of runs no workspaces pool places; the project's name by default. */
+  herdr: { workspace: string };
   /** The host that runs the root sessions and every job no host's workspace binds. */
   primary?: string;
   /**
@@ -572,8 +571,9 @@ export function parseManifest(text: string, path: string): LoadedManifest {
 
   const stateRaw = reader.object(raw, 'state', 'manifest');
   reader.unknownKeys(stateRaw, ['provider', 'namespace', 'dir', 'baseUrl', 'require'], 'state');
-  const provider = stateRaw['provider'] ?? 'file';
-  if (provider !== 'ainoflow' && provider !== 'file') reader.problem('state.provider', 'expected ainoflow or file');
+  const provider = stateRaw['provider'];
+  if (provider === undefined) reader.problem('state.provider', 'name where the state lives: state: { provider: file } keeps it on this host, state: { provider: ainoflow } shares it between hosts');
+  else if (provider !== 'ainoflow' && provider !== 'file') reader.problem('state.provider', 'expected ainoflow or file');
   const dir = reader.string(stateRaw, 'dir', 'state');
   const requireRaw = reader.object(stateRaw, 'require', 'state');
   const require: Record<string, number> = {};
@@ -590,11 +590,12 @@ export function parseManifest(text: string, path: string): LoadedManifest {
 
   const herdrRaw = reader.object(raw, 'herdr', 'manifest');
   reader.unknownKeys(herdrRaw, ['workspace'], 'herdr');
-  const terminalRaw = raw['terminal'] ?? 'herdr';
+  const terminalRaw = raw['terminal'] ?? 'hc';
   if (!(TERMINALS as readonly unknown[]).includes(terminalRaw)) reader.problem('terminal', `expected ${TERMINALS.join(' or ')}`);
-  const terminal: TerminalKind = terminalRaw === 'hc' ? 'hc' : 'herdr';
-  // Herdr Core has no workspaces: the name is only a label on the runtime's terminals, the project's by default.
-  const herdrWorkspace = reader.string(herdrRaw, 'workspace', 'herdr') ?? (terminal === 'hc' ? project : undefined);
+  const terminal: TerminalKind = terminalRaw === 'herdr' ? 'herdr' : 'hc';
+  // The herdr workspace of the root sessions and unpooled runs; on Herdr Core, which has no workspaces,
+  // only a label on the runtime's terminals. The project's name by default.
+  const herdrWorkspace = reader.string(herdrRaw, 'workspace', 'herdr') ?? project;
 
   const pools = readPools(reader, reader.object(raw, 'pools', 'manifest'), root);
   const workflows = new Map<string, WorkflowSpec>();
@@ -611,7 +612,6 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   if (primary && hosts.length > 0 && !hosts.includes(primary)) reader.problem('primary', `${JSON.stringify(primary)} is not a host any workspace names (${hosts.join(', ')})`);
   const rootSpec = readRoot(reader, raw, root);
   if (rootSpec) {
-    if (!herdrWorkspace) reader.problem('root', 'the root sessions open in herdr: set herdr.workspace');
     if (hosts.length > 0 && !primary) reader.problem('root', 'a manifest that names hosts names its primary, the one host that runs the root sessions');
     if (workflows.has(ROOT_WORKFLOW)) reader.problem(`workflows.${ROOT_WORKFLOW}`, 'the root workflow belongs to the runtime once root is set; rename this workflow');
     else if (rootSpec.monitor) {
@@ -629,7 +629,6 @@ export function parseManifest(text: string, path: string): LoadedManifest {
     ...(Array.isArray(envKeys) ? { envKeys: envKeys.map(String) } : {}),
     state: {
       provider: provider === 'ainoflow' ? 'ainoflow' : 'file',
-      ...(stateRaw['provider'] === undefined ? { providerDefaulted: true as const } : {}),
       namespace,
       baseUrl: reader.string(stateRaw, 'baseUrl', 'state') ?? 'https://api.ainoflow.io',
       require,
@@ -650,7 +649,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
       },
     },
     terminal,
-    herdr: herdrWorkspace ? { workspace: herdrWorkspace } : {},
+    herdr: { workspace: herdrWorkspace },
     ...(primary ? { primary } : {}),
     ...(base ? { base } : {}),
     ...(rootSpec ? { rootSessions: rootSpec } : {}),

@@ -24,7 +24,7 @@ Conventions:
 | `envKeys` | list of variable names | `OPERATOR_ENV_KEYS`, else every variable | Only these are taken from `envFile`, so a shared project env file does not leak into every run. A missing file is fine when the environment already holds every one of them. |
 | `state` | mapping | | [State](#state). |
 | `runtime` | mapping | | [Runtime](#runtime). |
-| `terminal` | `herdr` or `hc` | `herdr` | Where runs a person can watch, and the root sessions, open: [terminal](#terminal). |
+| `terminal` | `hc` or `herdr` | `hc` | Where runs a person can watch, and the root sessions, open: [terminal](#terminal). |
 | `herdr` | mapping | | [herdr](#herdr). |
 | `primary` | host name | none | The host that runs the root sessions and every job no workspace pool binds, such as discovery and the monitor; a job for a workspace pool runs where its members are. Required with `root` once any member names a `host`, and then one of the declared hosts. A project on one host leaves it out, and the host it runs on is the primary; with several hosts the names are logical and each machine sets its own in `OPERATOR_HOST`, so no machine's host name is committed. With no host named, a daemon on any other host stays idle, and `operator validate` warns when `primary` is neither this machine nor `OPERATOR_HOST` ([root sessions](root-sessions.md#several-hosts)). |
 | `base` | branch name | none | The branch managed slots (`worktree: true`) start from: a new or reset slot is checked out at `origin/<base>`, fetched just before, whatever the main checkout holds. While the main checkout is on another branch or a detached HEAD, the daemon starts no job - no timer fires and no queued job starts, running jobs finish - and logs one INFO line naming the branch it found and the base; it goes on by itself, with another INFO line, once the checkout is back on the base. The hold acts like a pause - the host's health record shows it under `paused` and the stuck-job check waits - but it is no pause record: `operator pause` and `operator resume` neither see nor change it. When origin has no such branch, or the fetch fails, the job that needed the slot fails with a reason naming the base; the slot is never prepared from another revision. Left out, a slot starts from the branch the main checkout holds, as its origin has it, or from its commit when it is detached, so switching the main checkout changes what every later slot starts from. `operator init` writes the branch origin's HEAD points to, else the one the checkout is on. |
@@ -38,7 +38,7 @@ Where the runtime keeps jobs, waits, leases and claims.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `state.provider` | `file` or `ainoflow` | `file` | `file` keeps the state in a folder on this host; a manifest that names more than one host is refused with it. `ainoflow` shares the state between hosts and needs `AINOFLOW_API_KEY`. Left out while an Ainoflow key is in reach (the environment, `envKeys`, or a key named in `envFile`, `~/.config/operator/<project>.credentials`, `~/.config/operator/<project>.env` or the secrets file that one points to), the manifest is refused, so a project whose state is in Ainoflow names it. `operator run --dry-run` uses a file store of its own whatever this says. |
+| `state.provider` | `file` or `ainoflow` | required | `file` keeps the state in a folder on this host; a manifest that names more than one host is refused with it. `ainoflow` shares the state between hosts and needs `AINOFLOW_API_KEY`. A manifest without it is refused, so where the state lives is never a guess; `operator init` writes it. `operator run --dry-run` uses a file store of its own whatever this says. |
 | `state.namespace` | name | `op-<project>` | The namespace in the state backend. Hosts that run the same project share it. |
 | `state.dir` | path | `~/.local/state/operator/_state` (`$XDG_STATE_HOME/operator/_state`) | The `file` provider's folder. Every project of the user shares the default, each in its namespace, so a `shared` limit counts across them. |
 | `state.baseUrl` | URL | `https://api.ainoflow.io` | The Ainoflow API address. |
@@ -62,7 +62,7 @@ Where the runtime keeps jobs, waits, leases and claims.
 ## terminal
 
 `terminal` picks the program that holds every run with `placement: herdr` and the root sessions; one
-line switches a project, and a manifest without it keeps herdr. `operator init` writes the one
+line switches a project, and a manifest without it uses `hc`. `operator init` writes the one
 installed on the host, asks which when both are (offering `hc`), and takes `--terminal` to decide.
 
 - `herdr` - [herdr](https://herdr.dev), the terminal multiplexer: each run opens a tab in a herdr workspace.
@@ -98,7 +98,7 @@ poll.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `herdr.workspace` | string | none (the project with `terminal: hc`) | The herdr workspace for a `placement: herdr` run that holds no workspace pool member. A member's own `herdr` wins. With `terminal: hc`, the `operator.workspace` label instead. |
+| `herdr.workspace` | string | the project | The herdr workspace of the root sessions and of a `placement: herdr` run that holds no workspace pool member. A member's own `herdr` wins. With `terminal: hc`, the `operator.workspace` label instead. |
 
 ## Root sessions
 
@@ -109,7 +109,7 @@ event: a job that failed after its retries, a job queued past `stuckAfter`, or a
 `operator event`. The monitor is the operation `monitor` of the reserved workflow `root`, so its
 runs are ordinary jobs (`operator jobs`). Questions runs ask and the monitor's outcomes reach the
 communication session as notices once it has been idle for a minute. The design: [root sessions](root-sessions.md).
-`root` needs `herdr.workspace` (with `terminal: hc` the project's name is used when it is unset), and no workflow may be named `root`.
+No workflow may be named `root` once `root` is set.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -133,7 +133,7 @@ named working directories handed out one run at a time (Ainoflow Shield leases).
 | `shared` | boolean | `false` | Count the limit across every project on the Ainoflow account, for example one provider account several projects use. |
 | `perHost` | boolean | `false` | Count the limit on each host separately. At most one of `shared` and `perHost`. |
 | `workspaces` | list of member names, or mapping of member to spec | | The pool's members. A list gives each member the manifest's directory. |
-| `hold` | `subject` | none | Workspaces pools only. A member stays held for the subject of the run placed in it - across runs, idle time and daemon restarts - until a result names the subject in `endSubjects`, hands the slot to another subject with `slotSubject`, or `operator slot release` frees it. Turning it on has a one-time adoption step ([Slot holds](#slot-holds)). |
+| `hold` | `subject` | none | Workspaces pools only. A member stays held for the subject of the run placed in it - across runs, idle time and daemon restarts - until a result names the subject in `endSubjects`, hands the slot to another subject with `slotSubject`, or `operator slot release` frees it ([Slot holds](#slot-holds)). |
 
 A workspace member spec:
 
@@ -195,14 +195,11 @@ release time, after which every wait, queued job and tab recorded before it no l
 (a job pinned there still runs there when the member is free). A record written after the release holds
 it again. The command prints what it released and logs an INFO line.
 
-**Turning `hold: subject` on.** A declared member with neither a hold nor a release recorded is judged
+**A member with no record.** A declared member, as when `hold: subject` is first turned on, with neither a hold nor a release recorded is judged
 once from the retained job history: the subject of the newest run placed there (or the subject its
 result moved the slot to) holds it, unless a later result ended that subject, which leaves it free.
-When no run there is retained, what works in it is not known, and it stays held - `operator status`
-shows it held with an unknown subject - until a release. So after turning the option on, run
-`operator status`, and `operator slot release` each slot it lists held for unknown work that you know
-is free. A member judged once, released once, or used once is never judged from history again: later,
-a member with no hold is simply free.
+When no run there is retained, nothing ran there and it is free. A member judged once, released once,
+or used once is never judged from history again: later, a member with no hold is simply free.
 
 `operator status` shows each member's state (`free`, `running`, `held`, `unavailable`) and what
 holds it ([docs/status.md](status.md)).

@@ -17,8 +17,7 @@ import type { WaitRecord } from './waits.ts';
  * in a member records it, a result's `slotSubject` moves it to another subject, and it ends only when a
  * result names its subject in `endSubjects`, or `operator slot release` frees the member. A declared
  * member with no record at all is adopted once from the retained job history: the subject of the newest
- * run there, unless a later result ended it; with no run retained, what ran there is unknown, so the
- * member stays held until a release. In doubt the slot is held.
+ * run there, unless a later result ended it; with no run retained, nothing ran there and it is free.
  */
 export const SLOT_HOLDS_COLLECTION = 'slot-holds';
 /**
@@ -31,24 +30,23 @@ export const HOLD_REASONS_LIMIT = 10;
 /** The subjects a status entry's `heldBy` counts pins for, at most; `subjects` is the full number. */
 export const HOLD_GROUPS_LIMIT = 10;
 export const INPUT_HOLDS_LIMIT = 200;
-export const UNKNOWN_HOLD_REASON = 'no record of the last work in this slot';
 
-export type PinKind = 'wait' | 'queued' | 'tab' | 'hold' | 'unknown';
-/** One record that pins a member to a subject (`null`: not known); `at` is compared with a release. */
-export interface SlotPin { kind: PinKind; id: string; subject: string | null; at: string }
+export type PinKind = 'wait' | 'queued' | 'tab' | 'hold';
+/** One record that pins a member to a subject; `at` is compared with a release. */
+export interface SlotPin { kind: PinKind; id: string; subject: string; at: string }
 export interface SlotRelease { pool: string; member: string; at: string; by: string; checked?: true }
 /** A durable subject hold; `job` is the run that started it or moved it here. */
 export interface SubjectHold { pool: string; member: string; subject: string; since: string; by: string; job?: string }
 /** The pins of each pool's members: pool, then member. */
 export type SlotPins = Map<string, Map<string, SlotPin[]>>;
-/** `since` only on a `hold` reason; `reason` only on an `unknown` one. */
-export interface HoldReason { kind: PinKind; id: string; since?: string; reason?: string }
-export interface SlotHoldView { subject: string | null; reasons: HoldReason[] }
+/** `since` only on a `hold` reason. */
+export interface HoldReason { kind: PinKind; id: string; since?: string }
+export interface SlotHoldView { subject: string; reasons: HoldReason[] }
 /** How many pins of each kind one subject has on a member; a kind it has none of is left out. */
 export type HoldKindCounts = Partial<Record<PinKind, number>>;
 /** Every subject that pins a member, as counts only: `groups[0]` is the subject `SlotHoldView` names. */
 export interface SlotHeldByView { subjects: number; groups: { kinds: HoldKindCounts }[]; truncated: boolean }
-const PIN_KINDS: readonly PinKind[] = ['wait', 'queued', 'tab', 'hold', 'unknown'];
+const PIN_KINDS: readonly PinKind[] = ['wait', 'queued', 'tab', 'hold'];
 /** What adopting the members without a record found: holds rebuilt from history, and members found free. */
 export interface Adoption { holds: SubjectHold[]; free: { pool: string; member: string }[] }
 
@@ -75,11 +73,12 @@ export function hasHoldPool(manifest: Manifest): boolean {
 /**
  * The declared members of `hold: subject` pools with neither a hold nor a release record, judged from
  * the retained jobs: the newest run placed there holds it for its subject (or the subject its result
- * moved the slot to), unless a result finished since that run started ended that subject.
+ * moved the slot to), unless a result finished since that run started ended that subject. A member with
+ * no run retained is free: nothing ran there.
  */
-export function adopt(manifest: Manifest, records: { holds: SubjectHold[]; releases: SlotRelease[]; jobs: JobRecord[] }): Adoption & { unknown: { pool: string; member: string }[] } {
+export function adopt(manifest: Manifest, records: { holds: SubjectHold[]; releases: SlotRelease[]; jobs: JobRecord[] }): Adoption {
   const known = new Set([...records.holds, ...records.releases].map((record) => slotHoldKey(record.pool, record.member)));
-  const found: Adoption & { unknown: { pool: string; member: string }[] } = { holds: [], free: [], unknown: [] };
+  const found: Adoption = { holds: [], free: [] };
   for (const pool of manifest.pools.values()) {
     if (pool.kind !== 'workspaces' || pool.hold !== 'subject') continue;
     for (const { name: member } of pool.members) {
@@ -87,7 +86,7 @@ export function adopt(manifest: Manifest, records: { holds: SubjectHold[]; relea
       const runs = records.jobs.filter((job) => job.run?.slot?.pool === pool.name && job.run.slot.member === member && !job.run.slot.read)
         .sort((a, b) => (b.run?.startedAt ?? '').localeCompare(a.run?.startedAt ?? ''));
       const last = runs[0];
-      if (!last?.run) { found.unknown.push({ pool: pool.name, member }); continue; }
+      if (!last?.run) { found.free.push({ pool: pool.name, member }); continue; }
       const startedAt = last.run.startedAt;
       const subject = last.outcome?.slotSubject ?? last.subject;
       const ended = records.jobs.some((job) => job.outcome !== undefined && job.outcome.finishedAt >= startedAt && (job.outcome.endSubjects ?? []).includes(subject));
@@ -99,12 +98,12 @@ export function adopt(manifest: Manifest, records: { holds: SubjectHold[]; relea
 }
 
 /** The pins from the records as they stand, less those a release came after. */
-export function slotPins(manifest: Manifest, records: { waits: WaitRecord[]; queued: JobRecord[]; tabs: SubjectTab[]; releases: SlotRelease[]; holds?: SubjectHold[]; unknown?: { pool: string; member: string }[] }): SlotPins {
+export function slotPins(manifest: Manifest, records: { waits: WaitRecord[]; queued: JobRecord[]; tabs: SubjectTab[]; releases: SlotRelease[]; holds?: SubjectHold[] }): SlotPins {
   const released = new Map(records.releases.filter((release) => !release.checked).map((release) => [slotHoldKey(release.pool, release.member), Date.parse(release.at)]));
   const pins: SlotPins = new Map();
   const add = (pool: string | undefined, member: string | undefined, pin: SlotPin): void => {
     if (pool === undefined || member === undefined) return;
-    if (pin.kind !== 'unknown' && Date.parse(pin.at) <= (released.get(slotHoldKey(pool, member)) ?? -Infinity)) return;
+    if (Date.parse(pin.at) <= (released.get(slotHoldKey(pool, member)) ?? -Infinity)) return;
     let members = pins.get(pool);
     if (!members) { members = new Map(); pins.set(pool, members); }
     members.set(member, [...(members.get(member) ?? []), pin]);
@@ -121,7 +120,6 @@ export function slotPins(manifest: Manifest, records: { waits: WaitRecord[]; que
   for (const hold of records.holds ?? []) {
     if (manifest.pools.get(hold.pool)?.kind === 'workspaces') add(hold.pool, hold.member, { kind: 'hold', id: hold.job ?? hold.by, subject: hold.subject, at: hold.since });
   }
-  for (const { pool, member } of records.unknown ?? []) add(pool, member, { kind: 'unknown', id: slotHoldKey(pool, member), subject: null, at: '' });
   for (const members of pins.values()) for (const list of members.values()) list.sort((a, b) => a.at.localeCompare(b.at));
   return pins;
 }
@@ -145,16 +143,15 @@ export async function readSlotPins(manifest: Manifest, docs: DocStore, queued?: 
   const known = new Set([...holdRecords, ...releaseRecords].map((record) => slotHoldKey(record.pool, record.member)));
   const needsHistory = [...manifest.pools.values()].some((pool) => pool.kind === 'workspaces' && pool.hold === 'subject' && pool.members.some((member) => !known.has(slotHoldKey(pool.name, member.name))));
   const history = needsHistory ? allJobs ?? (await docs.list<JobRecord>('jobs')).map((item) => item.value) : [];
-  const adoption = needsHistory ? adopt(manifest, { holds: holdRecords, releases: releaseRecords, jobs: history }) : { holds: [], free: [], unknown: [] };
+  const adoption = needsHistory ? adopt(manifest, { holds: holdRecords, releases: releaseRecords, jobs: history }) : { holds: [], free: [] };
   const pins = slotPins(manifest, {
     waits: waits.map((item) => item.value),
     queued: queued ?? (allJobs ? allJobs.filter((job) => job.status === 'queued') : (jobs ?? []).map((item) => item.value)),
     tabs: tabs.map((item) => item.value),
     releases: releaseRecords,
     holds: [...holdRecords, ...adoption.holds],
-    unknown: adoption.unknown,
   });
-  return { pins, adoption: { holds: adoption.holds, free: adoption.free } };
+  return { pins, adoption };
 }
 
 /** Records what an adoption found, create-only, so a member is adopted once; answers what it wrote. */
@@ -171,7 +168,7 @@ async function markChecked(docs: DocStore, pool: string, member: string, by: str
   return (await docs.create(SLOT_RELEASES_COLLECTION, slotHoldKey(pool, member), marker)) === 'created';
 }
 
-/** Whether the member is held for a subject other than `subject`: a pin of any other, or unknown, subject holds it. */
+/** Whether the member is held for a subject other than `subject`: a pin of any other subject holds it. */
 export function heldFromSubject(pins: SlotPins | undefined, pool: string, member: string, subject: string | undefined): boolean {
   return (pins?.get(pool)?.get(member) ?? []).some((pin) => pin.subject !== subject);
 }
@@ -198,7 +195,7 @@ export function inputHolds(pins: SlotPins): { pool: string; member: string; subj
   const holds = [];
   for (const [pool, members] of pins) {
     for (const [member, list] of members) {
-      for (const pin of list) if (pin.kind === 'hold' && pin.subject !== null) holds.push({ pool, member, subject: pin.subject, since: pin.at });
+      for (const pin of list) if (pin.kind === 'hold') holds.push({ pool, member, subject: pin.subject, since: pin.at });
     }
   }
   return holds.slice(0, INPUT_HOLDS_LIMIT);
@@ -215,7 +212,6 @@ export function slotHold(pins: SlotPins, pool: string, member: string): SlotHold
       kind: pin.kind,
       id: pin.id,
       ...(pin.kind === 'hold' ? { since: pin.at } : {}),
-      ...(pin.kind === 'unknown' ? { reason: UNKNOWN_HOLD_REASON } : {}),
     })),
   };
 }
@@ -229,7 +225,7 @@ export function slotHeldBy(pins: SlotPins, pool: string, member: string): SlotHe
   const list = pins.get(pool)?.get(member) ?? [];
   if (list.length === 0) return null;
   // The pins are sorted oldest first, so the first subject met is the one `slotHold` names.
-  const bySubject = new Map<string | null, Map<PinKind, number>>();
+  const bySubject = new Map<string, Map<PinKind, number>>();
   for (const pin of list) {
     const counts = bySubject.get(pin.subject) ?? new Map<PinKind, number>();
     counts.set(pin.kind, (counts.get(pin.kind) ?? 0) + 1);

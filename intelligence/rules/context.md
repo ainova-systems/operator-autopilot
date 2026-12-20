@@ -40,7 +40,7 @@ src/
   engines.ts      argv for command / claude -p, or a claude session when attended / codex exec (resume per subject)
   herdr.ts        the herdr CLI calls: own tab, metadata, run, close, status, notification
   hc.ts           the same calls on Herdr Core (`hc`): a labelled terminal stands for tab and pane
-  terminal.ts     which of the two the manifest's `terminal` names (herdr when unset)
+  terminal.ts     which of the two the manifest's `terminal` names (hc when unset)
   pause.ts        the control/pause record the daemon reads before it starts anything
   claims.ts       compare-and-set leases on opaque subjects (reserved collection subject-claims)
   slot-holds.ts   which members hold a subject's unfinished work; subject holds and releases
@@ -76,7 +76,7 @@ fixtures/demo/    a complete example project used by tests and the live demo
   tab, or a `hold: subject` pool's subject hold) is never handed to another subject's job that names
   no member. Holds come from the runtime's own records - slot, subject and the runs in it - never from
   a project's process; they end with those records, a result's `endSubjects`, or `operator slot
-  release`. In doubt - a failed run, an unreadable state, a member with no record - the slot is held.
+  release`. In doubt - a failed run, an unreadable state - the slot is held; a member nothing ran in is free.
 - The file state driver is for tests and dry runs; a live daemon refuses it unless told explicitly.
 - Every Ainoflow feature the runtime relies on is checked through `/api/v1/capabilities` at start.
 

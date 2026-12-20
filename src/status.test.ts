@@ -49,7 +49,7 @@ test('a fresh project: every section, every workspace member free, a host withou
   const status = await buildStatus(p.manifest, p.backend.docs, { now: NOW, host: 'h1' });
   assert.deepEqual(Object.keys(status), SECTIONS);
   assert.equal(status.schema, 1);
-  assert.deepEqual(status.project, { name: 'demo', primary: null, hosts: [], state: 'file', terminal: 'herdr', version: status.project.version });
+  assert.deepEqual(status.project, { name: 'demo', primary: null, hosts: [], state: 'file', terminal: 'hc', version: status.project.version });
   // A manifest that names no hosts runs its slots on the one host the snapshot reports on.
   // No daemon reported, so its one slot is not available to run work.
   assert.deepEqual(status.slots, [{ pool: 'agent-slot', member: 'slot-a', host: 'h1', onDemand: false, manual: false, job: null, state: 'unavailable', held: null, heldBy: null }]);
