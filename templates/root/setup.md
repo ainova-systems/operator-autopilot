@@ -9,6 +9,30 @@ What init wrote (only what did not exist):
 - `operator/discover.mjs` - the starter discovery: every Markdown file in `tasks/` is a task;
 - `operator/root.md` - this project's instructions for the root sessions, still to be written.
 
+## How work is meant to run
+
+Read this before choosing any setting: the settings below only make sense against it.
+
+- **A task owns a slot and a conversation for its whole life.** A slot is where one task's work
+  lives - its branch, its build, its environment - from its first phase to its end, and with
+  `tabs: per-subject` its tab keeps one Claude session per phase that every later run continues.
+  The person can open that tab at any time - during review, days later - and ask the agent that
+  wrote the code why it did what it did. That is why the runtime places runs in terminals at all.
+- **Without it, history is lost.** With a tab per run (the default) and slots handed to the next
+  job, every run starts a new session that knows only what was written down - the branch, the plan,
+  the card, the pull request. Its reasoning, the options it dropped and what the person told it in
+  its tab are gone, and every later round reads the whole task again.
+- **Slots are cheap; running agents are not.** A slot nobody runs in costs disk only: its sessions
+  have ended. Memory, CPU and the account's usage limits are spent by runs, so the number of runs at
+  once is capped with a `limit` pool the operations also name (`pools: { active: { limit: 2,
+  slotTtl: <longest operation timeout> } }`, `limit: active` on each operation), never by having
+  few slots. Many slots and a small `limit` keep every task's history and the host's load bounded.
+- **So the usual setup** is a pool with `hold: subject` and enough slots for every task in progress
+  including those waiting on review, `tabs: per-subject` on every operation placed in a tab, a
+  `limit` pool for the runs at once, and discovery that ends each task's subject when it is over.
+  Choose a run-per-slot setup only when the person decides history does not matter here, and
+  record that decision and its cost in `operator/root.md`.
+
 ## Concepts
 
 The kinds and every key are in the Operator repository's docs/manifest.md > Operations; in short:
@@ -61,6 +85,9 @@ a closed card), and the person decides only what is theirs.
 - discovery reads the place tasks really live - the starter's `tasks/` folder, another folder, the
   forge's issues (GitHub, GitLab, Bitbucket), Jira, a board - and honours the root's directives
   (`operator state list directives`: `hold`, `priority`); it is tested;
+- the person chose how tasks hold slots and sessions (*How work is meant to run*): the usual setup, or
+  another one with its cost written in `operator/root.md`; the number of slots and the `limit` on
+  runs at once fit the host's disk and memory;
 - discovery ends every subject whose work is over - merged, closed, cancelled, done, whatever "over"
   means here - by returning it in `endSubjects`, each cycle, from the `slotHolds` in its input and
   the work it still sees; it is tested, and the dry run shows it;
