@@ -1,6 +1,9 @@
 import { stableId } from './jobs.ts';
 import type { Provider } from './provider-quota.ts';
 
+/** Herdr tabs a finished run could not close, or keeps open for a person; a tab never expires by itself. */
+export const TABS_COLLECTION = 'tabs';
+
 /** Per-subject terminal tabs, one per workflow, subject, operation and workspace member. */
 export const SUBJECT_TABS_COLLECTION = 'subject-tabs';
 

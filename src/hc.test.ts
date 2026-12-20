@@ -38,6 +38,21 @@ test('the hc adapter starts a kept shell terminal Herdr App shows, in the space 
   assert.deepEqual(await hc.createWorkspace?.('/repo', 'demo'), { tabId: 't7', paneId: 't7', workspaceId: 'demo' });
 });
 
+test('a job\'s terminal carries its project id, workflow and subject, a root session its project id, beside the labels it always had', async () => {
+  const calls: string[][] = [];
+  const exec: HcExec = async (args) => { calls.push(args); return args[0] === 'run' ? JSON.stringify({ address: 't7', state: 'live' }) : '{}'; };
+  const hc = createHc('demo', exec, async () => undefined);
+  const labelsOf = (args: string[] | undefined): string[] => (args ?? []).filter((_, index, all) => all[index - 1] === '--label');
+  await hc.createTab('demo', '/repo', 'item-1 op:work', { projectId: 'p0123456789abcdef', workflow: 'tasks', subject: 'item-1' });
+  assert.deepEqual(labelsOf(calls[0]).slice(2), ['operator.project=demo', 'operator.workspace=demo', 'operator.title=item-1 op:work', 'where=demo / item-1 op:work', 'operator.projectId=p0123456789abcdef', 'operator.workflow=tasks', 'operator.subject=item-1']);
+  await hc.createWorkspace?.('/repo', 'demo', { projectId: 'p0123456789abcdef' });
+  assert.deepEqual(labelsOf(calls[1]).slice(2), ['operator.project=demo', 'operator.workspace=demo', 'operator.title=demo', 'where=demo / demo', 'operator.projectId=p0123456789abcdef']);
+  await hc.createTab('demo', '/repo', 'discover', { projectId: 'p0123456789abcdef', workflow: 'tasks', subject: '' });
+  assert.ok(!labelsOf(calls[2]).some((label) => label.startsWith('operator.subject=')), 'an empty subject is left out');
+  await hc.setTags?.('t7', { subject: 'item-2' });
+  assert.deepEqual(calls.at(-1), ['label', 't7', 'operator.subject=item-2']);
+});
+
 test('a terminal reads in herdr\'s words: its own status, unknown when it reports none, error as blocked', async () => {
   assert.equal(hcStatus({ address: 't1', status: null }), 'unknown');
   assert.equal(hcStatus({ address: 't1', status: { state: 'working' } }), 'working');

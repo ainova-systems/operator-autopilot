@@ -32,13 +32,14 @@ import { baseInUse, validateProject } from './validate.ts';
 import { credentialsFileFor, ensureCredentialsFile, manifestName, preflight, scaffold, trustAdvice } from './init.ts';
 import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
 import { allStatusText, buildStatus, serviceProjects, statusText, type ProjectStatus } from './status.ts';
+import { allTasksText, buildTask, buildTasks, clearTasks, projectId, taskLimit, taskPhases, tasksText, taskText, TASK_PHASES, TASKS_COLLECTION, type ProjectTasks } from './tasks.ts';
 import { releaseSlot, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION } from './slot-holds.ts';
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
 import { WaitStore } from './waits.ts';
 import { RUNTIME_VERSION } from './version.ts';
 
 const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
-  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION]);
+  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION, TASKS_COLLECTION]);
 const PAUSE_POLL_MS = 5_000;
 const DEFAULT_CLAIM_TTL = '1h';
 
@@ -60,6 +61,12 @@ Commands:
   status                           A bounded snapshot of the project's health and work: slots, queue, what
                                    waits on a person, failures, cooldowns, hosts, run times (docs/status.md)
   status --all                     The same for every project with an operator@<project> service for this user
+  tasks                            The task list the project's discovery publishes, each task with what the runtime
+                                   runs for it: jobs, waits, slot, terminal, cooldown (docs/tasks.md)
+  tasks --all                      The same for every project with an operator@<project> service for this user
+  task <projectId> <id>            One task of a project on this host, with its description
+  tasks clear                      Forget the kept task list and its source; the next operation that publishes
+                                   becomes the source
   tabs                             List per-subject herdr tabs: subject, operation, member, tab and session
   activity [dir]                   What works in a directory on this host (default: the current one): its herdr
                                    panes and their status, its newest Claude sessions and the last message
@@ -80,7 +87,7 @@ Commands:
                                    Project state for scripts and skills (reserved: jobs, waits, threads, deliveries,
                                    tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue,
                                    extra-slots, slot-subjects, slot-holds, slot-releases, root-sessions, root-inbox, root-events, host-activity, host-health,
-                                   host-health-episodes)
+                                   host-health-episodes, tasks)
   claim <take|renew|release|show> [subject] --run <id> [--ttl 1h]
                                    A compare-and-set lease on an opaque subject; show without a subject lists live claims
   queue <add|list|get|take|update> [id]
@@ -99,7 +106,9 @@ Options:
   --terminal <t>        init: where watched runs open, hc (Herdr Core, the default) or herdr; an existing operator.yaml keeps its own
   --host <h>            slot add: the host whose slot it is (default: the primary)
   --hosts               activity: every host's health and running jobs
-  --all                 status: every project set up as a service for this user (~/.config/operator/*.env)
+  --all                 status, tasks: every project set up as a service for this user (~/.config/operator/*.env)
+  --limit <n>           tasks: at most this many tasks (default 200, at most 1000)
+  --phase <p,...>       tasks: only these phases: backlog, ready, in_progress, review, done, cancelled
   --status <s>          jobs: only this status
   --dry-run             run: start scripts, never agents, on a separate file state
   --allow-root          run: start even as root, where every agent could change the whole machine
@@ -146,6 +155,8 @@ const options = {
   hosts: { type: 'boolean' },
   all: { type: 'boolean' },
   status: { type: 'string' },
+  limit: { type: 'string' },
+  phase: { type: 'string' },
   'dry-run': { type: 'boolean' },
   'allow-root': { type: 'boolean' },
   describe: { type: 'boolean' },
@@ -353,17 +364,82 @@ async function commandStatus(values: Values): Promise<number> {
  * of the environment again before the next: a key never carries over to another project.
  */
 async function serviceStatusEntry(values: Values, found: { project: string; manifest?: string; error?: string }): Promise<ProjectStatus> {
+  return serviceEntry(values, found, (manifest) => buildStatus(manifest, openForCommand(manifest).docs, { host: thisHost() }));
+}
+
+/** One project of a command's --all, read by `read` with that project's own env file loaded for the read alone. */
+async function serviceEntry<T>(values: Values, found: { project: string; manifest?: string; error?: string }, read: (manifest: Manifest) => Promise<T>): Promise<T | { project: { name: string }; error: string }> {
   if (found.manifest === undefined) return { project: { name: found.project }, error: found.error ?? 'no manifest named' };
   if (!existsSync(found.manifest)) return { project: { name: found.project }, error: 'manifest not found: ' + found.manifest };
   const before = { ...process.env };
   try {
     const manifest = load({ ...values, manifest: found.manifest });
-    return await buildStatus(manifest, openForCommand(manifest).docs, { host: thisHost() });
+    return await read(manifest);
   } catch (error) {
     return { project: { name: found.project }, error: errorText(error) };
   } finally {
     for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
   }
+}
+
+/**
+ * The task list the project's source operation publishes (docs/tasks.md), read-only; with --all,
+ * every project with a service on this host, as status --all reads them. `tasks clear` forgets the
+ * list and its source.
+ */
+async function commandTasks(values: Values, rest: string[]): Promise<number> {
+  const [action, ...extra] = rest;
+  if (action === 'clear') {
+    if (values.all || extra.length > 0) throw new UsageError('usage: operator tasks clear [--manifest <path>]');
+    const manifest = load(values);
+    const cleared = await clearTasks(openForCommand(manifest).docs);
+    print(values, { cleared }, () => (cleared ? 'cleared the task list and its source; the next operation that publishes one becomes the source' : 'no task list was kept'));
+    return 0;
+  }
+  if (action !== undefined) throw new UsageError('usage: operator tasks [--json] [--limit <n>] [--phase <phase>,...] [--all]  |  operator tasks clear');
+  const limit = taskLimit(values.limit);
+  if (limit === undefined) throw new UsageError('--limit: expected a whole number from 1 to 1000');
+  const phases = taskPhases(values.phase);
+  if (phases === undefined) throw new UsageError('--phase: expected one or more of ' + TASK_PHASES.join(', ') + ', separated by commas');
+  const read = (manifest: Manifest) => buildTasks(manifest, openForCommand(manifest).docs, { host: thisHost(), limit, phases });
+  if (!values.all) {
+    const list = await read(load(values));
+    print(values, list, () => tasksText(list));
+    return 0;
+  }
+  if (values.manifest !== undefined) throw new UsageError('tasks --all reads the manifest each service names; drop --manifest');
+  const entries: ProjectTasks[] = [];
+  for (const found of serviceProjects(homedir())) entries.push(await serviceEntry(values, found, read));
+  print(values, entries, () => allTasksText(entries));
+  return 0;
+}
+
+/**
+ * One task of the project with this id among the projects on this host: the manifest this command
+ * would read, and every project with a service here. Exits 1, with `{"error": ...}` under --json,
+ * when no project has the id or its list has no such task.
+ */
+async function commandTask(values: Values, rest: string[]): Promise<number> {
+  const [wanted, id] = rest;
+  if (!wanted || !id || rest.length > 2) throw new UsageError('usage: operator task <projectId> <id> [--json]');
+  const fail = (message: string): number => {
+    if (values.json) process.stdout.write(`${JSON.stringify({ error: message }, null, 2)}\n`);
+    else process.stderr.write(`error: ${message}\n`);
+    return 1;
+  };
+  const here = thisHost();
+  const local = manifestPath(values.manifest);
+  const candidates = [...new Set([...(existsSync(local) ? [local] : []), ...serviceProjects(homedir()).flatMap((found) => (found.manifest ? [found.manifest] : []))])];
+  // Only the state settings decide the id, so no env file is loaded until the project is found.
+  const path = candidates.find((candidate) => {
+    try { return projectId(loadManifest(candidate).manifest.state, here) === wanted; } catch { return false; }
+  });
+  if (path === undefined) return fail(`no project on this host has the id ${wanted}`);
+  const detail = await serviceEntry(values, { project: wanted, manifest: path }, (manifest) => buildTask(manifest, openForCommand(manifest).docs, id, { host: here }));
+  if (detail === undefined) return fail(`project ${wanted} lists no task ${id}`);
+  if ('error' in detail) return fail(detail.error);
+  print(values, detail, () => taskText(detail));
+  return 0;
 }
 
 /** What works in a directory on this host: no manifest, no state - read where the directory is. */
@@ -853,6 +929,8 @@ export async function main(argv: string[]): Promise<number> {
       case 'job': return await commandJobs(values, rest, true);
       case 'waits': return await commandWaits(values);
       case 'status': return await commandStatus(values);
+      case 'tasks': return await commandTasks(values, rest);
+      case 'task': return await commandTask(values, rest);
       case 'tabs': return await commandTabs(values);
       case 'activity': return await commandActivity(values, rest);
       case 'pause': return await commandPause(values);

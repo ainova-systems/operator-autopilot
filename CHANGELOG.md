@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- A discovery result may publish the project's task list (`tasks`, `tasksComplete`): `operator tasks`, `operator task <projectId> <id>` and `operator tasks clear` show it with each task's runs, waits, slot, terminal and cooldown (docs/tasks.md); the list is kept once in the state, written only when it changes, and taken out of the run's result file once applied, and `terminal: hc` labels each job's terminal with its project id, workflow and subject.
 - `operator init` gives each slot a terminal space of its own, named after its worktree folder, instead of placing every slot's tabs in the project's space beside the root; the setup task names this as a choice.
 
 ## [0.22.0] - 2026-12-20

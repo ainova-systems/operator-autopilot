@@ -155,7 +155,10 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   list of strings (a map as `key: value` entries, other values as JSON), and `next` written as one
   request is read as the list it means. In a `hold: subject` pool a result may name `slotSubject`,
   the subject that takes the run's slot over, and the input file carries the project's subject holds as
-  `slotHolds` ([Slot holds](docs/manifest.md#slot-holds)). Exit 0 without a valid result is a failure.
+  `slotHolds` ([Slot holds](docs/manifest.md#slot-holds)). Optional `tasks` and `tasksComplete`
+  publish the project's task list, which `operator tasks` shows with what the runtime runs for each
+  task ([docs/tasks.md](docs/tasks.md)); a list the runtime refuses never fails the run, and once
+  applied the list is taken out of the run's result file. Exit 0 without a valid result is a failure.
 - **Dedupe, not exactly-once.** A job's id is derived from (workflow, operation, subject, trigger
   id); the same trigger twice is one job. A `next` request may carry a `key`: requests with the
   same operation, subject and key are one job while its record is kept, so a discovery that runs
@@ -552,6 +555,7 @@ operator activity --hosts                       # every host's running jobs, as 
 operator trigger <workflow> <name> --subject pr-7 --key q-1 --input '{"answer":"yes"}'
 operator jobs [--status queued]  |  operator job <id>  |  operator waits  |  operator tabs [--json]
 operator status [--json]  |  operator status --all [--json]   # a bounded snapshot of health and work (docs/status.md)
+operator tasks [--json] [--limit n] [--phase p,...] [--all]  |  operator task <projectId> <id>  |  operator tasks clear   # the task list (docs/tasks.md)
 operator activity [dir] [--json]                 # what works in a directory on this host: panes, sessions, last message
 operator state get|put|list|delete <collection> [key]   # project state for scripts and skills
 operator claim take|renew|release <subject> --run <id> [--ttl 1h]  |  operator claim show [subject]

@@ -56,6 +56,14 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
 - **`tabs: per-subject`** keeps one session per subject - a pull request, a task - across its
   phases, so each later run continues the conversation the person already had with it.
 - **The result file** is the only proof that a run ended: the runtime collects it, never the screen.
+- **Task list (optional).** Discovery may add `tasks` (the cards: `id`, `title`, `phase` - one of
+  `backlog`, `ready`, `in_progress`, `review`, `done`, `cancelled` - and optionally `stage`,
+  `needsOwner`, `why`, `next`, `links`, `description`, and the `subjects` - `{workflow, subject}`
+  pairs - its runs use) and `tasksComplete` to its result. The runtime keeps the last valid list
+  and `operator tasks` (and Herdr's task board) shows each card with the runs, waits, slot and
+  terminal of its subjects. Only the first operation that publishes is read; at most 1000 tasks and
+  1 MiB; a refused list never fails the run. Without it there is no task board: the person sees runs
+  and slots, never which task they belong to. Every field is in the Operator repository's docs/tasks.md.
 - **Subjects.** A subject is one piece of work - a task, a pull request. It starts with the first run
   that names it and ends only when a result names it in `endSubjects`: that closes its per-subject
   tabs, ends its waits, frees its slot hold and cancels its queued jobs in hold pools. Required: the
