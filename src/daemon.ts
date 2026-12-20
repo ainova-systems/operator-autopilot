@@ -21,7 +21,7 @@ import { errorText, type Logger } from './log.ts';
 import { hostname } from 'node:os';
 import { declaredHosts, isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type OperationSpec, type WorkspaceMember } from './manifest.ts';
 import { lastAssistantMessage } from './activity.ts';
-import { droppedDetail, ENDED_SUBJECT, keyOf, NOTE_PENDING_MS, noteLine, NoteStore, parseNotes, type NoteRecord } from './notes.ts';
+import { droppedDetail, keyOf, NOTE_LIMITS, NOTE_PENDING_MS, noteLine, NoteStore, parseNotes, type NoteRecord } from './notes.ts';
 import { claudeSessionPath } from './claude-session.ts';
 import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent, waitNotice } from './root.ts';
 import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot, type ExtraSlot } from './slots.ts';
@@ -1287,7 +1287,7 @@ export class Daemon {
       this.log.warn('could not read the notes of the run\'s subject; it starts without them and a later run takes them', { job: job.id, error: errorText(error) });
       return [] as NoteRecord[];
     });
-    const prepared = await prepareRun(this.manifest, job, op, { cwd, dryRun: this.dryRun, attended, ...(slotHolds ? { slotHolds } : {}), ...(notes.length > 0 ? { notes: notes.map((note) => ({ id: note.id, text: note.text, createdAt: note.createdAt })) } : {}), ...(threadId ? { threadId } : {}), ...(member ? { member } : {}), ...(session ? { session } : {}), ...(retained ? { retain: true } : {}), host: this.host });
+    const prepared = await prepareRun(this.manifest, job, op, { cwd, dryRun: this.dryRun, attended, ...(slotHolds ? { slotHolds } : {}), ...(notes.length > 0 ? { notes: notes.map((note) => ({ id: note.id, text: note.text ?? '', createdAt: note.createdAt })) } : {}), ...(threadId ? { threadId } : {}), ...(member ? { member } : {}), ...(session ? { session } : {}), ...(retained ? { retain: true } : {}), host: this.host });
     pending.runDir = prepared.runDir;
     const run = pending;
     await this.ensureLeader();
@@ -1936,6 +1936,7 @@ export class Daemon {
     // Like the requests and the wait above, written before the job ends: a crash or a failed write
     // here leaves the job running, and the next poll finishes it again with the same once-only keys.
     if (!retry) await this.afterEnd(job, result.status, result.message ?? result.failure?.reason);
+    if (!retry) await this.settleNotes(job);
     await this.releaseRun(job.id, run, result.status === 'noop' ? 0 : op?.keepTabMs ?? 0);
     if (result.endSubjects) {
       try { await this.endSubjects(job, result.endSubjects); } catch (error) { this.log.warn('closing the tabs of ended subjects failed; a later result naming them retries', { job: job.id, error: errorText(error) }); }
@@ -2025,17 +2026,25 @@ export class Daemon {
     return dropped;
   }
 
-  /** A subject a result ended takes no more notes: its pending ones are dropped, unless the same result starts it again. */
+  /**
+   * A subject a result ended takes no more notes: its pending ones are dropped and its tombstones
+   * expire a retention later, unless the same result starts it again.
+   */
   private async dropEndedNotes(job: JobRecord, result: OperationResult): Promise<void> {
     const restarted = new Set(result.next.map((request) => request.subject));
     for (const subject of result.endSubjects ?? []) {
       if (restarted.has(subject)) continue;
       try {
-        for (const note of await this.notes.pending({ workflow: job.workflow, subject })) await this.notes.drop(note, ENDED_SUBJECT);
+        await this.notes.endSubject(job.workflow, subject);
       } catch (error) {
         this.log.warn('could not drop the notes of an ended subject; a later poll drops them when they expire', { job: job.id, subject, error: errorText(error) });
       }
     }
+  }
+
+  /** A job that ends for good keeps no note's text: the notes handed in its input become tombstones. */
+  private async settleNotes(job: JobRecord): Promise<void> {
+    await this.notes.settleJob(job).catch((error: unknown) => this.log.warn('could not take the text out of the notes an ended job read; a later return of their ids does', { job: job.id, error: errorText(error) }));
   }
 
   /** Marks the notes a run's input carried as delivered to it, once the run started. */
@@ -2102,11 +2111,13 @@ export class Daemon {
       this.log.debug('notes wait for their session\'s pane to read working or idle', { job: job.id, pane: paneId, status, notes: notes.length });
       return;
     }
-    for (const note of notes) {
+    // At most ten a poll, oldest first: the rest wait for the next poll.
+    for (const note of notes.slice(0, NOTE_LIMITS.typed)) {
+      if (note.text === undefined) continue;
       // Marked before it is typed, so a crash in between never types it twice.
       if (!(await this.notes.deliver(note, 'typed', job.id))) continue;
       try {
-        await this.herdr.runInPane(paneId, noteLine(note));
+        await this.herdr.runInPane(paneId, noteLine({ id: note.id, text: note.text }));
       } catch (error) {
         await this.notes.undeliver(note, 'typed', job.id).catch(() => undefined);
         // The terminal's error carries the typed line, so only its code is logged: the text never is.
@@ -2188,6 +2199,7 @@ export class Daemon {
     const giveUp = interruptions >= MAX_INTERRUPTIONS;
     if (giveUp) await this.afterEnd(job, 'failed', `interrupted ${interruptions} times; last: ${reason}`);
     if (giveUp) await this.publishTasks(job, true, undefined);
+    if (giveUp) await this.settleNotes(job);
     if (job.run) await this.releaseRun(job.id, job.run);
     await this.jobs.update(job.id, (current) => {
       if (current.status !== 'running' || current.attempt !== job.attempt) return undefined;

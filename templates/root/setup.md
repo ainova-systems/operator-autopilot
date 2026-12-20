@@ -71,7 +71,8 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
 - **Notes (optional).** Discovery may add `notes` to its result: a person's comments about a task,
   each `{id, workflow, subject, text}` (id up to 200 characters, text up to 2000, at most 100 per
   result), returned every cycle with a stable id such as the comment's own - the same id is stored
-  once. The runtime types a note into the subject's live interactive session, else hands it in the
+  and delivered once for as long as its subject lives, provided discovery returns it at least once
+  in 180 days (an id unseen that long is forgotten). The runtime types a note into the subject's live interactive session, else hands it in the
   input of the subject's next run as `notes`; the skills a run uses should read that field.
   `workflows.<name>.notes.start` optionally names an operation a note starts on a subject that waits
   on a question with no run; that run's input has `trigger.kind: note` and the notes in `notes`. A note never answers a question - that is still `operator trigger`.

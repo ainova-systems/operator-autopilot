@@ -15,11 +15,20 @@ import type { WaitRecord } from './waits.ts';
 export const NOTES_COLLECTION = 'notes';
 
 /** Every limit docs/notes.md names. Texts are counted in characters. */
-export const NOTE_LIMITS = { perResult: 100, id: 200, text: 2000, input: 100, droppedShown: 5 } as const;
+export const NOTE_LIMITS = { perResult: 100, id: 200, text: 2000, input: 100, typed: 10, droppedShown: 5 } as const;
 
 /** A note no run has taken this long after it arrived is dropped: a pending note is never kept forever. */
 export const NOTE_PENDING_MS = 7 * 86_400_000;
 const DAY_MS = 86_400_000;
+
+/**
+ * A delivered or dropped note is a tombstone: its id, state, deliveries and reason, never its text.
+ * It is kept this long after its id was last returned (or its record last changed), so a note a
+ * discovery returns every cycle stays one note for as long as its subject lives.
+ */
+export const NOTE_TOMBSTONE_MS = 180 * DAY_MS;
+/** A known note returned again refreshes its `lastSeen` at most this often, so a repeating discovery is not a write per note per cycle. */
+export const NOTE_SEEN_REFRESH_MS = DAY_MS;
 
 export interface NoteRequest { id: string; workflow: string; subject: string; text: string }
 
@@ -35,7 +44,11 @@ export interface NoteRecord {
   id: string;
   workflow: string;
   subject: string;
-  text: string;
+  /**
+   * What the person wrote; only while a run may still read it: a pending note, or one handed in the
+   * input of a job that may retry. A tombstone has none.
+   */
+  text?: string;
   createdAt: string;
   /** The note's place in the list that brought it, so notes stored in the same millisecond keep their order. */
   order: number;
@@ -48,6 +61,10 @@ export interface NoteRecord {
   droppedAt?: string;
   /** Set on a dropped note until a daemon has raised its notice. */
   announce?: 'due';
+  /** The last time a result or `operator note` returned the id (refreshed at most once a day). */
+  lastSeen?: string;
+  /** When a result ended the note's subject (`endSubjects`): the tombstone expires a retention later. */
+  endedAt?: string;
   updatedAt: string;
 }
 
@@ -76,7 +93,7 @@ export function noteOrder(a: NoteRecord, b: NoteRecord): number {
 }
 
 /** The line typed into a live session: the id, then the text on one line. */
-export function noteLine(note: Pick<NoteRecord, 'id' | 'text'>): string {
+export function noteLine(note: { id: string; text: string }): string {
   return '[operator note ' + note.id + '] ' + note.text.replace(CONTROL_ALL, ' ').replace(/\s+/g, ' ').trim();
 }
 
@@ -109,13 +126,20 @@ export function droppedDetail(dropped: string[]): string {
   return dropped.length + ' note(s) dropped: ' + dropped.slice(0, shown).join('; ') + (dropped.length > shown ? '; and ' + (dropped.length - shown) + ' more' : '');
 }
 
-/** How long a note record is kept: a pending one past its seven days, the others as the runtime keeps jobs. */
-function ttlFor(state: NoteState, retention: Manifest['runtime']['retentionMs']): number {
-  switch (state) {
-    case 'pending': return Math.max(retention.waiting, NOTE_PENDING_MS + DAY_MS);
-    case 'delivered': return retention.done;
-    case 'dropped': return retention.failed;
-  }
+/**
+ * How long a note record is kept from this write: a pending one past its seven days; a tombstone of a
+ * subject a result ended, `runtime.retention.done` after that end; any other tombstone 180 days.
+ */
+function ttlFor(note: Pick<NoteRecord, 'state' | 'endedAt'>, retention: Manifest['runtime']['retentionMs'], now = Date.now()): number {
+  if (note.state === 'pending') return Math.max(retention.waiting, NOTE_PENDING_MS + DAY_MS);
+  if (note.endedAt !== undefined) return Math.max(1_000, Date.parse(note.endedAt) + retention.done - now);
+  return NOTE_TOMBSTONE_MS;
+}
+
+/** A tombstone no longer needs its text once no job it was handed to in an input can retry. */
+function tombstone(note: NoteRecord): NoteRecord {
+  delete note.text;
+  return note;
 }
 
 /**
@@ -192,29 +216,65 @@ export class NoteStore {
     const applied: NoteApplied[] = [];
     for (const [order, request] of requests.entries()) {
       const key = keyOf(request);
+      const bookOf = async (workflow: string): Promise<SubjectBook> => {
+        const read = books.get(workflow) ?? await readBook(this.docs, workflow);
+        books.set(workflow, read);
+        return read;
+      };
       const known = await this.get(key);
-      if (known) { applied.push({ note: known, outcome: 'known' }); continue; }
+      if (known) { applied.push({ note: (await this.seen(key, known, now, bookOf)) ?? known, outcome: 'known' }); continue; }
       const started = context.starts?.workflow === request.workflow && context.starts.subjects.includes(request.subject);
-      let book = books.get(request.workflow);
-      if (!book && !started) { book = await readBook(this.docs, request.workflow); books.set(request.workflow, book); }
+      const book = started ? undefined : await bookOf(request.workflow);
       const standing: SubjectStanding = started ? 'known' : book?.standing(request.subject) ?? 'unknown';
+      const endedAt = standing === 'ended' ? book?.lastEnd.get(request.subject) : undefined;
       const note: NoteRecord = {
         id: request.id,
         workflow: request.workflow,
         subject: request.subject,
-        text: request.text,
+        ...(standing === 'known' ? { text: request.text } : {}),
         createdAt: now,
         order,
         by: context.by,
         state: standing === 'known' ? 'pending' : 'dropped',
         deliveries: [],
+        lastSeen: now,
         updatedAt: now,
         ...(standing === 'known' ? {} : { reason: standing === 'ended' ? ENDED_SUBJECT : UNKNOWN_SUBJECT, droppedAt: now, announce: 'due' as const }),
+        ...(endedAt !== undefined ? { endedAt } : {}),
       };
-      if ((await this.docs.create(NOTES_COLLECTION, key, note, ttlFor(note.state, this.retention))) === 'created') applied.push({ note, outcome: 'stored' });
+      if ((await this.docs.create(NOTES_COLLECTION, key, note, ttlFor(note, this.retention))) === 'created') applied.push({ note, outcome: 'stored' });
       else applied.push({ note: (await this.get(key)) ?? note, outcome: 'known' });
     }
     return applied;
+  }
+
+  /**
+   * A known note returned again: once a day its `lastSeen` is refreshed, which restarts a tombstone's
+   * 180 days, and a subject started again after it ended takes its tombstones back from the shorter
+   * expiry. A delivered note whose text no job can still read loses it here too. Undefined when
+   * nothing needed writing.
+   */
+  private async seen(key: string, known: NoteRecord, now: string, bookOf: (workflow: string) => Promise<SubjectBook>): Promise<NoteRecord | undefined> {
+    const stale = known.lastSeen === undefined || Date.parse(now) - Date.parse(known.lastSeen) >= NOTE_SEEN_REFRESH_MS;
+    const strip = known.state !== 'pending' && known.text !== undefined && (await this.settled(known));
+    if (!stale && !strip) return undefined;
+    const live = stale && known.endedAt !== undefined && (await bookOf(known.workflow)).standing(known.subject) === 'known';
+    return this.update(key, (current) => {
+      if (stale) current.lastSeen = now;
+      if (live) delete current.endedAt;
+      if (strip && current.state !== 'pending') tombstone(current);
+      return current;
+    });
+  }
+
+  /** True when no job the note was handed to in an input can run again: each is gone or ended. */
+  private async settled(note: NoteRecord): Promise<boolean> {
+    for (const delivery of note.deliveries) {
+      if (delivery.how === 'typed') continue;
+      const job = (await this.docs.get<JobRecord>('jobs', delivery.job))?.value;
+      if (job && (job.status === 'queued' || job.status === 'running')) return false;
+    }
+    return true;
   }
 
   /** Read-modify-write with compare-and-swap, as JobStore.update; undefined leaves the note as it is. */
@@ -225,7 +285,7 @@ export class NoteStore {
       const next = mutate(structuredClone(current.value));
       if (!next) return undefined;
       next.updatedAt = new Date().toISOString();
-      if ((await this.docs.replace(NOTES_COLLECTION, key, next, { etag: current.etag, ttlMs: ttlFor(next.state, this.retention), missingIsConflict: true })) === 'written') return next;
+      if ((await this.docs.replace(NOTES_COLLECTION, key, next, { etag: current.etag, ttlMs: ttlFor(next, this.retention), missingIsConflict: true })) === 'written') return next;
     }
     throw new OperatorError('STATE_CONTENTION', 'note ' + key + ' kept changing under eight consecutive updates');
   }
@@ -249,29 +309,70 @@ export class NoteStore {
    */
   async forRun(job: Pick<JobRecord, 'id' | 'workflow' | 'subject'>): Promise<NoteRecord[]> {
     return (await this.ofSubject(job.workflow, job.subject))
-      .filter((note) => note.state === 'pending' || (note.state === 'delivered' && note.deliveries.some((delivery) => delivery.job === job.id && delivery.how !== 'typed')))
+      .filter((note) => note.text !== undefined && (note.state === 'pending' || (note.state === 'delivered' && note.deliveries.some((delivery) => delivery.job === job.id && delivery.how !== 'typed'))))
       .slice(0, NOTE_LIMITS.input);
   }
 
-  /** Marks a pending note delivered; undefined when it was no longer pending. */
+  /**
+   * Marks a pending note delivered; undefined when it was no longer pending. A typed note becomes a
+   * tombstone at once; one handed in an input keeps its text until that job ends (`settleJob`), so a
+   * retry of the job reads it again.
+   */
   deliver(note: NoteRecord, how: NoteHow, job: string, now = new Date()): Promise<NoteRecord | undefined> {
     return this.update(keyOf(note), (current) => {
       if (current.state !== 'pending') return undefined;
       current.state = 'delivered';
       current.deliveries.push({ how, job, at: now.toISOString() });
-      return current;
+      return how === 'typed' ? tombstone(current) : current;
     });
   }
 
-  /** Takes back a delivery that did not happen, e.g. a line the terminal refused, so a later poll tries again. */
+  /**
+   * Takes back a delivery that did not happen, e.g. a line the terminal refused, so a later poll tries
+   * again; `note` is the caller's copy, whose text the pending note gets back.
+   */
   undeliver(note: NoteRecord, how: NoteHow, job: string): Promise<NoteRecord | undefined> {
     return this.update(keyOf(note), (current) => {
       const last = current.deliveries.at(-1);
       if (current.state !== 'delivered' || last?.how !== how || last.job !== job) return undefined;
       current.deliveries.pop();
       current.state = current.deliveries.length > 0 ? 'delivered' : 'pending';
+      if (current.state === 'pending' && current.text === undefined && note.text !== undefined) current.text = note.text;
       return current;
     });
+  }
+
+  /** A job that will not run again: the notes handed in its input become tombstones. */
+  async settleJob(job: Pick<JobRecord, 'id' | 'workflow' | 'subject'>): Promise<void> {
+    for (const note of await this.ofSubject(job.workflow, job.subject)) {
+      if (note.state !== 'delivered' || note.text === undefined || !note.deliveries.some((delivery) => delivery.job === job.id)) continue;
+      await this.update(keyOf(note), (current) => (current.state === 'delivered' && current.text !== undefined ? tombstone(current) : undefined));
+    }
+  }
+
+  /**
+   * A result ended the subject (`endSubjects`): its pending notes are dropped, and every note of it,
+   * tombstones included, expires `runtime.retention.done` after the end. Answers how many it dropped.
+   */
+  async endSubject(workflow: string, subject: string, now = new Date()): Promise<number> {
+    let dropped = 0;
+    for (const note of await this.ofSubject(workflow, subject)) {
+      let drops = false;
+      await this.update(keyOf(note), (current) => {
+        drops = current.state === 'pending';
+        if (drops) {
+          current.state = 'dropped';
+          current.reason = ENDED_SUBJECT;
+          current.droppedAt = now.toISOString();
+          current.announce = 'due';
+          tombstone(current);
+        }
+        current.endedAt = now.toISOString();
+        return current;
+      });
+      if (drops) dropped += 1;
+    }
+    return dropped;
   }
 
   /** Drops a pending note with its reason; its notice is due. Undefined when it was no longer pending. */
@@ -282,7 +383,7 @@ export class NoteStore {
       current.reason = reason;
       current.droppedAt = now.toISOString();
       current.announce = 'due';
-      return current;
+      return tombstone(current);
     });
   }
 

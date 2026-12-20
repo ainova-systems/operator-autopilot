@@ -145,6 +145,26 @@ test('a note whose typing fails is retried by a later poll, and the terminal err
   await release(p, daemon, session, 'item-9');
 });
 
+test('at most ten notes are typed into one session per poll, oldest first; the rest wait for the next poll', async () => {
+  const p = await project();
+  const typed: string[] = [];
+  let status = 'blocked';
+  const daemon = p.daemon({ herdr: notesHerdr(typed, () => status) });
+  await daemon.acquireLeader();
+  const session = await startSession(daemon, 'item-5');
+  await publish(daemon, { notes: Array.from({ length: 12 }, (_, index) => note('c-' + index, 'item-5', 'Point ' + index + '.')) });
+  await daemon.poll();
+  assert.deepEqual(typed, [], 'a blocked pane gets none');
+  status = 'working';
+  await daemon.poll();
+  assert.deepEqual(typed, Array.from({ length: 10 }, (_, index) => '[operator note c-' + index + '] Point ' + index + '.'));
+  assert.deepEqual((await stored(p)).filter((one) => one.state === 'pending').map((one) => one.id).sort(), ['c-10', 'c-11']);
+  await daemon.poll();
+  assert.deepEqual(typed.slice(10), ['[operator note c-10] Point 10.', '[operator note c-11] Point 11.']);
+  assert.ok((await stored(p)).every((one) => one.state === 'delivered' && one.text === undefined), 'a typed note keeps no text');
+  await release(p, daemon, session, 'item-5');
+});
+
 test('AC2: the same note id returned in ten discovery cycles and once more after a restart is stored once and delivered once', async () => {
   const p = await project();
   const typed: string[] = [];

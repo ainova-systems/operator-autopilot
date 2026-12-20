@@ -40,8 +40,9 @@ rest of the result apply as they would without it. A runtime older than notes ig
 
 Because a note's id is its dedupe key, a discovery returns the same comments every cycle without
 harm: the first result stores a note, every later one finds it known. A note stays one note across
-daemon restarts. To say something new, send a new id; an edited comment with the same id is not read
-again.
+daemon restarts and for as long as its subject lives, however long that is ([State](#state) says how
+long its record is kept). To say something new, send a new id; an edited comment with the same id is
+not read again.
 
 ## Who may get a note
 
@@ -61,8 +62,9 @@ and reason, never its text.
 
 The daemon looks at the pending notes on every poll, per subject, oldest first:
 
-1. **A live interactive run of the subject** (`kind: interactive`, running in a terminal): each note
-   is typed into its session as one line, `[operator note <id>] <text>`, with every run of whitespace
+1. **A live interactive run of the subject** (`kind: interactive`, running in a terminal): at most 10
+   notes a poll, oldest first, the rest waiting for the next poll; each note is typed into its session
+   as one line, `[operator note <id>] <text>`, with every run of whitespace
    in the text made one space. It is typed when the pane reports `working`, `idle` or `done` -
    Claude Code takes input while it works and reads it at its next step - and never while the pane
    reports `blocked`, `unknown` or gives no answer: the note waits for a later poll. A session that has
@@ -106,9 +108,25 @@ newest dropped notes ([status.md](status.md)).
 
 Notes live in the reserved state collection `notes`, one record per note under a key derived from its
 workflow, subject and id, written create-only: `id`, `workflow`, `subject`, `text`, `createdAt`,
-`state` (`pending`, `delivered` or `dropped`), `deliveries` (`{ how, job, at }`) and `reason`. A
-delivered note is kept as long as `runtime.retention.done` keeps done jobs, a dropped one as long as
-`runtime.retention.failed`. `operator state` reads the collection and never writes it.
+`state` (`pending`, `delivered` or `dropped`), `deliveries` (`{ how, job, at }`), `reason`,
+`lastSeen` and `endedAt`. `operator state` reads the collection and never writes it.
+
+A delivered or dropped note becomes a **tombstone**: the same record under the same key, keeping its
+id, state, deliveries and reason, without its text. A note typed into a session or dropped is a
+tombstone at once; one handed in a run's input keeps its text until that job ends without a retry
+left, so a retry reads it again. The record is kept by one rule:
+
+- A pending note expires 7 days after it arrived (dropped, with its notice) - see above.
+- A tombstone expires 180 days after the later of its last change and `lastSeen`, the last time a
+  result or `operator note` returned its id. A known id returned again refreshes `lastSeen` at most
+  once a day, so a note a discovery returns at least once in 180 days - every cycle, normally - is
+  never stored again and never delivered twice while its subject lives.
+- Once a result ends the subject (`endSubjects`), each of its notes records `endedAt` and expires
+  `runtime.retention.done` after that end, whatever its state; a subject started again takes its
+  tombstones back to the 180-day rule the next time their ids return.
+
+So the collection holds at most the notes of live subjects returned within 180 days, plus those of
+subjects ended within the retention. An id returned again after its tombstone expired is a new note.
 
 ## What a note is not
 
