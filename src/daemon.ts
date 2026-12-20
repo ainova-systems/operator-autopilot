@@ -21,6 +21,7 @@ import { errorText, type Logger } from './log.ts';
 import { hostname } from 'node:os';
 import { declaredHosts, isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type OperationSpec, type WorkspaceMember } from './manifest.ts';
 import { lastAssistantMessage } from './activity.ts';
+import { droppedDetail, keyOf, NOTE_LIMITS, NOTE_PENDING_MS, noteLine, NoteStore, parseNotes, type NoteRecord } from './notes.ts';
 import { claudeSessionPath } from './claude-session.ts';
 import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent, waitNotice } from './root.ts';
 import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot, type ExtraSlot } from './slots.ts';
@@ -138,6 +139,7 @@ export class Daemon {
   private legacyLeaderLogged = false;
   readonly jobs: JobStore;
   readonly waits: WaitStore;
+  readonly notes: NoteStore;
   readonly pools: Pools;
   /** Number of runs this process started; tests use it to prove nothing launched twice. */
   launches = 0;
@@ -224,6 +226,7 @@ export class Daemon {
     this.hostScope = namesHosts(this.manifest) ? this.host : undefined;
     this.jobs = new JobStore(this.backend.docs, this.manifest.runtime.retentionMs);
     this.waits = new WaitStore(this.backend.docs);
+    this.notes = new NoteStore(this.backend.docs, this.manifest.runtime.retentionMs);
     this.pools = new Pools(this.manifest, this.backend, this.log, { notify: async (title, body) => { await this.alert(stableId('l', title, body), title, body); }, stopping: () => this.stopped, host: this.host });
   }
 
@@ -523,6 +526,7 @@ export class Daemon {
         try { await this.dispatch(job, now); } catch (error) { this.log.error('starting a queued job failed', { job: job.id, error: errorText(error) }); }
       }
     }
+    await this.notesPass(now).catch((error: unknown) => this.log.warn('the notes pass failed; retrying on the next poll', { error: errorText(error) }));
     if (now.getTime() - this.lastWaitSweep >= WAIT_SWEEP_MS) {
       this.lastWaitSweep = now.getTime();
       await this.sweepWaits(now);
@@ -1278,7 +1282,12 @@ export class Daemon {
     const retained = placement.retained === true;
     // The holds as this pass read them, so a project's discovery can answer which subjects ended.
     const slotHolds = hasHoldPool(this.manifest) ? inputHolds(await this.pinsForPass()) : undefined;
-    const prepared = await prepareRun(this.manifest, job, op, { cwd, dryRun: this.dryRun, attended, ...(slotHolds ? { slotHolds } : {}), ...(threadId ? { threadId } : {}), ...(member ? { member } : {}), ...(session ? { session } : {}), ...(retained ? { retain: true } : {}), host: this.host });
+    // A person's notes about the subject, handed in the run's input and marked once the run started.
+    const notes = this.dryRun ? [] : await this.notes.forRun(job).catch((error: unknown) => {
+      this.log.warn('could not read the notes of the run\'s subject; it starts without them and a later run takes them', { job: job.id, error: errorText(error) });
+      return [] as NoteRecord[];
+    });
+    const prepared = await prepareRun(this.manifest, job, op, { cwd, dryRun: this.dryRun, attended, ...(slotHolds ? { slotHolds } : {}), ...(notes.length > 0 ? { notes: notes.map((note) => ({ id: note.id, text: note.text ?? '', createdAt: note.createdAt })) } : {}), ...(threadId ? { threadId } : {}), ...(member ? { member } : {}), ...(session ? { session } : {}), ...(retained ? { retain: true } : {}), host: this.host });
     pending.runDir = prepared.runDir;
     const run = pending;
     await this.ensureLeader();
@@ -1315,6 +1324,7 @@ export class Daemon {
     }
     this.launches += 1;
     this.deferred.delete(job.id);
+    await this.markNotesHanded(job, notes);
     this.renewedAt.set(job.id, Date.now());
     this.log.info('job started', { job: job.id, workflow: job.workflow, operation: job.operation, subject: job.subject, attempt: job.attempt, placement: placement.kind, pane: placement.paneId, member: run.slot?.member, degraded: placement.degraded });
     return undefined;
@@ -1860,6 +1870,8 @@ export class Daemon {
         if (evidence) { await this.requeueQuota(job, run, evidence); return; }
       }
     }
+    // Notes are judged apart from the rest of the result: a note it refuses never fails the run.
+    const carriedNotes = result.notes;
     const workflow = this.manifest.workflows.get(job.workflow);
     const unknown = [...result.next.map((n) => n.operation), ...(result.wait ? [result.wait.resume] : [])].filter((name) => !workflow?.operations.has(name));
     if (unknown.length > 0) {
@@ -1909,6 +1921,7 @@ export class Daemon {
         try { await this.moveSubjectTab(job, member, result.wait.subject); } catch (error) { this.log.warn('could not move the tab to the subject of its question; the answer opens a new one', { job: job.id, subject: result.wait.subject, error: errorText(error) }); }
       }
     }
+    const droppedNotes = await this.applyResultNotes(job, carriedNotes, result);
 
     // Applied before the job ends, then taken out of the run's result file, so the list is kept once in
     // the state and never in every run directory. A crash after the strip collects the stripped file,
@@ -1923,10 +1936,12 @@ export class Daemon {
     // Like the requests and the wait above, written before the job ends: a crash or a failed write
     // here leaves the job running, and the next poll finishes it again with the same once-only keys.
     if (!retry) await this.afterEnd(job, result.status, result.message ?? result.failure?.reason);
+    if (!retry) await this.settleNotes(job);
     await this.releaseRun(job.id, run, result.status === 'noop' ? 0 : op?.keepTabMs ?? 0);
     if (result.endSubjects) {
       try { await this.endSubjects(job, result.endSubjects); } catch (error) { this.log.warn('closing the tabs of ended subjects failed; a later result naming them retries', { job: job.id, error: errorText(error) }); }
       try { await this.endSubjectWaits(job, result.endSubjects); } catch (error) { this.log.warn('ending the waits of ended subjects failed; a later result naming them retries', { job: job.id, error: errorText(error) }); }
+      await this.dropEndedNotes(job, result);
     }
     // A failed run changes no hold: in doubt its slot stays with its subject.
     if (result.status !== 'failed') await this.applySlotResult(job, run, result, nextIds);
@@ -1947,6 +1962,7 @@ export class Daemon {
         ...(result.status !== 'failed' && result.endSubjects ? { endSubjects: result.endSubjects } : {}),
         ...(result.status !== 'failed' && result.slotSubject ? { slotSubject: result.slotSubject } : {}),
       };
+      if (droppedNotes.length > 0) addHistory(current, 'notes dropped', droppedDetail(droppedNotes));
       if (retry && op) {
         current.status = 'queued';
         current.attempt += 1;
@@ -1990,6 +2006,175 @@ export class Daemon {
     }
   }
 
+  /**
+   * Stores the notes a result returned (notes.ts, docs/notes.md) and answers why each one it refused
+   * was dropped, for the job's history. Nothing here changes how the rest of the result applies.
+   */
+  private async applyResultNotes(job: JobRecord, carried: unknown, result: OperationResult): Promise<string[]> {
+    if (carried === undefined) return [];
+    const { notes, dropped } = parseNotes(carried, this.manifest.workflows);
+    if (dropped.length > 0) this.log.warn('dropped notes the run returned that break the rules for notes; the rest of its result applies', { job: job.id, operation: job.operation, dropped: dropped.length, detail: droppedDetail(dropped) });
+    if (notes.length === 0) return dropped;
+    try {
+      const applied = await this.notes.apply(notes, { by: job.id, starts: { workflow: job.workflow, subjects: result.next.map((request) => request.subject) } });
+      for (const { note, outcome } of applied) {
+        if (outcome === 'stored' && note.state === 'pending') this.log.info('stored a note for its subject\'s run', { note: note.id, workflow: note.workflow, subject: note.subject, job: job.id });
+      }
+    } catch (error) {
+      this.log.warn('could not store the notes the run returned; a later result carrying them stores them', { job: job.id, error: errorText(error) });
+    }
+    return dropped;
+  }
+
+  /**
+   * A subject a result ended takes no more notes: its pending ones are dropped and its tombstones
+   * expire a retention later, unless the same result starts it again.
+   */
+  private async dropEndedNotes(job: JobRecord, result: OperationResult): Promise<void> {
+    const restarted = new Set(result.next.map((request) => request.subject));
+    for (const subject of result.endSubjects ?? []) {
+      if (restarted.has(subject)) continue;
+      try {
+        await this.notes.endSubject(job.workflow, subject);
+      } catch (error) {
+        this.log.warn('could not drop the notes of an ended subject; a later poll drops them when they expire', { job: job.id, subject, error: errorText(error) });
+      }
+    }
+  }
+
+  /** A job that ends for good keeps no note's text: the notes handed in its input become tombstones. */
+  private async settleNotes(job: JobRecord): Promise<void> {
+    await this.notes.settleJob(job).catch((error: unknown) => this.log.warn('could not take the text out of the notes an ended job read; a later return of their ids does', { job: job.id, error: errorText(error) }));
+  }
+
+  /** Marks the notes a run's input carried as delivered to it, once the run started. */
+  private async markNotesHanded(job: JobRecord, notes: NoteRecord[]): Promise<void> {
+    const how = job.trigger.kind === 'note' ? 'started' : 'input';
+    for (const note of notes) {
+      if (note.state !== 'pending') continue;
+      try {
+        if (await this.notes.deliver(note, how, job.id)) {
+          this.log.info(how === 'started' ? 'a note is in the input of the run it started' : 'handed a note in the input of its subject\'s run', { note: note.id, workflow: note.workflow, subject: note.subject, job: job.id });
+        }
+      } catch (error) {
+        this.log.warn('could not mark a note handed to its run; it stays pending', { note: note.id, job: job.id, error: errorText(error) });
+      }
+    }
+  }
+
+  /**
+   * Each poll, per subject in the order the notes arrived: a pending note older than seven days is
+   * dropped; one whose subject has a live interactive run in a terminal is typed into it; otherwise it
+   * waits for the subject's next run, which a workflow's `notes.start` starts when the subject waits on
+   * an open wait with no run. Dropped notes raise their notice.
+   */
+  private async notesPass(now: Date): Promise<void> {
+    const groups = new Map<string, NoteRecord[]>();
+    for (const note of await this.notes.pending()) {
+      if (now.getTime() - Date.parse(note.createdAt) > NOTE_PENDING_MS) {
+        await this.notes.drop(note, 'pending for more than 7 days: no run of its subject took it');
+        continue;
+      }
+      const key = note.workflow + '\n' + note.subject;
+      groups.set(key, [...(groups.get(key) ?? []), note]);
+    }
+    if (groups.size > 0) {
+      const running = await this.jobs.list('running');
+      for (const notes of groups.values()) {
+        const first = notes[0];
+        if (!first) continue;
+        const live = running.filter((job) => job.workflow === first.workflow && job.subject === first.subject && this.operation(job)?.kind === 'interactive' && job.run?.placement.kind === 'herdr' && job.run.placement.paneId !== undefined);
+        if (live.length > 0) {
+          // The host whose terminal holds the session types into it.
+          const here = live.find((job) => this.mine(job.run?.host, job.run?.runDir));
+          if (here) await this.typeNotes(here, notes);
+          continue;
+        }
+        if (!this.paused && this.held === undefined) await this.startForNotes(first.workflow, first.subject, notes, running);
+      }
+    }
+    await this.announceDroppedNotes();
+  }
+
+  /**
+   * Types each note as one line into a live interactive session whose pane reads working, idle or
+   * done; Claude Code takes input while it works and reads it at its next step. Blocked, unknown or no
+   * answer waits for a later poll, and a session that wrote its result leaves them to the next run.
+   */
+  private async typeNotes(job: JobRecord, notes: NoteRecord[]): Promise<void> {
+    const run = job.run;
+    const paneId = run?.placement.paneId;
+    if (!run || !paneId) return;
+    if (await resultWritten(runPath(run.runDir, 'result'))) return;
+    const status = await this.herdr.agentStatus(paneId).catch(() => undefined);
+    if (status !== 'working' && status !== 'idle' && status !== 'done') {
+      this.log.debug('notes wait for their session\'s pane to read working or idle', { job: job.id, pane: paneId, status, notes: notes.length });
+      return;
+    }
+    // At most ten a poll, oldest first: the rest wait for the next poll.
+    for (const note of notes.slice(0, NOTE_LIMITS.typed)) {
+      if (note.text === undefined) continue;
+      // Marked before it is typed, so a crash in between never types it twice.
+      if (!(await this.notes.deliver(note, 'typed', job.id))) continue;
+      try {
+        await this.herdr.runInPane(paneId, noteLine({ id: note.id, text: note.text }));
+      } catch (error) {
+        await this.notes.undeliver(note, 'typed', job.id).catch(() => undefined);
+        // The terminal's error carries the typed line, so only its code is logged: the text never is.
+        this.log.warn('could not type a note into its subject\'s session; a later poll tries again', { note: note.id, job: job.id, pane: paneId, error: error instanceof OperatorError ? error.code : 'TERMINAL_FAILED' });
+        return;
+      }
+      this.log.info('typed a note into the live session of its subject', { note: note.id, workflow: note.workflow, subject: note.subject, job: job.id, pane: paneId });
+    }
+  }
+
+  /**
+   * With `workflows.<name>.notes.start`, a subject that waits on an open wait with no queued or running
+   * job gets that operation started once for its pending notes, keyed by the oldest of them, in the
+   * member the wait names or the one that holds the subject. It resolves no wait and answers nothing.
+   */
+  private async startForNotes(workflow: string, subject: string, notes: NoteRecord[], running: JobRecord[]): Promise<void> {
+    const spec = this.manifest.workflows.get(workflow);
+    const start = spec?.enabled ? spec.notes?.start : undefined;
+    const op = start ? spec?.operations.get(start) : undefined;
+    const first = notes[0];
+    if (!start || !op || !first) return;
+    if (running.some((job) => job.workflow === workflow && job.subject === subject)) return;
+    const waits = (await this.waits.listOpen({ workflow, subject })).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (waits.length === 0) return;
+    if ((await this.jobs.list('queued')).some((job) => job.workflow === workflow && job.subject === subject)) return;
+    const member = waits.find((wait) => wait.member !== undefined)?.member ?? await this.memberHolding(op.pool, subject);
+    const queued = await enqueue(this.jobs, {
+      project: this.manifest.project,
+      workflow,
+      operation: start,
+      subject,
+      input: {},
+      trigger: { id: `note:${keyOf(first)}`, name: 'note', kind: 'note' },
+      ...(member ? { member } : {}),
+    });
+    if (!queued.created) return;
+    this.lastPoll = 0;
+    this.log.info('a note on a subject that waits started the operation its workflow names for notes', { note: first.id, workflow, subject, operation: start, job: queued.id, member, notes: notes.length });
+  }
+
+  /** The member of a workspaces pool that something of the subject holds: a wait, a queued job, a kept tab or a subject hold. */
+  private async memberHolding(pool: string | undefined, subject: string): Promise<string | undefined> {
+    if (!pool || this.manifest.pools.get(pool)?.kind !== 'workspaces') return undefined;
+    const { pins } = await readSlotPins(this.manifest, this.backend.docs);
+    return [...(pins.get(pool)?.entries() ?? [])].find(([, list]) => list.some((pin) => pin.subject === subject))?.[0];
+  }
+
+  /** Each dropped note raises one notice for the person and one WARN line; its text is in neither. */
+  private async announceDroppedNotes(): Promise<void> {
+    for (const note of await this.notes.due()) {
+      if (!(await this.notes.claimNotice(note))) continue;
+      const told = await this.alert(stableId('nd', keyOf(note)), `operator: note ${note.id} dropped`, `the note ${note.id} for ${note.workflow}/${note.subject || '-'} was dropped (${note.reason ?? 'dropped'}); no run reads it`);
+      if (!told) { await this.notes.claimNotice(note, true); continue; }
+      this.log.warn('dropped a note; no run reads it', { note: note.id, workflow: note.workflow, subject: note.subject, reason: note.reason });
+    }
+  }
+
   /** Tells the owner a run ended in a status its operation names under `notify`; delivery is best effort. */
   private async notifyOwner(job: JobRecord, result: OperationResult): Promise<void> {
     const body = result.message ?? result.failure?.reason ?? result.status;
@@ -2014,6 +2199,7 @@ export class Daemon {
     const giveUp = interruptions >= MAX_INTERRUPTIONS;
     if (giveUp) await this.afterEnd(job, 'failed', `interrupted ${interruptions} times; last: ${reason}`);
     if (giveUp) await this.publishTasks(job, true, undefined);
+    if (giveUp) await this.settleNotes(job);
     if (job.run) await this.releaseRun(job.id, job.run);
     await this.jobs.update(job.id, (current) => {
       if (current.status !== 'running' || current.attempt !== job.attempt) return undefined;

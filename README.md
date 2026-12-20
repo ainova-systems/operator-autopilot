@@ -158,7 +158,9 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   `slotHolds` ([Slot holds](docs/manifest.md#slot-holds)). Optional `tasks` and `tasksComplete`
   publish the project's task list, which `operator tasks` shows with what the runtime runs for each
   task ([docs/tasks.md](docs/tasks.md)); a list the runtime refuses never fails the run, and once
-  applied the list is taken out of the run's result file. Exit 0 without a valid result is a failure.
+  applied the list is taken out of the run's result file. Optional `notes` hand a person's comments
+  about a subject to its run - typed into its live interactive session, else in the input of its next
+  run as `notes` ([docs/notes.md](docs/notes.md)); an invalid note is dropped, never failing the run. Exit 0 without a valid result is a failure.
 - **Dedupe, not exactly-once.** A job's id is derived from (workflow, operation, subject, trigger
   id); the same trigger twice is one job. A `next` request may carry a `key`: requests with the
   same operation, subject and key are one job while its record is kept, so a discovery that runs
@@ -554,6 +556,7 @@ operator event <name> [--subject s] [--input json] [--id id]   # one monitor run
 operator activity --hosts                       # every host's running jobs, as each last recorded them
 operator trigger <workflow> <name> --subject pr-7 --key q-1 --input '{"answer":"yes"}'
 operator jobs [--status queued]  |  operator job <id>  |  operator waits  |  operator tabs [--json]
+operator note <workflow> --subject item-1 --id c-1 --text '...'   # a person's note to the subject's run (docs/notes.md)
 operator status [--json]  |  operator status --all [--json]   # a bounded snapshot of health and work (docs/status.md)
 operator tasks [--json] [--limit n] [--phase p,...] [--all]  |  operator task <projectId> <id>  |  operator tasks clear   # the task list (docs/tasks.md)
 operator activity [dir] [--json]                 # what works in a directory on this host: panes, sessions, last message

@@ -36,10 +36,11 @@ import { allTasksText, buildTask, buildTasks, clearTasks, projectId, taskLimit, 
 import { releaseSlot, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION } from './slot-holds.ts';
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
 import { WaitStore } from './waits.ts';
+import { NOTE_LIMITS, NOTES_COLLECTION, NoteStore, parseNotes } from './notes.ts';
 import { RUNTIME_VERSION } from './version.ts';
 
 const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
-  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION, TASKS_COLLECTION]);
+  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION, TASKS_COLLECTION, NOTES_COLLECTION]);
 const PAUSE_POLL_MS = 5_000;
 const DEFAULT_CLAIM_TTL = '1h';
 
@@ -56,8 +57,11 @@ Commands:
   trigger <workflow> <name>        Deliver a named trigger: resume a matching wait, or start the "on:" operation
   enqueue <workflow> <operation>   Queue one operation by hand
   jobs                             List jobs (newest last)
-  job <id>                         Show one job record
+  job <id>                         Show one job record, with the notes delivered to it (id, how, when; never the text)
   waits                            List open waits
+  note <workflow> --subject <s> --id <id> --text <t> | --text-file <f|->
+                                   Hand a person's note about a subject to its run: typed into its live interactive
+                                   session, else in the input of its next run (docs/notes.md); the same id is one note
   status                           A bounded snapshot of the project's health and work: slots, queue, what
                                    waits on a person, failures, cooldowns, hosts, run times (docs/status.md)
   status --all                     The same for every project with an operator@<project> service for this user
@@ -87,7 +91,7 @@ Commands:
                                    Project state for scripts and skills (reserved: jobs, waits, threads, deliveries,
                                    tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue,
                                    extra-slots, slot-subjects, slot-holds, slot-releases, root-sessions, root-inbox, root-events, host-activity, host-health,
-                                   host-health-episodes, tasks)
+                                   host-health-episodes, tasks, notes)
   claim <take|renew|release|show> [subject] --run <id> [--ttl 1h]
                                    A compare-and-set lease on an opaque subject; show without a subject lists live claims
   queue <add|list|get|take|update> [id]
@@ -99,7 +103,9 @@ Options:
   --subject <s>         Subject key for trigger/enqueue (opaque to the runtime)
   --input <json>        Input pointers as a JSON object
   --key <k>             Wait key a trigger answers (e.g. a question id)
-  --id <id>             Trigger id; the same id twice is one job
+  --id <id>             Trigger id; the same id twice is one job. note: the note's id; the same id is one note
+  --text <text>         note: the note's text (at most ${NOTE_LIMITS.text} characters)
+  --text-file <f|->     note: read the note's text from a file, or - for stdin
   --member <m>          enqueue: the workspace member the job runs in
   --project <name>      init: the project name (default: the checkout's directory name)
   --state <provider>    init: file keeps the state on this host (default); ainoflow shares it, as more hosts need
@@ -172,6 +178,8 @@ const options = {
   ttl: { type: 'string' },
   title: { type: 'string' },
   'body-file': { type: 'string' },
+  text: { type: 'string' },
+  'text-file': { type: 'string' },
   priority: { type: 'string' },
   'source-kind': { type: 'string' },
   'source-ref': { type: 'string' },
@@ -323,7 +331,9 @@ async function commandJobs(values: Values, positionals: string[], single: boolea
     if (!id) throw new UsageError('usage: operator job <id>');
     const job = await store.get(id);
     if (!job) throw new OperatorError('NOT_FOUND', `no job ${id}`);
-    process.stdout.write(`${JSON.stringify(redactTokens(job), null, 2)}\n`);
+    // The notes delivered to the job, without their text: which, how and when.
+    const notes = await new NoteStore(store.docs, manifest.runtime.retentionMs).deliveredTo(job);
+    process.stdout.write(`${JSON.stringify({ ...redactTokens(job), notes }, null, 2)}\n`);
     return 0;
   }
   const jobs = await store.list(values.status as JobStatus | undefined);
@@ -332,6 +342,37 @@ async function commandJobs(values: Values, positionals: string[], single: boolea
     job.waitingFor ?? job.outcome?.failure?.reason ?? job.outcome?.message ?? '',
   ].join('  ')).join('\n') || 'no jobs');
   return 0;
+}
+
+/**
+ * `operator note`: one note, taken the way a result's `notes` are (notes.ts, docs/notes.md). Answers
+ * whether it is new or already known; a new note for a subject the runtime cannot hand it to is
+ * dropped with its reason and exits 3.
+ */
+async function commandNote(values: Values, positionals: string[]): Promise<number> {
+  const [workflow] = positionals;
+  const usage = 'usage: operator note <workflow> --subject <s> --id <id> (--text <t> | --text-file <f|->)';
+  if (!workflow || positionals.length > 1 || values.subject === undefined || values.id === undefined) throw new UsageError(usage);
+  if ((values.text === undefined) === (values['text-file'] === undefined)) throw new UsageError(`give exactly one of --text or --text-file; ${usage}`);
+  const text = values.text ?? await readNoteText(values['text-file'] ?? '');
+  const manifest = load(values);
+  const parsed = parseNotes([{ id: values.id, workflow, subject: values.subject, text }], manifest.workflows);
+  const [request] = parsed.notes;
+  if (!request) throw new UsageError(`note refused: ${parsed.dropped.map((reason) => reason.replace(/^notes\[0\]\.?/, '')).join('; ')}`);
+  const store = new NoteStore(openForCommand(manifest).docs, manifest.runtime.retentionMs);
+  const [applied] = await store.apply([request], { by: 'cli' });
+  if (!applied) throw new OperatorError('NOTE_NOT_STORED', 'the note was not stored');
+  const { note, outcome } = applied;
+  const where = `note ${note.id} for ${note.workflow}/${note.subject || '-'}`;
+  print(values, { outcome: outcome === 'stored' ? 'new' : 'known', id: note.id, workflow: note.workflow, subject: note.subject, state: note.state, reason: note.reason ?? null, deliveries: note.deliveries }, () =>
+    outcome === 'known' ? `already known: ${where} is ${note.state}${note.reason ? ` (${note.reason})` : ''}`
+      : note.state === 'dropped' ? `new, dropped: ${where} (${note.reason ?? 'dropped'})` : `new: ${where} is pending; the daemon hands it to the subject's run`);
+  return outcome === 'stored' && note.state === 'dropped' ? 3 : 0;
+}
+
+async function readNoteText(path: string): Promise<string> {
+  if (path === '') throw new UsageError('--text-file needs a path, or - for stdin');
+  return path === '-' ? await readStdin() : readFileSync(path, 'utf8');
 }
 
 async function commandWaits(values: Values): Promise<number> {
@@ -928,6 +969,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'jobs': return await commandJobs(values, rest, false);
       case 'job': return await commandJobs(values, rest, true);
       case 'waits': return await commandWaits(values);
+      case 'note': return await commandNote(values, rest);
       case 'status': return await commandStatus(values);
       case 'tasks': return await commandTasks(values, rest);
       case 'task': return await commandTask(values, rest);
