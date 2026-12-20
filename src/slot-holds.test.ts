@@ -11,7 +11,7 @@ import { enqueue, type JobRecord } from './jobs.ts';
 import { CLI_ENTRY } from './launch.ts';
 import { parseManifest } from './manifest.ts';
 import { parseResult } from './contract.ts';
-import { releaseSlot, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, type SlotRelease, type SubjectHold } from './slot-holds.ts';
+import { HOLD_GROUPS_LIMIT, releaseSlot, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, slotHeldBy, type PinKind, type SlotPin, type SlotPins, type SlotRelease, type SubjectHold } from './slot-holds.ts';
 import { EXTRA_SLOTS_COLLECTION, type ExtraSlot } from './slots.ts';
 import { buildStatus, statusText } from './status.ts';
 import { createTestProject, pollUntil, type TestProject } from './test-support/project.ts';
@@ -436,4 +436,49 @@ test('the manifest checks hold and manual; a result checks slotSubject', () => {
   assert.match(problems('  p:\n    workspaces:\n      a: { manual: yes }\n').join(''), /manual: expected true or false/);
   assert.deepEqual(parseResult({ contract: 1, status: 'done', slotSubject: 'item-n' }, 's'), { ok: true, value: { contract: 1, status: 'done', evidence: [], next: [], slotSubject: 'item-n' } });
   assert.deepEqual(parseResult({ contract: 1, status: 'done', slotSubject: '' }, 's'), { ok: false, errors: ['slotSubject: expected a non-empty subject'] });
+});
+
+test('status: heldBy counts every subject\'s pins on a slot by kind and names none of them; held, the totals and the choice stay as they were', async () => {
+  const { p, daemon } = await setup();
+  await reported(p, 'h1');
+  await keptTab(p, 'item-a', 'w1');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const wait = await openWait(daemon, 'item-b', 'w1');
+  const status = await buildStatus(p.manifest, p.backend.docs, { host: 'h1' });
+  const by = (member: string) => status.slots.find((slot) => slot.member === member);
+  const w1 = by('w1');
+  // held still names the oldest pin's subject and that subject's reasons alone, as older clients read it.
+  assert.deepEqual(w1?.held, { subject: 'item-a', reasons: [{ kind: 'tab', id: 'tab-item-a' }] });
+  // heldBy shows the wait of the other subject the tab hid, as a count.
+  assert.deepEqual(w1?.heldBy, { subjects: 2, groups: [{ kinds: { tab: 1 } }, { kinds: { wait: 1 } }], truncated: false });
+  assert.equal(w1?.state, 'held');
+  assert.equal(by('w2')?.heldBy, null);
+  // It names no subject, id or text.
+  const shown = JSON.stringify(w1?.heldBy);
+  for (const secret of ['item-a', 'item-b', 'tab-item-a', 'pane-item-a', 'j-item-a', wait]) assert.equal(shown.includes(secret), false, secret);
+  // A slot two subjects hold is one held slot.
+  assert.equal(status.slotTotals.held, status.slots.filter((slot) => slot.state === 'held').length);
+  assert.equal(status.slotTotals.free + status.slotTotals.running + status.slotTotals.held + status.slotTotals.unavailable, status.slotTotals.total);
+  assert.match(statusText(status), /^  two\/w1  host h1  held, held for item-a \(tab tab-item-a\), and by 1 other subject\(s\)$/m);
+  // The choice of a member is unchanged: a third subject's job goes to the free member.
+  const c = await job(daemon, 'pair', 'item-c');
+  await daemon.poll();
+  assert.equal(await placedIn(daemon, c), 'w2');
+  await settle(daemon);
+});
+
+test('heldBy groups pins by subject, oldest first, counts each kind, and stops at its bound with the full count', () => {
+  const pin = (kind: PinKind, subject: string | null, at: string): SlotPin => ({ kind, id: 'id-' + at, subject, at });
+  const list: SlotPin[] = [pin('tab', 'item-a', '01'), pin('wait', 'item-b', '02'), pin('tab', 'item-a', '03'), pin('queued', 'item-a', '04'), pin('unknown', null, '05')];
+  for (let n = 0; n < 10; n += 1) list.push(pin('wait', 'item-x' + n, String(10 + n)));
+  const pins: SlotPins = new Map([['two', new Map([['w1', list]])]]);
+  const view = slotHeldBy(pins, 'two', 'w1');
+  assert.equal(view?.subjects, 13);
+  assert.equal(view?.groups.length, HOLD_GROUPS_LIMIT);
+  assert.equal(view?.truncated, true);
+  assert.deepEqual(view?.groups.slice(0, 3), [{ kinds: { queued: 1, tab: 2 } }, { kinds: { wait: 1 } }, { kinds: { unknown: 1 } }]);
+  assert.deepEqual(Object.keys(view?.groups[0]?.kinds ?? {}), ['queued', 'tab']);
+  assert.equal(slotHeldBy(pins, 'two', 'w2'), null);
+  const one: SlotPins = new Map([['two', new Map([['w1', [pin('hold', 'item-a', '01')]]])]]);
+  assert.deepEqual(slotHeldBy(one, 'two', 'w1'), { subjects: 1, groups: [{ kinds: { hold: 1 } }], truncated: false });
 });
