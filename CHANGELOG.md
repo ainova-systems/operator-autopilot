@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-20
+
 - `operator status --json` counts, for each slot, the pins of every subject that holds it by kind as `heldBy`, so a wait of other work behind the tab `held` names shows, without naming that work.
 
 ## [0.21.1] - 2026-12-20
