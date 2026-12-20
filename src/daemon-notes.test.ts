@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { OperationInput } from './contract.ts';
 import type { Daemon } from './daemon.ts';
+import { OperatorError } from './errors.ts';
 import type { Herdr } from './herdr.ts';
 import { enqueue, type JobRecord } from './jobs.ts';
 import { ENDED_SUBJECT, NOTES_COLLECTION, noteKey, UNKNOWN_SUBJECT, type NoteRecord } from './notes.ts';
@@ -113,6 +114,35 @@ test('AC1: a note returned while an interactive run of its subject is live and i
     assert.ok(!p.lines.some((line) => line.includes('check the footer')), 'the text is never logged');
     await release(p, daemon, session, 'item-1');
   }
+});
+
+test('a note whose typing fails is retried by a later poll, and the terminal error that carries its line never puts the text in a log', async () => {
+  const p = await project();
+  const typed: string[] = [];
+  let failures = 1;
+  const herdr = notesHerdr(typed, () => 'working');
+  const daemon = p.daemon({
+    herdr: {
+      ...herdr,
+      runInPane: async (pane, command) => {
+        if (command.startsWith('[operator note') && failures > 0) {
+          failures -= 1;
+          throw new OperatorError('HERDR_FAILED', `herdr pane run ${pane} ${command} failed`);
+        }
+        await herdr.runInPane(pane, command);
+      },
+    },
+  });
+  await daemon.acquireLeader();
+  const session = await startSession(daemon, 'item-9');
+  await publish(daemon, { notes: [note('c-9', 'item-9', 'Mind the secret footer.')] });
+  await pollUntil(daemon, async () => typed.length > 0);
+  for (let i = 0; i < 3; i += 1) await daemon.poll();
+  assert.deepEqual(typed, ['[operator note c-9] Mind the secret footer.']);
+  assert.equal((await record(p, 'item-9', 'c-9'))?.deliveries.length, 1);
+  assert.ok(p.lines.some((line) => line.includes('could not type a note') && line.includes('error=HERDR_FAILED')));
+  assert.ok(!p.lines.some((line) => line.includes('secret footer')), 'the text is never logged');
+  await release(p, daemon, session, 'item-9');
 });
 
 test('AC2: the same note id returned in ten discovery cycles and once more after a restart is stored once and delivered once', async () => {

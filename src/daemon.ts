@@ -2109,7 +2109,8 @@ export class Daemon {
         await this.herdr.runInPane(paneId, noteLine(note));
       } catch (error) {
         await this.notes.undeliver(note, 'typed', job.id).catch(() => undefined);
-        this.log.warn('could not type a note into its subject\'s session; a later poll tries again', { note: note.id, job: job.id, pane: paneId, error: errorText(error) });
+        // The terminal's error carries the typed line, so only its code is logged: the text never is.
+        this.log.warn('could not type a note into its subject\'s session; a later poll tries again', { note: note.id, job: job.id, pane: paneId, error: error instanceof OperatorError ? error.code : 'TERMINAL_FAILED' });
         return;
       }
       this.log.info('typed a note into the live session of its subject', { note: note.id, workflow: note.workflow, subject: note.subject, job: job.id, pane: paneId });

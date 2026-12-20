@@ -74,7 +74,7 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
   once. The runtime types a note into the subject's live interactive session, else hands it in the
   input of the subject's next run as `notes`; the skills a run uses should read that field.
   `workflows.<name>.notes.start` optionally names an operation a note starts on a subject that waits
-  on a question with no run. A note never answers a question - that is still `operator trigger`.
+  on a question with no run; that run's input has `trigger.kind: note` and the notes in `notes`. A note never answers a question - that is still `operator trigger`.
   `operator note` sends one by hand. Without notes, a comment written while a run works reaches it
   only when the run ends and discovery reads it again, and one written meanwhile can be lost. Every
   rule is in the Operator repository's docs/notes.md.
