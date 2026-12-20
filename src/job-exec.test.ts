@@ -92,6 +92,35 @@ test('a noop session closes after its result even when keepTab is set: nothing h
   assert.equal(exit?.released, undefined);
 });
 
+test('the wrapper writes nothing over a session that holds the terminal: its notes after the result go to the run log', async () => {
+  const original = process.stdout.write;
+  const written: string[] = [];
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    written.push(String(chunk));
+    return (original as (...args: unknown[]) => boolean).call(process.stdout, chunk, ...rest);
+  }) as typeof process.stdout.write;
+  try {
+    const closed = await runDir(`${WRITE_RESULT} ${STAY_OPEN}`, true);
+    await runJobExec(closed.dir);
+    const kept = await runDir(`${WRITE_RESULT} ${STAY_OPEN}`, true, 60_000);
+    const running = runJobExec(kept.dir);
+    let handedOver: ExitInfo | undefined;
+    for (let i = 0; i < 40 && !handedOver; i += 1) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      handedOver = await readJsonFile<ExitInfo>(runPath(kept.dir, 'exit'));
+    }
+    assert.equal(handedOver?.released, true);
+    const command = await readJsonFile<CommandInfo>(runPath(kept.dir, 'command'));
+    process.kill(command?.pid ?? 0, 'SIGTERM');
+    await running;
+    assert.match(await readFile(runPath(closed.dir, 'output'), 'utf8'), /operator: result written - closing the session/);
+    assert.match(await readFile(runPath(kept.dir, 'output'), 'utf8'), /operator: result handed over/);
+  } finally {
+    process.stdout.write = original;
+  }
+  assert.deepEqual(written.filter((text) => /result written - closing|result handed over/.test(text)), []);
+});
+
 test('a kept session hands its result over at once and stays open until the runtime ends it', async () => {
   const { dir } = await runDir(`${WRITE_RESULT} ${STAY_OPEN}`, true, 2500);
   const running = runJobExec(dir);

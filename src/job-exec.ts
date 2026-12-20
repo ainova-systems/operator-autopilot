@@ -219,17 +219,18 @@ export async function runJobExec(runDir: string): Promise<number> {
             clearTimeout(timer);
             const exit: ExitInfo = { exitCode: null, signal: null, timedOut: false, finishedAt: new Date().toISOString(), released: true };
             void writeJsonAtomic(runPath(runDir, 'exit'), exit).catch((error: unknown) => process.stderr.write(`operator: exit.json write failed: ${(error as Error).message}\n`));
-            const kept = retain
+            // The session still draws the terminal, so the note goes to the run log only: text written
+            // over a full-screen agent can leave its last frame half drawn - a spinner that never
+            // clears - and the terminal then reports the idle session as working, which holds the
+            // tab's next step for good.
+            output.write(retain
               ? '\noperator: result handed over - the pipeline continues; this session stays open until the next step of this operation or the end of its subject\n'
-              : `\noperator: result handed over - the pipeline continues; this session stays open ${Math.round(keepMs / 60_000)} min for questions, longer while it works\n`;
-            process.stdout.write(kept);
-            output.write(kept);
+              : `\noperator: result handed over - the pipeline continues; this session stays open ${Math.round(keepMs / 60_000)} min for questions, longer while it works\n`);
           }, attended.graceMs).unref();
           return;
         }
-        const note = `\noperator: result written - closing the session in ${Math.round(attended.graceMs / 1000)}s\n`;
-        process.stdout.write(note);
-        output.write(note);
+        // The same holds for the moments before the session is closed.
+        output.write(`\noperator: result written - closing the session in ${Math.round(attended.graceMs / 1000)}s\n`);
         setTimeout(() => { closedAfterResult = true; end(); }, attended.graceMs).unref();
       }, (error: unknown) => process.stderr.write(`operator: result check failed: ${(error as Error).message}\n`));
     }, RESULT_POLL_MS) : undefined;
