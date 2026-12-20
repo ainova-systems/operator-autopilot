@@ -88,7 +88,7 @@ test('the starter is written once, parses, and runs its tasks in managed worktre
     assert.equal(work?.placement, 'herdr');
     const pool = manifest.pools.get('slot');
     assert.equal(pool?.kind, 'workspaces');
-    if (pool?.kind === 'workspaces') assert.deepEqual(pool.members.map((member) => [member.name, member.cwd, member.herdr, Boolean(member.worktree)]), [['w1', join(dir, 'acme-w1'), 'acme', true], ['w2', join(dir, 'acme-w2'), 'acme', true]]);
+    if (pool?.kind === 'workspaces') assert.deepEqual(pool.members.map((member) => [member.name, member.cwd, member.herdr, Boolean(member.worktree)]), [['w1', join(dir, 'acme-w1'), 'acme-w1', true], ['w2', join(dir, 'acme-w2'), 'acme-w2', true]]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

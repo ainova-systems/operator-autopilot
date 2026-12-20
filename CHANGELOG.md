@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `operator init` gives each slot a terminal space of its own, named after its worktree folder, instead of placing every slot's tabs in the project's space beside the root; the setup task names this as a choice.
+
 ## [0.22.0] - 2026-12-20
 
 - The root's setup task opens with how work is meant to run - a task keeps its slot and its conversation for its whole life, slots are cheap and a `limit` pool caps the runs at once - and asks the person to choose that or record why not.
