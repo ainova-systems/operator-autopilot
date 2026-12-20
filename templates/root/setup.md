@@ -21,7 +21,11 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
   and redirect while it works. Work placed in a tab that the person should see and steer is
   `interactive`; `agent` is for runs nobody attends.
 - **Placement.** `placement: herdr` opens a tab in the terminal the manifest names (`terminal`:
-  Herdr Core or herdr); `headless` runs without one.
+  `hc`, Herdr Core, when left out, or `herdr`, whose tabs open in the herdr workspace named after the
+  project unless `herdr.workspace` names another); `headless` runs without one.
+- **State.** `state.provider` is required: `file` keeps the queue, claims and leases on this host,
+  `ainoflow` shares them between hosts. The starter names it; a manifest without it fails
+  `operator validate` and the daemon does not start.
 - **`tabs: per-subject`** keeps one session per subject - a pull request, a task - across its
   phases, so each later run continues the conversation the person already had with it.
 - **The result file** is the only proof that a run ended: the runtime collects it, never the screen.
@@ -40,9 +44,8 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
   - `slotSubject` in a result: hands the run's held slot to another subject, e.g. from an intake run
     to the work it created; without it, the slot stays with the intake's subject.
   - `operator slot release <pool> <member>`: frees a slot by hand when its work is known to be over.
-  - Turning `hold: subject` on is a one-time adoption step: `operator status` then lists slots held
-    for unknown work (nothing recorded what ran there); release each one known to be free, or it
-    stays held.
+    Turning `hold: subject` on needs no step of its own: a slot nothing ran in is free, and one whose
+    last run's subject has not ended stays with that subject.
 
 ## Goal
 

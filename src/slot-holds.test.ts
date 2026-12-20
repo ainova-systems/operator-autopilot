@@ -78,13 +78,8 @@ async function openWait(daemon: Daemon, subject: string, member: string, resume 
 
 async function keptTab(p: TestProject, subject: string, member: string, operation = 'pair'): Promise<void> {
   const now = new Date().toISOString();
-  const tab: SubjectTab = { workflow: 'demo', subject, operation, member, workspaceId: 'ws', tabId: 'tab-' + subject, paneId: 'pane-' + subject, jobId: 'j-' + subject, runDir: '', since: now, updatedAt: now };
+  const tab: SubjectTab = { workflow: 'demo', subject, operation, member, host: 'h1', workspaceId: 'ws', tabId: 'tab-' + subject, paneId: 'pane-' + subject, jobId: 'j-' + subject, runDir: '', since: now, updatedAt: now };
   await p.backend.docs.replace(SUBJECT_TABS_COLLECTION, 'demo.' + subject + '.' + member, tab);
-}
-
-/** The adoption step of a pool that turns hold: subject on with nothing run there yet. */
-async function releaseAll(p: TestProject): Promise<void> {
-  for (const member of ['h1', 'h2']) await releaseSlot(p.manifest, p.backend.docs, 'held', member);
 }
 
 async function placedIn(daemon: Daemon, id: string): Promise<string | undefined> {
@@ -203,40 +198,38 @@ test('status: each slot\'s state and what holds it, and totals whose parts sum t
   assert.equal(by('wx2')?.state, 'unavailable');
   assert.equal(by('m1')?.manual, true);
   assert.equal(by('m1')?.state, 'free');
-  // A hold pool's member with no record and no run retained: held, the subject unknown.
-  assert.deepEqual(by('h1')?.held, { subject: null, reasons: [{ kind: 'unknown', id: 'held.h1', reason: 'no record of the last work in this slot' }] });
+  // A hold pool's member with no record and no run retained: nothing ran there, so it is free.
+  assert.equal(by('h1')?.held, null);
+  assert.equal(by('h1')?.state, 'free');
   const totals = status.slotTotals;
   assert.equal(totals.total, status.slots.length);
   assert.equal(totals.free + totals.running + totals.held + totals.unavailable, totals.total);
-  assert.deepEqual(totals, { total: 9, free: 4, running: 0, held: 4, unavailable: 1 });
+  assert.deepEqual(totals, { total: 9, free: 6, running: 0, held: 2, unavailable: 1 });
   const text = statusText(status);
-  assert.match(text, /^slots: 9 total, 4 free, 0 running, 4 held, 1 unavailable$/m);
+  assert.match(text, /^slots: 9 total, 6 free, 0 running, 2 held, 1 unavailable$/m);
   assert.match(text, new RegExp('^  two/w1  host h1  held, held for item-a \\(wait ' + wait + '\\)$', 'm'));
-  assert.match(text, /^ {2}held\/h1 {2}host h1 {2}held, held for unknown work \(unknown no record of the last work in this slot\)$/m);
+  assert.match(text, /^ {2}held\/h1 {2}host h1 {2}free$/m);
   assert.match(text, /^ {2}hand\/m1 \(manual\) {2}host h1 {2}free$/m);
   // A host that stopped reporting makes its slots unavailable.
   const stale = await buildStatus(p.manifest, p.backend.docs, { host: 'h1', now: new Date(Date.now() + 3_600_000) });
   assert.equal(stale.slotTotals.unavailable, stale.slotTotals.total);
 });
 
-test('turning hold: subject on with no record of a member: it stays held, unknown, until one release; then a member with no hold is free', async () => {
+test('a hold: subject pool member with no record and no run retained is free: handed out at once, no release needed', async () => {
   const { p, daemon } = await setup();
   const a = await job(daemon, 'keep', 'item-a');
-  await daemon.poll();
-  const waiting = await daemon.jobs.get(a);
-  assert.equal(waiting?.status, 'queued');
-  assert.match(waiting?.waitingFor ?? '', /every workspace of pool held is busy or held/);
-  assert.ok(p.lines.some((line) => line.includes('INFO') && line.includes('a slot stays held: no record of the last work in it') && line.includes('member=h1')));
-  await releaseSlot(p.manifest, p.backend.docs, 'held', 'h2');
-  await pollUntil(daemon, async () => (await placedIn(daemon, a)) !== undefined, 40_000);
-  assert.equal(await placedIn(daemon, a), 'h2');
+  await pollUntil(daemon, async () => (await placedIn(daemon, a)) !== undefined);
+  assert.equal(await placedIn(daemon, a), 'h1');
+  assert.ok(p.lines.some((line) => line.includes('INFO') && line.includes('a slot no unfinished subject holds is free') && line.includes('member=h2')));
+  assert.equal((await p.backend.docs.get<SlotRelease>(SLOT_RELEASES_COLLECTION, 'held.h2'))?.value.checked, true, 'judged once, never adopted again');
+  // The other subject takes the other fresh member; item-a's run now holds h1.
+  const b = await job(daemon, 'keep', 'item-b');
+  await pollUntil(daemon, async () => (await placedIn(daemon, b)) !== undefined);
+  assert.equal(await placedIn(daemon, b), 'h2');
   await settle(daemon);
-  // h1 stays unknown; h2, checked once, is free again after its subject ends.
-  const ender = await job(daemon, 'ender', 'item-a', { input: { end: ['item-a'] } });
-  await pollUntil(daemon, async () => (await daemon.jobs.get(ender))?.status === 'done');
   const status = await buildStatus(p.manifest, p.backend.docs, { host: 'h1' });
-  assert.equal(status.slots.find((slot) => slot.member === 'h1')?.held?.subject, null);
-  assert.equal(status.slots.find((slot) => slot.member === 'h2')?.held, null);
+  assert.equal(status.slots.find((slot) => slot.member === 'h1')?.held?.subject, 'item-a');
+  assert.equal(status.slots.find((slot) => slot.member === 'h2')?.held?.subject, 'item-b');
 });
 
 test('a hold pool member without a record is rebuilt from the retained history: the last run\'s subject, unless a later result ended it', async () => {
@@ -259,14 +252,13 @@ test('a hold pool member without a record is rebuilt from the retained history: 
   const rebuilt = (await p.backend.docs.get<SubjectHold>(SLOT_HOLDS_COLLECTION, 'held.h1'))?.value;
   assert.deepEqual([rebuilt?.subject, rebuilt?.since, rebuilt?.job, rebuilt?.by], ['item-moved', '2026-01-02T00:00:00.000Z', 'j-h1', 'history']);
   assert.ok(p.lines.some((line) => line.includes('rebuilt a slot hold from the last run in it') && line.includes('member=h1')));
-  assert.ok(p.lines.some((line) => line.includes('a slot whose last subject ended is free') && line.includes('member=h2')));
+  assert.ok(p.lines.some((line) => line.includes('a slot no unfinished subject holds is free') && line.includes('member=h2')));
   await settle(daemon);
 });
 
 test('a hold: subject pool keeps a member for its subject between runs; ending the subject frees it and cancels its old queued jobs there', async () => {
   const { p, daemon } = await setup();
   await reported(p, 'h1');
-  await releaseAll(p);
   const first = await job(daemon, 'keep', 'item-a');
   await pollUntil(daemon, async () => (await placedIn(daemon, first)) !== undefined);
   assert.equal(await placedIn(daemon, first), 'h1');
@@ -309,7 +301,6 @@ test('a hold: subject pool keeps a member for its subject between runs; ending t
 test('a subject holds one member of a hold: subject pool: its jobs queued together run there one after the other, and another subject gets the other member', async () => {
   const { p, daemon } = await setup();
   await reported(p, 'h1');
-  await releaseAll(p);
   const a1 = await job(daemon, 'keep', 'item-a');
   const a2 = await job(daemon, 'keep', 'item-a');
   const b = await job(daemon, 'keep', 'item-b');
@@ -331,7 +322,6 @@ test('a subject holds one member of a hold: subject pool: its jobs queued togeth
 
 test('a result\'s slotSubject moves the slot to that subject; a failed run changes no hold; each run\'s input carries the holds', async () => {
   const { p, daemon } = await setup();
-  await releaseAll(p);
   const intake = await job(daemon, 'intake', 'queue', { input: { to: 'item-n' } });
   await pollUntil(daemon, async () => (await daemon.jobs.get(intake))?.status === 'done');
   const moved = (await p.backend.docs.get<SubjectHold>(SLOT_HOLDS_COLLECTION, 'held.h1'))?.value;
@@ -352,7 +342,6 @@ test('a result\'s slotSubject moves the slot to that subject; a failed run chang
 
 test('in doubt the slot is held: when the hold state cannot be read, no member of the pool is handed out', async () => {
   const { p } = await setup();
-  await releaseAll(p);
   const docs = p.backend.docs;
   const failing = { ...docs, list: async <T>(collection: string, filter?: { prefix?: string; where?: Record<string, string> }) => {
     if (collection === SLOT_HOLDS_COLLECTION) throw new Error('state unreachable');
@@ -370,7 +359,6 @@ test('in doubt the slot is held: when the hold state cannot be read, no member o
 
 test('in doubt the slot is held: a run whose hold cannot be written does not start, and no other subject gets its member', async () => {
   const { p } = await setup();
-  await releaseAll(p);
   const docs = p.backend.docs;
   const failing = { ...docs, create: async <T>(collection: string, key: string, value: T, ttlMs?: number) => {
     if (collection === SLOT_HOLDS_COLLECTION) throw new Error('hold write refused');
@@ -417,9 +405,11 @@ test('operator slot release prints what it released and logs an INFO line', asyn
   const { p } = await setup();
   const manifest = join(p.root, 'operator.yaml');
   const cli = (...args: string[]) => run(process.execPath, [CLI_ENTRY, 'slot', ...args, '--manifest', manifest]);
+  const hold: SubjectHold = { pool: 'held', member: 'h1', subject: 'item-a', since: new Date().toISOString(), by: 'h1', job: 'j-a' };
+  await p.backend.docs.create(SLOT_HOLDS_COLLECTION, 'held.h1', hold);
   const released = await cli('release', 'held', 'h1');
-  assert.match(released.stdout, /^released held\/h1 from unknown work \(unknown held\.h1\); any subject may take it now$/m);
-  assert.match(released.stderr, /INFO  slot released pool=held member=h1 subject=unknown/);
+  assert.match(released.stdout, /^released held\/h1 from item-a \(hold j-a\); any subject may take it now$/m);
+  assert.match(released.stderr, /INFO  slot released pool=held member=h1 subject=item-a/);
   assert.equal((await p.backend.docs.get<SlotRelease>(SLOT_RELEASES_COLLECTION, 'held.h1'))?.value.checked, undefined);
   assert.match((await cli('release', 'held', 'h1')).stdout, /^held\/h1 was not held; released anyway/m);
   await assert.rejects(cli('release', 'held', 'h9'), (error: { stderr?: string }) => /pool held has no member h9/.test(error.stderr ?? ''));
@@ -468,15 +458,15 @@ test('status: heldBy counts every subject\'s pins on a slot by kind and names no
 });
 
 test('heldBy groups pins by subject, oldest first, counts each kind, and stops at its bound with the full count', () => {
-  const pin = (kind: PinKind, subject: string | null, at: string): SlotPin => ({ kind, id: 'id-' + at, subject, at });
-  const list: SlotPin[] = [pin('tab', 'item-a', '01'), pin('wait', 'item-b', '02'), pin('tab', 'item-a', '03'), pin('queued', 'item-a', '04'), pin('unknown', null, '05')];
+  const pin = (kind: PinKind, subject: string, at: string): SlotPin => ({ kind, id: 'id-' + at, subject, at });
+  const list: SlotPin[] = [pin('tab', 'item-a', '01'), pin('wait', 'item-b', '02'), pin('tab', 'item-a', '03'), pin('queued', 'item-a', '04'), pin('hold', 'item-c', '05')];
   for (let n = 0; n < 10; n += 1) list.push(pin('wait', 'item-x' + n, String(10 + n)));
   const pins: SlotPins = new Map([['two', new Map([['w1', list]])]]);
   const view = slotHeldBy(pins, 'two', 'w1');
   assert.equal(view?.subjects, 13);
   assert.equal(view?.groups.length, HOLD_GROUPS_LIMIT);
   assert.equal(view?.truncated, true);
-  assert.deepEqual(view?.groups.slice(0, 3), [{ kinds: { queued: 1, tab: 2 } }, { kinds: { wait: 1 } }, { kinds: { unknown: 1 } }]);
+  assert.deepEqual(view?.groups.slice(0, 3), [{ kinds: { queued: 1, tab: 2 } }, { kinds: { wait: 1 } }, { kinds: { hold: 1 } }]);
   assert.deepEqual(Object.keys(view?.groups[0]?.kinds ?? {}), ['queued', 'tab']);
   assert.equal(slotHeldBy(pins, 'two', 'w2'), null);
   const one: SlotPins = new Map([['two', new Map([['w1', [pin('hold', 'item-a', '01')]]])]]);

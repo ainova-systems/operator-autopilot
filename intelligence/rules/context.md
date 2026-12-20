@@ -40,7 +40,7 @@ src/
   engines.ts      argv for command / claude -p, or a claude session when attended / codex exec (resume per subject)
   herdr.ts        the herdr CLI calls: own tab, metadata, run, close, status, notification
   hc.ts           the same calls on Herdr Core (`hc`): a labelled terminal stands for tab and pane
-  terminal.ts     which of the two the manifest's `terminal` names (herdr when unset)
+  terminal.ts     which of the two the manifest's `terminal` names (hc when unset)
   pause.ts        the control/pause record the daemon reads before it starts anything
   claims.ts       compare-and-set leases on opaque subjects (reserved collection subject-claims)
   slot-holds.ts   which members hold a subject's unfinished work; subject holds and releases

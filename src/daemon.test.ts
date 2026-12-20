@@ -12,7 +12,7 @@ import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { processAlive, processIdentity, readJsonFile, runPath, type CommandInfo, type WrapperInfo } from './runfiles.ts';
 import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 import { fireTrigger } from './triggers.ts';
-import { parseManifest } from './manifest.ts';
+import { parseManifest, thisHost } from './manifest.ts';
 import { Daemon, subjectTabKey } from './daemon.ts';
 import { clearPause, readPause, requestPause } from './pause.ts';
 import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
@@ -1820,7 +1820,7 @@ test('a tab an older daemon recorded without its pane closes as before, whatever
   const closes: string[] = [];
   const daemon = p.daemon({ herdr: { ...hostingHerdr(), agentStatus: async () => { throw new Error('herdr did not answer'); }, closeTab: async (tabId) => { closes.push(tabId); return 'closed'; } } });
   await daemon.acquireLeader();
-  await p.backend.docs.replace('tabs', 'wT:t9', { tabId: 'wT:t9', jobId: 'j-old', since: new Date().toISOString(), closeAt: new Date(Date.now() - 1000).toISOString() });
+  await p.backend.docs.replace('tabs', 'wT:t9', { tabId: 'wT:t9', jobId: 'j-old', host: thisHost(), since: new Date().toISOString(), closeAt: new Date(Date.now() - 1000).toISOString() });
   await daemon.poll();
   assert.deepEqual(closes, ['wT:t9']);
 });
@@ -2104,7 +2104,7 @@ test('two unknown answers in one poll are one, and a pane id herdr hands out aga
   const closes: string[] = [];
   const daemon = p.daemon({ herdr: { ...hostingHerdr(), closeTab: async (tabId) => { closes.push(tabId); return 'closed'; } } });
   await daemon.acquireLeader();
-  const record = (tabId: string) => ({ tabId, jobId: 'j-x', since: new Date().toISOString(), closeAt: new Date(Date.now() - 1000).toISOString(), paneId: 'wT:p7', guard: true });
+  const record = (tabId: string) => ({ tabId, jobId: 'j-x', host: thisHost(), since: new Date().toISOString(), closeAt: new Date(Date.now() - 1000).toISOString(), paneId: 'wT:p7', guard: true });
   await p.backend.docs.replace('tabs', 'wT:t7', record('wT:t7'));
   await p.backend.docs.replace('tabs', 'wT:t8', record('wT:t8'));
   await daemon.poll(new Date(Date.now() + 120_000));
@@ -2158,7 +2158,7 @@ test('an unknown answer nobody asked again for a few polls does not confirm a la
   const daemon = p.daemon({ herdr: { ...hostingHerdr(), closeTab: async (tabId) => { closes.push(tabId); return 'closed'; } } });
   await daemon.acquireLeader();
   const t0 = Date.now();
-  const record = (closeAt: number) => ({ tabId: 'wT:t7', jobId: 'j-x', since: new Date(t0).toISOString(), closeAt: new Date(closeAt).toISOString(), paneId: 'wT:p7', guard: true });
+  const record = (closeAt: number) => ({ tabId: 'wT:t7', jobId: 'j-x', host: thisHost(), since: new Date(t0).toISOString(), closeAt: new Date(closeAt).toISOString(), paneId: 'wT:p7', guard: true });
   await p.backend.docs.replace('tabs', 'wT:t7', record(t0 - 1000));
   await daemon.poll(new Date(t0));
   // The tab is kept on purpose for a while: nobody asks about its pane.

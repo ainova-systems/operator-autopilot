@@ -599,9 +599,9 @@ async function commandSlot(values: Values, positionals: string[]): Promise<numbe
     case 'release': {
       if (!arg || !memberArg) throw new UsageError('usage: operator slot release <pool> <member>');
       const { release, held } = await releaseSlot(manifest, docs, arg, memberArg);
-      slotLog().info('slot released', { pool: release.pool, member: release.member, subject: held ? held.subject ?? 'unknown' : undefined, reasons: held ? held.reasons.map((reason) => reason.kind + ' ' + reason.id).join(',') : undefined });
+      slotLog().info('slot released', { pool: release.pool, member: release.member, subject: held ? held.subject : undefined, reasons: held ? held.reasons.map((reason) => reason.kind + ' ' + reason.id).join(',') : undefined });
       print(values, { ...release, released: held }, () => held
-        ? `released ${release.pool}/${release.member} from ${held.subject === null ? 'unknown work' : held.subject || '-'} (${held.reasons.map((reason) => reason.kind + ' ' + reason.id).join(', ')}); any subject may take it now`
+        ? `released ${release.pool}/${release.member} from ${held.subject || '-'} (${held.reasons.map((reason) => reason.kind + ' ' + reason.id).join(', ')}); any subject may take it now`
         : `${release.pool}/${release.member} was not held; released anyway, so nothing recorded before now holds it`);
       return 0;
     }

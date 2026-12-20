@@ -30,7 +30,7 @@ try {
   const rooted = join(work, 'rooted');
   mkdirSync(join(rooted, 'operator'), { recursive: true });
   writeFileSync(join(rooted, 'operator', 'root.md'), '# instructions\n');
-  writeFileSync(join(rooted, 'operator.yaml'), "contract: 1\nproject: rooted\nherdr: { workspace: rooted }\nroot: { instructions: operator/root.md }\nworkflows:\n  tasks: { operations: { discover: { kind: script, command: 'true' } } }\n");
+  writeFileSync(join(rooted, 'operator.yaml'), "contract: 1\nproject: rooted\nstate: { provider: file }\nroot: { instructions: operator/root.md }\nworkflows:\n  tasks: { operations: { discover: { kind: script, command: 'true' } } }\n");
   const described = JSON.parse(run(bin, ['validate', '--offline', '--json', '--manifest', join(rooted, 'operator.yaml')], app));
   if (described.problems?.length) throw new Error(`a manifest with root sessions does not validate: ${described.problems.join('; ')}`);
   console.log(`pack smoke ok: ${packed[0].filename} (${files.length} files), operator ${version}`);

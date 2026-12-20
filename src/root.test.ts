@@ -67,6 +67,7 @@ test('only the primary runs the root sessions once hosts are named', () => {
   const unnamed = parseManifest(`
 contract: 1
 project: acme
+state: { provider: file }
 primary: host-a
 herdr: { workspace: acme }
 root: {}
@@ -78,6 +79,7 @@ workflows:
   const named = parseManifest(`
 contract: 1
 project: acme
+state: { provider: file }
 primary: host-a
 herdr: { workspace: acme }
 root: {}

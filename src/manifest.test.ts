@@ -104,6 +104,7 @@ test('an interactive operation needs a terminal placement and runs claude or a c
   const text = `
 contract: 1
 project: demo
+state: { provider: file }
 workflows:
   w:
     operations:
@@ -125,6 +126,7 @@ test('a claude agent placed in a tab is a warning, since nobody can talk to it; 
   const { manifest, warnings } = parseManifest(`
 contract: 1
 project: demo
+state: { provider: file }
 herdr: { workspace: demo }
 root: {}
 workflows:
@@ -143,6 +145,7 @@ test('notify defaults to an agent\'s questions and failures, and takes only resu
   const text = (notify: string): string => `
 contract: 1
 project: demo
+state: { provider: file }
 workflows:
   w:
     operations:
@@ -166,6 +169,7 @@ test('limit names a limit pool, and read access needs a workspaces pool', () => 
   const text = (review: string): string => `
 contract: 1
 project: demo
+state: { provider: file }
 pools:
   slots: { workspaces: [d1, d2] }
   codex: { limit: 2, slotTtl: 1h }
@@ -193,6 +197,7 @@ test('keepTab keeps a herdr tab open after its run, and needs a herdr placement'
   const text = (op: string): string => `
 contract: 1
 project: demo
+state: { provider: file }
 workflows:
   w:
     operations:
@@ -207,6 +212,7 @@ test('tabs per-subject keeps one herdr tab for the subject, needs a herdr placem
   const text = (op: string): string => `
 contract: 1
 project: demo
+state: { provider: file }
 workflows:
   w:
     operations:
@@ -224,6 +230,7 @@ workflows:
 test('Codex fallback is explicit and refuses untranslatable Claude restrictions', () => {
   const text = (args: string, extra = '') => `contract: 1
 project: demo
+state: { provider: file }
 workflows:
   w:
     operations:
@@ -240,6 +247,7 @@ workflows:
 test('Claude fallback is explicit and only for codex agent operations with a schema', () => {
   const text = (op: string) => `contract: 1
 project: demo
+state: { provider: file }
 workflows:
   w:
     operations:
@@ -260,10 +268,11 @@ function problemsOf(text: string): string {
   assert.fail('the manifest parsed');
 }
 
-test('root sessions add the reserved root workflow with its monitor, and need a herdr workspace', () => {
+test('root sessions add the reserved root workflow with its monitor, in the project\'s herdr workspace unless one is named', () => {
   const text = (extra: string, herdr = 'herdr: { workspace: acme }'): string => `
 contract: 1
 project: acme
+state: { provider: file }
 ${herdr}
 ${extra}
 workflows:
@@ -277,26 +286,29 @@ workflows:
   assert.match(monitor?.prompt ?? '', /templates\/root\/monitor\.md and this project's instructions in \/repo\/operator\/root\.md/);
   assert.equal(parseManifest(text('root: { monitor: false }'), '/repo/operator.yaml').manifest.rootSessions?.monitor, undefined);
   assert.equal(parseManifest(text(''), '/repo/operator.yaml').manifest.workflows.has('root'), false);
-  assert.match(problemsOf(text('root: {}', '')), /root: the root sessions open in herdr: set herdr\.workspace/);
+  const unnamed = parseManifest(text('terminal: herdr\nroot: {}', ''), '/repo/operator.yaml').manifest;
+  assert.deepEqual(unnamed.herdr, { workspace: 'acme' }, 'herdr root sessions need no workspace written');
+  assert.ok(unnamed.rootSessions);
   const unknown = problemsOf(text('root: { colour: red, monitor: { every: 1m } }'));
   assert.match(unknown, /root\.colour: unknown field/);
   assert.match(unknown, /root\.monitor\.every: unknown field/);
 });
 
-test('terminal names where watched runs open: herdr when left out, hc labels its terminals with the project', () => {
+test('terminal names where watched runs open: hc when left out, and either labels its sessions with the project unless herdr.workspace names one', () => {
   const text = (extra: string): string => `
 contract: 1
 project: acme
+state: { provider: file }
 ${extra}
 workflows:
   tasks: { operations: { discover: { kind: script, command: 'true' } } }
 `;
-  const legacy = parseManifest(text(''), '/repo/operator.yaml').manifest;
-  assert.equal(legacy.terminal, 'herdr', 'a manifest from before terminal existed keeps herdr');
-  assert.deepEqual(legacy.herdr, {});
-  const core = parseManifest(text('terminal: hc\nroot: {}'), '/repo/operator.yaml').manifest;
-  assert.equal(core.terminal, 'hc');
-  assert.deepEqual(core.herdr, { workspace: 'acme' }, 'Core has no workspaces: the root needs none named');
+  const unset = parseManifest(text('root: {}'), '/repo/operator.yaml').manifest;
+  assert.equal(unset.terminal, 'hc', 'Herdr Core when the manifest names no terminal');
+  assert.deepEqual(unset.herdr, { workspace: 'acme' }, 'Core has no workspaces: the root needs none named');
+  const herdr = parseManifest(text('terminal: herdr\nroot: {}'), '/repo/operator.yaml').manifest;
+  assert.equal(herdr.terminal, 'herdr', 'herdr stays a choice');
+  assert.deepEqual(herdr.herdr, { workspace: 'acme' }, 'its workspace is the project\'s name by default');
   assert.deepEqual(parseManifest(text('terminal: hc\nherdr: { workspace: other }'), '/repo/operator.yaml').manifest.herdr, { workspace: 'other' });
   assert.equal(parseManifest(text('terminal: herdr\nherdr: { workspace: acme }'), '/repo/operator.yaml').manifest.terminal, 'herdr');
   assert.match(problemsOf(text('terminal: orca')), /terminal: expected herdr or hc/);
@@ -306,6 +318,7 @@ test('primary names a declared host, and root sessions on several hosts need one
   const text = (extra: string): string => `
 contract: 1
 project: acme
+state: { provider: file }
 herdr: { workspace: acme }
 ${extra}
 pools:
@@ -322,6 +335,7 @@ test('a managed worktree member needs a cwd, and clean paths need a managed work
   const text = (member: string): string => `
 contract: 1
 project: acme
+state: { provider: file }
 pools:
   slot: { workspaces: { ${member} } }
 workflows:
@@ -341,6 +355,7 @@ test('a clean path never names the worktree itself, and a managed worktree is ne
   const text = (member: string): string => `
 contract: 1
 project: acme
+state: { provider: file }
 pools:
   slot: { workspaces: { ${member} } }
 workflows:
@@ -355,6 +370,7 @@ test('each managed worktree has a directory of its own', () => {
   const text = (members: string): string => `
 contract: 1
 project: acme
+state: { provider: file }
 pools:
   slot: { workspaces: { ${members} } }
 workflows:
@@ -369,13 +385,13 @@ workflows:
   assert.equal(parseManifest(text('a: { host: h1, cwd: ../x, worktree: true }, b: { host: h2, cwd: ../x, worktree: true }'), '/repo/operator.yaml').manifest.pools.size, 1);
 });
 
-test('state stays on this host unless the manifest names Ainoflow', () => {
-  const { manifest } = parseManifest(VALID.replace('state: { provider: ainoflow }\n', ''), '/repo/operator.yaml');
+test('state.provider is required, and the problem names both choices', () => {
+  assert.match(problemsOf(VALID.replace('state: { provider: ainoflow }\n', '')), /state\.provider: name where the state lives: state: \{ provider: file \} keeps it on this host, state: \{ provider: ainoflow \} shares it between hosts/);
+  assert.match(problemsOf(VALID.replace('state: { provider: ainoflow }', 'state: { dir: ~/s }')), /state\.provider: name where the state lives/);
+  const { manifest } = parseManifest(VALID.replace('state: { provider: ainoflow }', 'state: { provider: file }'), '/repo/operator.yaml');
   assert.equal(manifest.state.provider, 'file');
-  assert.equal(manifest.state.providerDefaulted, true);
   assert.match(manifest.state.dir ?? '', /operator[/\\]_state$/, 'one folder for every project of the user, so shared pools count across them');
   const named = parseManifest(VALID.replace('state: { provider: ainoflow }', 'state: { provider: file, dir: ~/s }'), '/repo/operator.yaml').manifest;
-  assert.equal(named.state.providerDefaulted, undefined);
   assert.match(named.state.dir ?? '', /[/\\]s$/);
 });
 

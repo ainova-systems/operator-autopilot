@@ -10,6 +10,7 @@ import { createFileBackend } from './state/file.ts';
 const manifest = parseManifest(`
 contract: 1
 project: acme
+state: { provider: file }
 pools:
   slot:
     workspaces:
@@ -47,6 +48,7 @@ test('an on-demand slot never gets a directory another slot already uses', () =>
   const crowded = parseManifest(`
 contract: 1
 project: acme
+state: { provider: file }
 pools:
   slot:
     workspaces:
@@ -66,6 +68,7 @@ test('two hosts adding a slot to one pool at once never both get one name', asyn
     const hosted = parseManifest(`
 contract: 1
 project: acme
+state: { provider: file }
 pools:
   slot:
     workspaces:

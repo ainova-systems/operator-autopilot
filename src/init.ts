@@ -19,7 +19,7 @@ export type InitState = 'file' | 'ainoflow';
 
 export interface InitDeps {
   herdr: Herdr;
-  /** Which terminal `herdr` is: it names the check and what to install. herdr when left out. */
+  /** Which terminal `herdr` is: it names the check and what to install. hc when left out. */
   terminal?: TerminalKind;
   /** The state the project starts on; the Ainoflow key is required only for `ainoflow`. */
   state?: InitState;
@@ -138,7 +138,7 @@ export async function preflight(dir: string, project: string, deps: InitDeps): P
   const node = Number(process.versions.node.split('.')[0]);
   checks.push({ name: 'node', required: true, ok: node >= 24, detail: `${process.versions.node}${node >= 24 ? '' : ' - Node 24 or later is needed'}` });
   const herdr = await deps.herdr.available();
-  const terminal = deps.terminal ?? 'herdr';
+  const terminal = deps.terminal ?? 'hc';
   const install = terminal === 'hc'
     ? 'install Herdr Core (https://herdr.dev) so `hc ls` answers; it holds every session'
     : 'install herdr (https://herdr.dev) and start it with `herdr`; it holds every session';
@@ -192,7 +192,7 @@ const STATE_BLOCKS: Record<InitState, string> = {
 
 const TERMINAL_BLOCKS: Record<TerminalKind, string> = {
   hc: '# Watched runs and the root sessions open in Herdr Core terminals, labelled operator.project=__PROJECT__;\n# terminal: herdr places them in herdr tabs instead - docs/manifest.md > terminal.\nterminal: hc',
-  herdr: '# Watched runs and the root sessions open in tabs of this herdr workspace - docs/manifest.md > terminal.\nterminal: herdr\nherdr:\n  workspace: __PROJECT__',
+  herdr: '# Watched runs and the root sessions open in herdr tabs, in the workspace named __PROJECT__ - docs/manifest.md > terminal.\nterminal: herdr',
 };
 
 /**

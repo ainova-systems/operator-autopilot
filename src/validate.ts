@@ -147,8 +147,7 @@ export async function validateProject(manifest: Manifest, warnings: string[], op
       if (op.placement === 'herdr') {
         const pool = op.pool ? manifest.pools.get(op.pool) : undefined;
         if (pool?.kind === 'workspaces') for (const member of pool.members) { if (isLocal(member, thisHost())) herdrWorkspaces.add(member.herdr); }
-        else if (manifest.herdr.workspace) herdrWorkspaces.add(manifest.herdr.workspace);
-        else report.warnings.push(`${where}: placement herdr without a herdr workspace (herdr.workspace or a workspaces pool); it will run headless`);
+        else herdrWorkspaces.add(manifest.herdr.workspace);
       }
       if (options.describe && op.kind === 'script' && op.command) {
         try {
@@ -165,7 +164,7 @@ export async function validateProject(manifest: Manifest, warnings: string[], op
   if (rootSpec) {
     engines.add('claude');
     if (rootSpec.instructions && !existsSync(rootSpec.instructions)) report.problems.push(`root.instructions: ${rootSpec.instructions} does not exist`);
-    if (manifest.herdr.workspace && (await options.herdr.available()) && !(await options.herdr.findWorkspace(manifest.herdr.workspace))) {
+    if ((await options.herdr.available()) && !(await options.herdr.findWorkspace(manifest.herdr.workspace))) {
       report.warnings.push(`herdr workspace ${manifest.herdr.workspace} does not exist yet; the daemon creates it for the root sessions`);
     }
   }
