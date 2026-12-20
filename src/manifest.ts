@@ -103,6 +103,8 @@ export interface WorkflowSpec {
   timezone: string;
   triggers: TriggerSpec[];
   operations: Map<string, OperationSpec>;
+  /** `start`: the operation a note starts on a subject that waits with no run (docs/notes.md). */
+  notes?: { start: string };
 }
 
 /**
@@ -491,7 +493,7 @@ function readWorkflow(reader: Reader, name: string, value: unknown, pools: Map<s
   const path = `workflows.${name}`;
   if (!NAME.test(name)) { reader.problem(path, 'workflow names are lower-case letters, digits and dashes'); return undefined; }
   if (!isObject(value)) { reader.problem(path, 'expected a mapping'); return undefined; }
-  reader.unknownKeys(value, ['enabled', 'timezone', 'triggers', 'operations'], path);
+  reader.unknownKeys(value, ['enabled', 'timezone', 'triggers', 'operations', 'notes'], path);
   if (value['enabled'] !== undefined && typeof value['enabled'] !== 'boolean') reader.problem(`${path}.enabled`, 'expected true or false');
   const enabled = value['enabled'] !== false;
   const timezone = reader.string(value, 'timezone', path) ?? 'UTC';
@@ -548,7 +550,11 @@ function readWorkflow(reader: Reader, name: string, value: unknown, pools: Map<s
       if (on) triggers.push({ kind: 'on', index, name: on, run, subject, input });
     }
   });
-  return { name, enabled, timezone, triggers, operations };
+  const notesRaw = reader.object(value, 'notes', path);
+  reader.unknownKeys(notesRaw, ['start'], `${path}.notes`);
+  const start = reader.string(notesRaw, 'start', `${path}.notes`);
+  if (start && !operations.has(start)) reference(`${path}.notes.start`, `unknown operation ${JSON.stringify(start)}`);
+  return { name, enabled, timezone, triggers, operations, ...(start ? { notes: { start } } : {}) };
 }
 
 export interface LoadedManifest { manifest: Manifest; warnings: string[] }

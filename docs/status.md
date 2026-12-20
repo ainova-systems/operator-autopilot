@@ -39,7 +39,7 @@ title in front or the runtime's answering hint behind it, and a
 failed `--all` entry carries `project` as `{ name }` like a snapshot does.
 
 Fields added later, without changing the meaning of one already there, keep schema 1: `slots[].state`,
-`slots[].held`, `slots[].heldBy`, `slots[].manual` and `slotTotals`.
+`slots[].held`, `slots[].heldBy`, `slots[].manual`, `slotTotals` and `notes`.
 
 | Field | Meaning |
 |---|---|
@@ -86,6 +86,8 @@ Fields added later, without changing the meaning of one already there, keep sche
 | `hosts[].errorsLastHour` | Errors the daemon logged in the hour before its record, or `null`. |
 | `hosts[].startsLastHour` | Daemon starts in the hour before `at`; three or more is a restart loop. `null` without a record. |
 | `hosts[].paused` | The pause this host obeys, shaped like `paused`, or `null`. |
+| `notes.pending` | Notes waiting for a run of their subject ([notes.md](notes.md)). |
+| `notes.dropped[]` | The newest dropped notes: `{ id, subject, reason }` - why each reaches no run (`unknown subject`, `its subject ended`, or pending for more than 7 days). Never a note's text. |
 | `operations[]` | Per operation with a retained run that finished in the last 7 days: `{ workflow, operation, runs, medianSeconds, maxSeconds }`, the duration running from the run's start to its outcome. |
 
 ## Bounds
@@ -99,6 +101,7 @@ Fields added later, without changing the meaning of one already there, keep sche
 | `attention.blocked` | 20 |
 | `failures.recent` | 5 (`lastDay` is the total) |
 | `operations` | 100 |
+| `notes.dropped` | 5 (newest first; `notes.pending` is a total) |
 | `providers`, `hosts` | one per provider and host the manifest names |
 
 Failures and run times count only the job records still retained: `runtime.retention` decides how far

@@ -9,7 +9,8 @@ import { promisify } from 'node:util';
 import { JobStore, type JobRecord } from './jobs.ts';
 import { CLI_ENTRY } from './launch.ts';
 import { coolingProvider, rememberQuota } from './provider-quota.ts';
-import { createTestProject, type TestProject } from './test-support/project.ts';
+import { createTestProject, pollUntil, type TestProject } from './test-support/project.ts';
+import { runPath } from './runfiles.ts';
 
 const run = promisify(execFile);
 // The CLI under test must never reach the herdr of the session running the suite: a daemon placing a
@@ -305,4 +306,39 @@ test('validate refuses file state on a manifest naming several hosts, offline to
     assert.notEqual(validated.code, 0, `validate ${extra.join(' ')} passed`);
     assert.match(validated.stdout + validated.stderr, /file state stays on one host, and this manifest names several \(vm1, vm2\)/);
   }
+});
+
+test('AC7: operator note takes the path a result note takes, and operator job shows its deliveries without the text', async () => {
+  const p = await createTestProject();
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  const unknown = await cli(['note', 'demo', '--subject', 'item-1', '--id', 'c-1', '--text', 'Check the footer.', '--manifest', manifest]);
+  assert.equal(unknown.code, 3, unknown.stderr);
+  assert.match(unknown.stdout, /^new, dropped: note c-1 for demo\/item-1 \(unknown subject/);
+  const queued = await cli(['enqueue', 'demo', 'work', '--subject', 'item-2', '--id', 'w-2', '--input', '{"seconds":1}', '--manifest', manifest]);
+  const jobId = /job (j[0-9a-f]+)/.exec(queued.stdout)?.[1] ?? '';
+  const textFile = join(p.root, 'note.txt');
+  await writeFile(textFile, 'Check   the footer.\n');
+  const first = await cli(['note', 'demo', '--subject', 'item-2', '--id', 'c-2', '--text-file', textFile, '--manifest', manifest]);
+  assert.equal(first.code, 0, first.stderr);
+  assert.match(first.stdout, /^new: note c-2 for demo\/item-2 is pending/);
+  const again = await cli(['note', 'demo', '--subject', 'item-2', '--id', 'c-2', '--text', 'Something else.', '--manifest', manifest, '--json']);
+  assert.equal(again.code, 0, again.stderr);
+  assert.deepEqual(JSON.parse(again.stdout), { outcome: 'known', id: 'c-2', workflow: 'demo', subject: 'item-2', state: 'pending', reason: null, deliveries: [] });
+  for (const args of [['--text', ''], ['--text', 'x'.repeat(2001)], ['--text', 'a', '--text-file', textFile], []]) {
+    assert.equal((await cli(['note', 'demo', '--subject', 'item-2', '--id', 'c-3', ...args, '--manifest', manifest])).code, 2, args.join(' '));
+  }
+  assert.equal((await cli(['note', 'nope', '--subject', 'item-2', '--id', 'c-3', '--text', 'a', '--manifest', manifest])).code, 2);
+  assert.equal((await cli(['state', 'delete', 'notes', 'any', '--manifest', manifest])).code, 2, 'the runtime owns the notes collection');
+  // The daemon hands it to the subject's next run exactly as it hands a result's note.
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await pollUntil(daemon, async () => (await daemon.jobs.get(jobId))?.status === 'done');
+  const input = JSON.parse(await readFile(runPath((await daemon.jobs.get(jobId))?.run?.runDir ?? '', 'input'), 'utf8')) as { notes?: { id: string; text: string }[] };
+  assert.deepEqual(input.notes?.map((note) => [note.id, note.text]), [['c-2', 'Check   the footer.\n']]);
+  const shown = await cli(['job', jobId, '--manifest', manifest]);
+  assert.equal(shown.code, 0, shown.stderr);
+  const notes = (JSON.parse(shown.stdout) as { notes: { id: string; how: string; at: string }[] }).notes;
+  assert.deepEqual(notes.map((note) => [note.id, note.how, Object.keys(note)]), [['c-2', 'input', ['id', 'how', 'at']]]);
+  assert.ok(!shown.stdout.includes('footer'), 'operator job never shows a note\'s text');
 });

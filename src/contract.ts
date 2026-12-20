@@ -55,6 +55,11 @@ export interface OperationResult {
    * after the run is collected: a list it refuses is recorded as a refusal and never fails the run.
    */
   tasks?: { list: unknown; complete: unknown };
+  /**
+   * The result's `notes` as written, when it carries them. notes.ts judges them after the run is
+   * collected: a note it refuses is dropped with its reason on the job and never fails the run.
+   */
+  notes?: unknown;
 }
 
 export interface OperationInput {
@@ -69,10 +74,13 @@ export interface OperationInput {
   member?: string;
   /** With a `hold: subject` pool in the manifest: the project's subject holds when the run was placed, bounded. */
   slotHolds?: { pool: string; member: string; subject: string; since: string }[];
+  /** A person's notes about the subject, oldest first, at most 100 (notes.ts, docs/notes.md). */
+  notes?: { id: string; text: string; createdAt: string }[];
   agent?: { engine: string; skill?: string; agent?: string; outputPath?: string };
 }
 
-export type TriggerKind = 'timer' | 'cli' | 'next' | 'resume' | 'manual' | 'event';
+/** `note`: started by a note on a subject that waits (`workflows.<name>.notes.start`). */
+export type TriggerKind = 'timer' | 'cli' | 'next' | 'resume' | 'manual' | 'event' | 'note';
 
 /** Workspace member names follow the manifest's name rule. */
 export function isMemberName(value: unknown): value is string {
@@ -204,6 +212,7 @@ export function parseResult(raw: unknown, defaultSubject: string): ParseOutcome<
       ...(endSubjects ? { endSubjects } : {}),
       ...(typeof slotSubject === 'string' ? { slotSubject } : {}),
       ...(tasks ? { tasks } : {}),
+      ...(raw['notes'] !== undefined ? { notes: raw['notes'] } : {}),
     },
   };
 }

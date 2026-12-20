@@ -403,3 +403,16 @@ test('base names a branch slots start from, and is left out by default', () => {
   }
   assert.throws(() => parseManifest(`${VALID}base: 7\n`, '/repo/operator.yaml'), /manifest\.base: expected a non-empty string/);
 });
+
+test('workflows.<name>.notes.start names an operation of its workflow', () => {
+  const withNotes = VALID.replace('    timezone: Europe/Helsinki\n', '    timezone: Europe/Helsinki\n    notes: { start: review-verdict }\n');
+  assert.deepEqual(parseManifest(withNotes, '/repo/operator.yaml').manifest.workflows.get('development')?.notes, { start: 'review-verdict' });
+  assert.equal(parseManifest(VALID, '/repo/operator.yaml').manifest.workflows.get('development')?.notes, undefined);
+  const unknown = VALID.replace('    timezone: Europe/Helsinki\n', '    timezone: Europe/Helsinki\n    notes: { start: nowhere, after: 1 }\n');
+  assert.throws(() => parseManifest(unknown, '/repo/operator.yaml'), (error: unknown) => {
+    assert.ok(error instanceof ManifestError);
+    assert.ok(error.problems.includes('workflows.development.notes.after: unknown field'));
+    assert.ok(error.problems.includes('workflows.development.notes.start: unknown operation "nowhere"'));
+    return true;
+  });
+});

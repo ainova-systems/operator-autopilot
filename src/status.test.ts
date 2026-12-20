@@ -16,6 +16,7 @@ import { EXTRA_SLOTS_COLLECTION, type ExtraSlot } from './slots.ts';
 import { allStatusText, buildStatus, serviceProjects, statusText, STATUS_LIMITS, waitQuestion, type ProjectError, type StatusSnapshot } from './status.ts';
 import { createTestProject, type TestProject } from './test-support/project.ts';
 import { WaitStore } from './waits.ts';
+import { NoteStore } from './notes.ts';
 
 const run = promisify(execFile);
 const projects: TestProject[] = [];
@@ -28,7 +29,7 @@ after(async () => {
 const NOW = new Date('2026-06-01T12:00:00.000Z');
 const ago = (ms: number): string => new Date(NOW.getTime() - ms).toISOString();
 const MIN = 60_000;
-const SECTIONS = ['schema', 'at', 'project', 'paused', 'root', 'slots', 'slotTotals', 'queue', 'attention', 'failures', 'providers', 'hosts', 'operations'];
+const SECTIONS = ['schema', 'at', 'project', 'paused', 'root', 'slots', 'slotTotals', 'queue', 'attention', 'failures', 'providers', 'hosts', 'operations', 'notes'];
 
 async function project(): Promise<TestProject> {
   const p = await createTestProject();
@@ -58,6 +59,22 @@ test('a fresh project: every section, every workspace member free, a host withou
   assert.deepEqual(status.hosts, [{ host: 'h1', reported: false, at: null, stale: true, version: null, startedAt: null, disk: null, errorsLastHour: null, startsLastHour: null, paused: null }]);
   assert.equal(status.paused, null);
   assert.deepEqual(status.root, { configured: false, monitor: false, communication: { recorded: false, host: null }, inbox: { undelivered: 0 }, monitorLastRunAt: null });
+  assert.deepEqual(status.notes, { pending: 0, dropped: [] });
+});
+
+test('notes: how many wait for a run, and the newest five dropped with their reason, never their text', async () => {
+  const p = await project();
+  const store = new NoteStore(p.backend.docs, p.manifest.runtime.retentionMs);
+  await p.backend.docs.create('jobs', 'j-known', job('j-known', { subject: 'item-1' }));
+  await store.apply([{ id: 'p-1', workflow: 'demo', subject: 'item-1', text: 'keep me' }, { id: 'p-2', workflow: 'demo', subject: 'item-1', text: 'keep me' }], { by: 'cli' });
+  await store.apply(Array.from({ length: 6 }, (_, index) => ({ id: 'u-' + index, workflow: 'demo', subject: 'gone-' + index, text: 'secret text' })), { by: 'cli' });
+  const status = await buildStatus(p.manifest, p.backend.docs, { now: NOW, host: 'h1' });
+  assert.equal(status.notes.pending, 2);
+  assert.equal(status.notes.dropped.length, 5);
+  assert.deepEqual(status.notes.dropped[0] && Object.keys(status.notes.dropped[0]), ['id', 'subject', 'reason']);
+  assert.match(status.notes.dropped[0]?.reason ?? '', /^unknown subject/);
+  assert.ok(!JSON.stringify(status).includes('secret text'));
+  assert.match(statusText(status), /^notes: 2 pending, 5 recently dropped$/m);
 });
 
 test('the queue counts what the job list holds queued and names the oldest item with its age', async () => {

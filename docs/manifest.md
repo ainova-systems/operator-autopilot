@@ -214,6 +214,8 @@ holds it ([docs/status.md](status.md)).
 | `timezone` | IANA time zone | `UTC` | The zone its `cron` triggers read. |
 | `triggers` | list | `[]` | [Triggers](#triggers). |
 | `operations` | mapping of name to operation | `{}` | [Operations](#operations). |
+| `notes` | mapping | | How a person's notes reach a subject's runs ([docs/notes.md](notes.md)). Without it, a note waits for the subject's next run. |
+| `notes.start` | operation name of this workflow | | The operation a note starts, once per batch of pending notes, on a subject that has an open wait and no queued or running job: in the subject's slot, with the notes in its input. It resolves no wait. Unset: nothing starts for a note. |
 
 ## Triggers
 

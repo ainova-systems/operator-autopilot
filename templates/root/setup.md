@@ -68,6 +68,16 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
   operation run `operator tasks clear`, which forgets the list and its source. At most 1000 tasks and
   1 MiB; a refused list never fails the run. Without it there is no task board: the person sees runs
   and slots, never which task they belong to. Every field is in the Operator repository's docs/tasks.md.
+- **Notes (optional).** Discovery may add `notes` to its result: a person's comments about a task,
+  each `{id, workflow, subject, text}` (id up to 200 characters, text up to 2000, at most 100 per
+  result), returned every cycle with a stable id such as the comment's own - the same id is stored
+  once. The runtime types a note into the subject's live interactive session, else hands it in the
+  input of the subject's next run as `notes`; the skills a run uses should read that field.
+  `workflows.<name>.notes.start` optionally names an operation a note starts on a subject that waits
+  on a question with no run. A note never answers a question - that is still `operator trigger`.
+  `operator note` sends one by hand. Without notes, a comment written while a run works reaches it
+  only when the run ends and discovery reads it again, and one written meanwhile can be lost. Every
+  rule is in the Operator repository's docs/notes.md.
 - **Subjects.** A subject is one piece of work - a task, a pull request. It starts with the first run
   that names it and ends only when a result names it in `endSubjects`: that closes its per-subject
   tabs, ends its waits, frees its slot hold and cancels its queued jobs in hold pools. Required: the

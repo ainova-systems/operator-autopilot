@@ -14,6 +14,7 @@ import type { DocStore } from './state/types.ts';
 import type { TerminalKind } from './terminal.ts';
 import { RUNTIME_VERSION } from './version.ts';
 import { WaitStore } from './waits.ts';
+import { notesSummary, NOTE_LIMITS } from './notes.ts';
 
 /**
  * `operator status`: a bounded, read-only snapshot of a project's health and generic work summary.
@@ -94,7 +95,11 @@ export interface StatusSnapshot {
   providers: CooldownView[];
   hosts: HostView[];
   operations: OperationView[];
+  /** Added later under schema 1: the notes waiting for a run, and the newest ones dropped (docs/notes.md). */
+  notes: NotesView;
 }
+
+export interface NotesView { pending: number; dropped: { id: string; subject: string; reason: string | null }[] }
 
 /** One entry of operator status --all: a project's snapshot, or why it has none. */
 export type ProjectStatus = StatusSnapshot | ProjectError;
@@ -170,7 +175,7 @@ function reportedHosts(manifest: Manifest, records: HostHealth[], here: string):
 export async function buildStatus(manifest: Manifest, docs: DocStore, options: { now?: Date; host: string }): Promise<StatusSnapshot> {
   const now = options.now ?? new Date();
   const time = now.getTime();
-  const [jobs, waits, healthDocs, activityDocs, cooldownDocs, extraSlots, rootSession, inbox] = await Promise.all([
+  const [jobs, waits, healthDocs, activityDocs, cooldownDocs, extraSlots, rootSession, inbox, notes] = await Promise.all([
     new JobStore(docs, manifest.runtime.retentionMs).list(),
     new WaitStore(docs).listOpen(),
     docs.list<unknown>(HOST_HEALTH_COLLECTION),
@@ -179,6 +184,7 @@ export async function buildStatus(manifest: Manifest, docs: DocStore, options: {
     listExtraSlots(docs),
     manifest.rootSessions ? docs.get<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication') : Promise.resolve(undefined),
     manifest.rootSessions ? docs.list<InboxItem>(ROOT_INBOX_COLLECTION) : Promise.resolve([]),
+    notesSummary(docs),
   ]);
   // Read only: a member a hold pool would adopt is shown as the daemon would judge it, never written.
   const { pins } = await readSlotPins(manifest, docs, undefined, jobs);
@@ -343,6 +349,7 @@ export async function buildStatus(manifest: Manifest, docs: DocStore, options: {
       .sort((a, b) => a.workflow.localeCompare(b.workflow) || a.operation.localeCompare(b.operation))
       .slice(0, STATUS_LIMITS.operations)
       .map((entry) => ({ workflow: entry.workflow, operation: entry.operation, runs: entry.values.length, medianSeconds: median(entry.values), maxSeconds: Math.max(...entry.values) })),
+    notes: { pending: notes.pending, dropped: notes.dropped.slice(0, NOTE_LIMITS.droppedShown).map((note) => ({ id: note.id, subject: note.subject, reason: clean(note.reason) })) },
   };
 }
 
@@ -384,6 +391,8 @@ export function statusText(status: StatusSnapshot): string {
     'attention: ' + status.attention.waits.count + ' open wait(s), ' + status.attention.blocked.length + ' blocked run(s)',
     ...status.attention.waits.items.map((wait) => '  wait ' + wait.id + '  ' + wait.workflow + ' resumes ' + wait.resume + '  ' + (wait.subject || '-') + '  since ' + ago(wait.createdAt) + (wait.question ? '\n    ' + wait.question : '')),
     ...status.attention.blocked.map((run) => '  blocked ' + run.id + '  ' + run.workflow + '/' + run.operation + '  ' + (run.subject || '-') + '  on ' + run.host + (run.lastMessage ? '\n    last: ' + run.lastMessage : '')),
+    ...(status.notes.pending > 0 || status.notes.dropped.length > 0 ? ['notes: ' + status.notes.pending + ' pending, ' + status.notes.dropped.length + ' recently dropped'] : []),
+    ...status.notes.dropped.map((note) => '  dropped ' + note.id + '  ' + (note.subject || '-') + ': ' + (note.reason ?? 'no reason recorded')),
     'failures: ' + status.failures.lastDay + ' in the last 24h',
     ...status.failures.recent.map((failure) => '  ' + ago(failure.finishedAt) + '  ' + failure.workflow + '/' + failure.operation + '  ' + (failure.subject || '-') + '  on ' + (failure.host ?? '-') + ': ' + (failure.reason ?? 'no reason recorded')),
     'providers: ' + (status.providers.length === 0 ? 'no cooldown' : status.providers.length + ' cooling down'),

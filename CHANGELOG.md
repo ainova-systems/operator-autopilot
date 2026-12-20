@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A result may return `notes`, a person's comments about a subject, and `operator note` sends one by hand: the runtime stores each id once, types it into the subject's live interactive session or hands it in its next run's input, can start `workflows.<name>.notes.start` for a subject that waits, and drops with a root notice a note it cannot deliver (docs/notes.md); the state collection `notes` is now reserved.
+
 ## [0.23.0] - 2026-12-20
 
 - A discovery result may publish the project's task list (`tasks`, `tasksComplete`): `operator tasks`, `operator task <projectId> <id>` and `operator tasks clear` show it with each task's runs, waits, slot, terminal and cooldown (docs/tasks.md); the list is kept once in the state, written only when it changes, and taken out of the run's result file once applied, and `terminal: hc` labels each job's terminal with its project id, workflow and subject.
