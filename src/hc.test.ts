@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { APP_LAYOUT_DOC, appSpace, createHc, defaultHcDocReader, defaultHcDocs, hcRefusal, hcStatus, listHcPanes, nameAppTab, nameAppTabOnce, type HcDocs, type HcExec } from './hc.ts';
+import { APP_LAYOUT_DOC, appSpace, createHc, defaultHcDocReader, defaultHcDocs, hcRefusal, hcStatus, listHcPanes, nameAppSpace, nameAppTab, nameAppTabOnce, type HcDocs, type HcExec } from './hc.ts';
 import { createLogger } from './log.ts';
 import { HerdrRefusal } from './herdr.ts';
 import { createTerminal } from './terminal.ts';
@@ -253,6 +253,48 @@ test('a name a person gave the tab is never replaced, nor a tab the runtime did 
   await other.hc.setTitle('t7', 'item-1 op:fix');
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(foreign.writes, 0);
+});
+
+test('a space the runtime made is named after the workspace with its tab, and a space a person named keeps its name', async () => {
+  const ours = appSpace(undefined, 'demo', 'demo');
+  // The App creates the runtime's space for its first terminal, named after that terminal's folder.
+  const withSpace = (name: string, tabId: string): { spaces: unknown[] } => ({
+    spaces: [
+      { id: 'spMine', name: 'notes', tabs: [{ id: 'tbPerson', name: 'scratch' }] },
+      { id: ours, name, tabs: [{ id: tabId, name: '' }] },
+    ],
+  });
+  const docs = fakeDocs({ spaces: [{ id: 'spMine', name: 'notes', tabs: [{ id: 'tbPerson', name: 'scratch' }] }] });
+  const { hc, lines, tab } = namingHc(docs);
+  await hc.createTab('demo', '/work/demo_checkout', 'operator: root');
+  docs.value = withSpace('demo_checkout', tab());
+  await until(() => tabsOf(docs.value).some((entry) => entry.name === 'operator: root'));
+  const spaces = (docs.value as { spaces: { id: string; name: string }[] }).spaces;
+  assert.deepEqual(spaces.map((space) => space.name), ['notes', 'demo'], 'the runtime\'s space carries the workspace name; the person\'s keeps its own');
+  assert.equal(docs.writes, 1, 'the tab and its space are named in one write');
+  assert.equal(lines.filter((line) => line.includes('named the Herdr App tab')).length, 1);
+
+  // A name a person gave the runtime's space is left as it is.
+  const renamed = fakeDocs({ spaces: [{ id: 'spMine', name: 'notes', tabs: [{ id: 'tbPerson', name: 'scratch' }] }] });
+  const second = namingHc(renamed);
+  await second.hc.createTab('demo', '/work/demo_checkout', 'operator: root');
+  renamed.value = withSpace('my project', second.tab());
+  await until(() => tabsOf(renamed.value).some((entry) => entry.name === 'operator: root'));
+  assert.deepEqual((renamed.value as { spaces: { name: string }[] }).spaces.map((space) => space.name), ['notes', 'my project']);
+});
+
+test('nameAppSpace names an unnamed space or one named after a folder, and answers why any other keeps its name', () => {
+  const value = { spaces: [{ id: 'spA', name: 'repo_dir', tabs: [] }, { id: 'spB', name: '', tabs: [] }] };
+  const folders = new Set(['repo_dir']);
+  const named = nameAppSpace(value, 'spA', 'demo', folders);
+  assert.ok(typeof named === 'object');
+  assert.deepEqual((named.layout as typeof value).spaces.map((space) => space.name), ['demo', '']);
+  assert.deepEqual(value.spaces.map((space) => space.name), ['repo_dir', ''], 'the layout read is not changed in place');
+  assert.ok(typeof nameAppSpace(value, 'spB', 'demo', folders) === 'object');
+  assert.equal(nameAppSpace({ spaces: [{ id: 'spA', name: 'demo' }] }, 'spA', 'demo', folders), 'named');
+  assert.equal(nameAppSpace({ spaces: [{ id: 'spA', name: 'my project' }] }, 'spA', 'demo', folders), 'person');
+  assert.equal(nameAppSpace(value, 'spMissing', 'demo', folders), 'absent');
+  assert.equal(nameAppSpace(undefined, 'spA', 'demo', folders), 'absent');
 });
 
 test('nameAppTab answers why a tab keeps its name and changes only that tab\'s name', () => {

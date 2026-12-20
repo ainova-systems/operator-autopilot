@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - The root's setup task opens with how work is meant to run - a task keeps its slot and its conversation for its whole life, slots are cheap and a `limit` pool caps the runs at once - and asks the person to choose that or record why not.
+- Fixed `terminal: hc`: a Herdr App space the runtime creates for a workspace now carries the workspace's name instead of the checkout's folder name; a name a person gave the space stays.
 
 - Changed: `state.provider` is required - a manifest without it is refused with the fix to write, `state: { provider: file }` or `state: { provider: ainoflow }`; an existing manifest that leaves it out must add it.
 - Changed: a manifest without `terminal` opens its watched runs and root sessions in Herdr Core (`hc`); an existing herdr project that leaves it out must add `terminal: herdr`.
