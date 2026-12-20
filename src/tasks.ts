@@ -6,7 +6,7 @@ import { OperatorError } from './errors.ts';
 import { declaredHosts, namesHosts, type Manifest } from './manifest.ts';
 import { readPause } from './pause.ts';
 import { cooldownKey, PROVIDER_COOLDOWNS, type QuotaWait } from './provider-quota.ts';
-import { readSlotPins } from './slot-holds.ts';
+import { readSlotPins, type SlotPin } from './slot-holds.ts';
 import { listExtraSlots } from './slots.ts';
 import type { DocStore } from './state/types.ts';
 import { SUBJECT_TABS_COLLECTION, TABS_COLLECTION, type SubjectTab } from './subject-tabs.ts';
@@ -251,7 +251,8 @@ export function parseTasks(carried: { list: unknown; complete: unknown } | undef
   const seen = new Set<string>();
   const duplicates = new Set<string>();
   for (const task of tasks) (seen.has(task.id) ? duplicates : seen).add(task.id);
-  if (duplicates.size > 0) return refused('duplicate-id', 'tasks: ids listed more than once: ' + listedErrors([...duplicates]));
+  // The count only: an id is the project's own key, and the detail reaches a log line and the attempt record.
+  if (duplicates.size > 0) return refused('duplicate-id', 'tasks: ' + duplicates.size + (duplicates.size === 1 ? ' id is' : ' ids are') + ' listed more than once');
   const bytes = Buffer.byteLength(JSON.stringify(tasks));
   if (bytes > TASK_LIMITS.bytes) return refused('too-large', 'tasks: ' + bytes + ' bytes, at most ' + TASK_LIMITS.bytes);
   return { ok: true, tasks, complete };
@@ -277,7 +278,18 @@ export function isTasksState(value: unknown): value is TasksState {
 
 const sameSource = (a: TaskSource | null | undefined, b: TaskSource): boolean => a !== null && a !== undefined && a.workflow === b.workflow && a.operation === b.operation;
 
-const contentHash = (tasks: KeptTask[]): string => createHash('sha256').update(JSON.stringify(tasks)).digest('hex');
+/** JSON with every object's keys sorted, recursively, and arrays in their order: the same cards serialize the same whatever key order a store returns. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map((item) => (item === undefined ? 'null' : canonicalJson(item))).join(',') + ']';
+  if (isObject(value)) {
+    const keys = Object.keys(value).filter((key) => value[key] !== undefined).sort();
+    return '{' + keys.map((key) => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/** The hash a body is written and verified under, over the cards' canonical JSON. */
+const contentHash = (tasks: KeptTask[]): string => createHash('sha256').update(canonicalJson(tasks)).digest('hex');
 
 /** The prefix of every body key; the generation follows it. */
 export const BODY_PREFIX = 'body-';
@@ -375,7 +387,10 @@ export async function applyTasks(docs: DocStore, from: TaskSource, result: { fai
       else {
         const source = state?.source ?? from;
         const hash = contentHash(tasks);
-        const same = state?.body?.hash === hash;
+        // The cards the state names count as kept only while their body verifies: an identical list
+        // over a missing or altered body writes a fresh body, so this publication repairs it.
+        const currentOk = (await verifiedBody(docs, state?.body)) !== undefined;
+        const same = currentOk && state?.body?.hash === hash;
         const ref: BodyRef = same && state?.body
           ? { ...state.body, at, complete: publication.complete }
           : { key: bodyKey(generation, hash), hash, generation, at, complete: publication.complete, count: tasks.length };
@@ -387,7 +402,7 @@ export async function applyTasks(docs: DocStore, from: TaskSource, result: { fai
         }
         step = {
           applied: { outcome: 'stored', tasks: tasks.length, complete: publication.complete, source, bodyWritten: !same, generation },
-          state: { schema: TASKS_SCHEMA, generation, source, at, complete: publication.complete, attempt: { at, ok: true, error: null, detail: null }, body: ref, previous: same ? state?.previous ?? null : state?.body ?? null },
+          state: { schema: TASKS_SCHEMA, generation, source, at, complete: publication.complete, attempt: { at, ok: true, error: null, detail: null }, body: ref, previous: same || !currentOk ? state?.previous ?? null : state?.body ?? null },
           newBody: !same,
         };
       }
@@ -545,6 +560,20 @@ async function readRecords(manifest: Manifest, docs: DocStore, hosts: string[]):
   };
 }
 
+/**
+ * The workflow whose record put a pin on a member: the wait, the queued job, the kept per-subject tab,
+ * or the run that started a subject hold. Undefined only for a hold whose run is no longer retained;
+ * a pin whose record is gone otherwise names no workflow this read can match, so it is `null`.
+ */
+function pinWorkflow(records: RuntimeRecords, pin: SlotPin): string | null | undefined {
+  switch (pin.kind) {
+    case 'wait': return records.waits.find((wait) => wait.id === pin.id)?.workflow ?? null;
+    case 'queued': return records.jobs.find((job) => job.id === pin.id)?.workflow ?? null;
+    case 'tab': return records.subjectTabs.find((tab) => tab.tabId === pin.id && tab.subject === pin.subject)?.workflow ?? null;
+    case 'hold': return records.jobs.find((job) => job.id === pin.id)?.workflow;
+  }
+}
+
 /** The pools the operations of one workflow run in. */
 function workflowPools(manifest: Manifest, workflow: string): Set<string> {
   const pools = new Set<string>();
@@ -589,11 +618,18 @@ function runtimeFacts(manifest: Manifest, records: RuntimeRecords, pair: TaskSub
   if (inSlot?.run && placedSlot?.member !== undefined) {
     slot = { pool: placedSlot.pool, member: placedSlot.member, host: inSlot.run.host, held: pinned(placedSlot.pool, placedSlot.member) };
   } else {
-    // A pin names a subject and a member; only the pools this workflow's operations use can hold its subject.
+    // A pin names a subject and a member, and its record names the workflow: a wait, a queued job or a
+    // kept tab its own, a subject hold the run that started it. A hold whose run is no longer retained
+    // names no workflow any more, so it counts in a pool this workflow's operations use.
     const pools = workflowPools(manifest, pair.workflow);
+    const ofPair = (pin: SlotPin): boolean => {
+      if (pin.subject !== pair.subject) return false;
+      const workflow = pinWorkflow(records, pin);
+      return workflow === pair.workflow || workflow === undefined;
+    };
     for (const [pool, members] of records.pins) {
       if (!pools.has(pool)) continue;
-      const member = [...members.entries()].find(([, list]) => list.some((pin) => pin.subject === pair.subject))?.[0];
+      const member = [...members.entries()].find(([, list]) => list.some(ofPair))?.[0];
       if (member !== undefined) { slot = { pool, member, host: memberHost(pool, member), held: true }; break; }
     }
   }
