@@ -37,6 +37,7 @@ import { releaseSlot, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION } from './
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
 import { WaitStore } from './waits.ts';
 import { NOTE_LIMITS, NOTES_COLLECTION, NoteStore, parseNotes } from './notes.ts';
+import { herdrExtension } from './herdr-extension.ts';
 import { RUNTIME_VERSION } from './version.ts';
 
 const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
@@ -49,6 +50,8 @@ const HELP = `operator ${RUNTIME_VERSION} - runs a project's workflow operations
 Usage: operator <command> [options]
 
 Commands:
+  herdr install|update|status|remove
+                                   Manage Operator + Tasks in Herdr Desktop on this workstation
   init [--project <name>] [--state file|ainoflow] [--terminal hc|herdr]
                                    Set up this checkout: check what it needs, write a starter manifest and
                                    discovery where none exists, and start the root's communication session
@@ -959,6 +962,14 @@ export async function main(argv: string[]): Promise<number> {
   if (values.help || !command) { process.stdout.write(HELP); return command || values.help ? 0 : 2; }
   try {
     switch (command) {
+      case 'herdr': {
+        const [action] = rest;
+        if (rest.length !== 1 || (action !== 'install' && action !== 'update' && action !== 'status' && action !== 'remove')) {
+          throw new UsageError('usage: operator herdr install|update|status|remove');
+        }
+        process.stdout.write(herdrExtension(action) + '\n');
+        return 0;
+      }
       case 'init': return await commandInit(values);
       case 'slot': return await commandSlot(values, rest);
       case 'event': return await commandEvent(values, rest);

@@ -17,6 +17,20 @@ A project can have a root: a Claude session the person talks to, and a monitor t
 failed and stuck jobs and into hosts that need a look ([Root sessions](#root-sessions), designed in [docs/root-sessions.md](docs/root-sessions.md));
 `operator init` sets one up in any repository. What comes next is [ROADMAP.md](ROADMAP.md).
 
+## Operator + Tasks for Herdr Desktop
+
+On the workstation with Herdr Desktop 0.1.21 and Node.js 24 or newer, put `herdr-app` on
+`PATH` and run the following command outside any project. Open **Operator status** or
+**Operator tasks** from the command palette. Both views ship as one optional extension.
+
+```sh
+npx @ainova-systems/operator@latest herdr install
+```
+
+The installer leaves your layout, project hosts and services alone.
+See the [Desktop guide](https://github.com/ainova-systems/operator-autopilot/blob/master/docs/herdr-desktop.md)
+for requirements, local settings, update, rollback and removal.
+
 ## Fast start
 
 The quickest way, on a host with Herdr Core (`hc`) and Claude Code: install the runtime (prompt 1 below, or
