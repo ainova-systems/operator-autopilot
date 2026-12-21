@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-21
+
 - `operator herdr install` adds Operator status and Operator tasks to the Herdr Desktop palette as one optional workstation extension with update, status and removal commands.
 
 ## [0.24.0] - 2026-12-20
