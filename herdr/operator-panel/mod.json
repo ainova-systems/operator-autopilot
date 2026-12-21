@@ -1,0 +1,17 @@
+{
+  "place": "none",
+  "overlay": {
+    "width": 490,
+    "height": 0.88
+  },
+  "palette": [
+    {
+      "title": "Operator status",
+      "command": "mod.open",
+      "args": {
+        "name": "operator-panel"
+      },
+      "words": "projects machines slots"
+    }
+  ]
+}

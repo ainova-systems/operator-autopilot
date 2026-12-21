@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `operator herdr install` adds Operator status and Operator tasks to the Herdr Desktop palette as one optional workstation extension with update, status and removal commands.
+
 ## [0.24.0] - 2026-12-20
 
 - A result may return `notes`, a person's comments about a subject, and `operator note` sends one by hand: the runtime stores each id once, types it into the subject's live interactive session or hands it in its next run's input, can start `workflows.<name>.notes.start` for a subject that waits, and drops with a root notice a note it cannot deliver (docs/notes.md); the state collection `notes` is now reserved.

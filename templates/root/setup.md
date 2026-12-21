@@ -9,6 +9,15 @@ What init wrote (only what did not exist):
 - `operator/discover.mjs` - the starter discovery: every Markdown file in `tasks/` is a task;
 - `operator/root.md` - this project's instructions for the root sessions, still to be written.
 
+## Optional workstation views
+
+If the person uses Herdr Desktop 0.1.21, offer Operator + Tasks on their workstation.
+With Node.js 24+ and `herdr-app` on PATH, `npx @ainova-systems/operator@latest herdr install`
+adds **Operator status** and **Operator tasks** to the palette without changing the layout.
+Leave installation to the workstation. The project runs unchanged without these views.
+The task board needs discovery to publish tasks. See the Desktop guide in `docs/herdr-desktop.md`
+in the Operator repository for setup, limits and removal.
+
 ## How work is meant to run
 
 Read this before choosing any setting: the settings below only make sense against it.

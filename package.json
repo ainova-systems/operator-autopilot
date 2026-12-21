@@ -26,6 +26,8 @@
   "files": [
     "dist",
     "templates",
+    "herdr/*/*.js",
+    "herdr/*/mod.json",
     "README.md",
     "LICENSE"
   ],
@@ -38,7 +40,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --env-file-if-exists=.env.local --test --test-concurrency=4 \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\"",
+    "test": "node --env-file-if-exists=.env.local --test --test-concurrency=4 \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\" \"herdr/*/test.mjs\"",
     "test:pack": "node scripts/pack-smoke.mjs",
     "prepack": "npm run build"
   },
