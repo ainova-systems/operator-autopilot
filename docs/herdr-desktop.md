@@ -13,7 +13,7 @@ at the workstation running Herdr Desktop:
   the related Herdr session when one is live.
 
 Both buttons sit at the right end of the tab row, in the same style as Files and Changes: right before
-Files and Changes when Herdr shows them (Settings > Look), right before the window buttons when it does
+Files and Changes when Herdr shows them, right before the window buttons when it does
 not. Both views stay in the command palette as **Operator status** and **Operator tasks**, which open
 them over the window. They only read: they never start work or
 change a tracker.
@@ -67,7 +67,8 @@ Install changes nothing, and prints the exact step instead, when:
 - the window cannot be asked which layout it shows (Herdr running but not answering): the files are
   placed, and the next install or update shows them.
 
-Files and Changes are optional in Herdr (Settings > Look, kept as `workspace.panels`). The buttons
+Files and Changes are optional in Herdr (picked on the "Choose your panels" page of its welcome
+dialog, kept as `workspace.panels`). The buttons
 never depend on them, and the installer never reads or changes that setting. When the window narrows,
 Operator and Tasks follow Files and Changes from labels to icons with a tooltip, and hide a step before
 them, so the tabs keep the room Herdr keeps for them.
