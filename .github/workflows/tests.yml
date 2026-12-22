@@ -55,7 +55,7 @@ jobs:
         run: npm ci
 
       - name: Herdr Desktop extension tests
-        run: node --test herdr/layout/test.mjs src/herdr-extension.test.ts herdr/mods/operator-panel/test.mjs herdr/mods/task-board/test.mjs
+        run: node --test src/herdr-buttons.test.ts src/herdr-extension.test.ts herdr/mods/operator-panel/test.mjs herdr/mods/task-board/test.mjs
 
       - name: Pack and run the installed CLI
         run: npm run test:pack
