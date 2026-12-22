@@ -16,10 +16,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
-import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
 
-export const LAYOUT_HELPER_VERSION = 1;
+export const LAYOUT_HELPER_VERSION = 2;
 export const MANAGED_LAYOUT = 'herdr-extensions';
 export const MANAGED_TABS = 'herdr-extensions-tabs';
 export const MANAGED_TITLE = 'Herdr + extensions';
@@ -33,11 +32,14 @@ const EDITOR_FILES = ['gpui-kit.d.ts', 'jsconfig.json'];
 /**
  * Every extension the managed tab row can show, in tab-row order. A button appears when
  * all of its extension's mods are installed. "panel" buttons open a block in the side
- * panel stack (like Files and Changes); "open" buttons toggle the mod's overlay.
+ * panel stack (like Files and Changes); "open" buttons toggle the mod's overlay, and their
+ * optional "context" opens that mod as a dialog with those props on a right click.
  */
 export const EXTENSIONS = [
   { id: 'code', mods: ['herdr-code'], buttons: [
-    { id: 'code', label: 'Code', icon: 'mods/workspace-chrome/square-pen.svg', place: 'before-files', open: 'herdr-code' },
+    { id: 'code', label: 'Code', icon: 'mods/workspace-chrome/square-pen.svg', place: 'before-files', open: 'herdr-code',
+      // Right click: the SSH host settings of a remote space (a notice in a local one).
+      context: { props: { settings: true }, width: 390 } },
   ] },
   { id: 'operator', mods: ['operator-panel', 'task-board'], buttons: [
     { id: 'operator', label: 'Operator', icon: 'mods/workspace-chrome/server.svg', place: 'after-changes', panel: 'operator-panel' },
@@ -87,7 +89,7 @@ const TAB_EDITS = [
 ];
 
 function tabBlock(buttons) {
-  const data = buttons.map(({ id, label, icon, place, open }) => ({ id, label, icon, place, ...(open ? { open } : {}) }));
+  const data = buttons.map(({ id, label, icon, place, open, context }) => ({ id, label, icon, place, ...(open ? { open } : {}), ...(context ? { context } : {}) }));
   const width = buttons.reduce((sum, b) => sum + 30 + 8 * b.label.length, 0);
   return [
     '// Extension buttons added by herdr-layout ' + LAYOUT_HELPER_VERSION + '. Installers rewrite this copy; edit a clone instead.',
@@ -101,6 +103,8 @@ function tabBlock(buttons) {
     '      .accessibility_label(b.label).when(!labels, el => el.tooltip(b.label))',
     '      .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover)).on_mouse_down("left", stop)',
     '      .on_click(() => run("mod.open", { name: b.open })).child(svg(b.icon).size(14)).when(labels, el => el.child(b.label))',
+    '      .when(Boolean(b.context), el => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation();',
+    '        openOverlay({ mod: b.open, kind: "dialog", width: b.context.width, props: b.context.props }); }))',
     '    : panelButton(b.id, b.label, b.icon));',
     '}',
     '',
@@ -177,7 +181,7 @@ function readReceipt(home) {
   try { data = JSON.parse(text); } catch { data = undefined; }
   const owned = data?.files && typeof data.files === 'object' ? Object.entries(data.files) : [];
   const path = new RegExp('^(layouts/' + MANAGED_LAYOUT + '\\.json|mods/' + MANAGED_TABS + '/(mod\\.json|[a-z][a-z0-9-]*\\.js))$');
-  if (data?.schema !== 1 || !owned.length || !owned.every(([name, hash]) => path.test(name) && /^[a-f0-9]{64}$/.test(hash))) {
+  if (data?.schema !== 1 || !Number.isInteger(data.helper) || !Array.isArray(data.extensions) || !owned.length || !owned.every(([name, hash]) => path.test(name) && /^[a-f0-9]{64}$/.test(hash))) {
     throw new Error('invalid managed layout receipt at ' + join(home, RECEIPT));
   }
   return data;
@@ -189,27 +193,33 @@ function activeLayout(home) {
   catch { return undefined; }
 }
 
-function windowRunning(home) {
-  const socket = join(home, 'herdr-app.sock');
-  if (!existsSync(socket)) return Promise.resolve(false);
-  return new Promise(resolve => {
-    const conn = createConnection(socket);
-    const done = value => { conn.destroy(); resolve(value); };
-    conn.once('connect', () => done(true));
-    conn.once('error', () => done(false));
-    setTimeout(() => done(false), 1000).unref();
-  });
+/**
+ * Asks herdr-app whether a window runs on this profile: 'open', 'closed', or 'unknown'.
+ * herdr-app status talks to the running window and never starts one. Only its own
+ * "no Herdr window" answer counts as closed; a missing program, a timeout or any other
+ * answer is unknown, and unknown never leads to a write of shared.json.
+ */
+export function windowState(home, herdrApp = 'herdr-app') {
+  try {
+    execFileSync(herdrApp, ['status'], { env: { ...process.env, HERDR_APP_HOME: home }, timeout: 15_000, stdio: 'pipe', encoding: 'utf8' });
+    return 'open';
+  } catch (error) {
+    const said = String(error?.stderr ?? '') + String(error?.stdout ?? '');
+    return error?.status === 2 && /no Herdr window/.test(said) ? 'closed' : 'unknown';
+  }
 }
 
 /** Shows a layout: through the open window, or in shared state when no window runs. */
-async function switchLayout(home, name, herdrApp) {
-  if (await windowRunning(home)) {
+function switchLayout(home, name, herdrApp) {
+  const state = windowState(home, herdrApp);
+  if (state === 'open') {
     try {
       execFileSync(herdrApp, ['do', 'layout.switch', '--name', name], {
         env: { ...process.env, HERDR_APP_HOME: home }, timeout: 15_000, stdio: 'pipe' });
-      return true;
+      return activeLayout(home) === name;
     } catch { return false; }
   }
+  if (state !== 'closed') return false;
   const path = join(home, 'shared.json');
   const text = readText(path);
   let shared = {};
@@ -238,7 +248,7 @@ function appVersionOf(herdrApp) {
 function manualStep(reason) {
   return 'The buttons were not placed: ' + reason + '. Nothing was changed. ' +
     'The command palette entries still work. To get the buttons, switch Herdr to its main layout ' +
-    '(Settings > Look, or ' + "herdr-app do layout.switch --name main" + ') and run this install or update again, ' +
+    '(Settings > Look, or herdr-app do layout.switch --name main) and run this install or update again, ' +
     'or add the views to your own layout as the extension\'s documentation describes.';
 }
 
@@ -255,19 +265,22 @@ function carrySettings(home) {
 }
 
 /**
- * Replaces the managed files as one change: every file is staged, the old ones are moved
- * aside on the same filesystem, and any failure puts them back.
+ * Replaces the managed files and the receipt as one change. next maps each path to its
+ * new text, or to undefined to delete it. The old files move aside on the same filesystem
+ * and come back on any failure, the receipt included.
  */
-function replaceFiles(home, next, owned) {
+function replaceFiles(home, next) {
   const stage = join(home, STAGE);
   if (existsSync(stage)) throw new Error('a managed layout change is in progress or was interrupted, inspect ' + stage);
   mkdirSync(stage, { mode: 0o700 });
   const undo = [];
   let keep = false;
   try {
-    for (const name of new Set([...Object.keys(owned), ...Object.keys(next)])) {
+    // The receipt goes last, so it never names files that are not in place.
+    const names = Object.keys(next).sort((a, b) => (a === RECEIPT) - (b === RECEIPT));
+    for (const name of names) {
       const dest = join(home, name);
-      if (owned[name] !== undefined && existsSync(dest)) {
+      if (existsSync(dest)) {
         const backup = join(stage, 'backup', name);
         mkdirSync(dirname(backup), { recursive: true });
         renameSync(dest, backup);
@@ -282,6 +295,7 @@ function replaceFiles(home, next, owned) {
         undo.push(() => unlinkSync(dest));
       }
     }
+    if (replaceFiles.failAfter) replaceFiles.failAfter(names);
   } catch (cause) {
     const failed = [];
     for (const step of undo.reverse()) { try { step(); } catch (error) { failed.push(error); } }
@@ -291,6 +305,8 @@ function replaceFiles(home, next, owned) {
     if (!keep) rmSync(stage, { recursive: true, force: true });
   }
 }
+/** Tests only: a hook that throws after every file is in place, to prove the rollback. */
+export function failLayoutWritesForTest(hook) { replaceFiles.failAfter = hook; }
 
 function removeTabsFolder(home) {
   const folder = join(home, 'mods', MANAGED_TABS);
@@ -302,19 +318,25 @@ function removeTabsFolder(home) {
   }
 }
 
+const receiptText = data => JSON.stringify(data, null, 2) + '\n';
+
 /**
  * Brings the managed layout in line with the extensions installed in the profile.
- * options: { home, herdrApp = 'herdr-app', dryRun = false }
+ * options: { home, herdrApp = 'herdr-app', exclude = [], dryRun = false }
+ *   exclude  extension ids to leave out although their mods are still present. An
+ *            installer that removes its extension calls syncLayout with its own id
+ *            BEFORE deleting its mods, so the window never shows a layout naming a
+ *            missing mod, and once more after.
  * Resolves { state, message, extensions, manual? } where state is one of
  *   placed    the managed layout was written and shown
- *   updated   the managed layout was rewritten (still shown, or kept beside the person's layout)
+ *   updated   the managed layout was rewritten, or shown on a retry
  *   unchanged nothing to do
  *   removed   no extension is left: the managed layout was removed and main shown again
- *   manual    placement was not safe: nothing changed, manual holds the step for the person
+ *   manual    nothing more was safe to change; manual holds the step for the person
  * Throws only on an I/O failure, after rolling its own files back.
  */
-export async function syncLayout({ home, herdrApp = 'herdr-app', dryRun = false }) {
-  const extensions = detectExtensions(home);
+export async function syncLayout({ home, herdrApp = 'herdr-app', exclude = [], dryRun = false }) {
+  const extensions = detectExtensions(home).filter(id => !exclude.includes(id));
   const receipt = readReceipt(home);
   const owned = receipt?.files ?? {};
   const result = (state, message, extra = {}) => ({ state, message, extensions, ...extra });
@@ -333,44 +355,70 @@ export async function syncLayout({ home, herdrApp = 'herdr-app', dryRun = false 
     }
   }
   const active = activeLayout(home);
+  const newer = receipt && receipt.helper > LAYOUT_HELPER_VERSION;
 
   if (!extensions.length) {
     if (!receipt) return result('unchanged', 'no managed layout');
+    if (active === undefined) return result('manual', 'Herdr\'s shared state is unreadable', { manual: 'Switch Herdr to its main layout (Settings > Look), then run the removal again.' });
     if (dryRun) return result('removed', 'would remove the managed layout');
-    if (active === MANAGED_LAYOUT && !(await switchLayout(home, STOCK_LAYOUT, herdrApp))) {
-      return result('manual', 'the window did not switch back to main', {
+    if (active === MANAGED_LAYOUT && !switchLayout(home, STOCK_LAYOUT, herdrApp)) {
+      return result('manual', 'the window could not be switched back to main', {
         manual: 'Switch Herdr to its main layout (Settings > Look), then run the removal again.' });
     }
-    replaceFiles(home, {}, owned);
-    unlinkSync(join(home, RECEIPT));
+    replaceFiles(home, Object.fromEntries([...Object.keys(owned), RECEIPT].map(name => [name, undefined])));
     removeTabsFolder(home);
     return result('removed', 'removed the managed layout' + (active === MANAGED_LAYOUT ? ' and showed main again' : ''));
   }
 
-  const placed = !!receipt;
-  if (!placed && active !== STOCK_LAYOUT) {
+  if (!receipt && active !== STOCK_LAYOUT) {
     const why = active === undefined ? 'Herdr\'s shared state is unreadable' : 'the window shows the layout "' + active + '", not Herdr\'s main layout';
     return result('manual', why, { manual: manualStep(why) });
   }
-  const { stockLayout, stockTabs } = readStock(home);
-  if (stockLayout === undefined) return result('manual', 'Herdr\'s main layout is missing', { manual: manualStep('Herdr has not written its main layout yet; open Herdr Desktop once') });
-  const composed = composeLayout({ stockLayout, stockTabs, extensions, appVersion: appVersionOf(herdrApp) });
-  if (!composed.ok) return result('manual', composed.reason, { manual: manualStep(composed.reason + ' (this Herdr version is not supported for automatic placement)') });
-  const next = { ['layouts/' + MANAGED_LAYOUT + '.json']: composed.layout };
-  for (const [name, text] of Object.entries(composed.tabs)) next['mods/' + MANAGED_TABS + '/' + name] = text;
-  const files = Object.fromEntries(Object.entries(next).map(([name, text]) => [name, sha(text)]));
-  const same = Object.keys(files).length === Object.keys(owned).length && Object.entries(files).every(([name, hash]) => owned[name] === hash);
-  const show = !placed && active === STOCK_LAYOUT;
-  if (same && !show) return result('unchanged', 'managed layout is current' + (active === MANAGED_LAYOUT ? '' : ', the window shows "' + active + '"'));
-  if (dryRun) return result(placed ? 'updated' : 'placed', 'would write the managed layout');
-  replaceFiles(home, same ? {} : next, same ? {} : owned);
-  writeAtomic(join(home, RECEIPT), JSON.stringify({ schema: 1, helper: LAYOUT_HELPER_VERSION, extensions, files }, null, 2) + '\n');
-  if (!placed) carrySettings(home);
-  if (show && !(await switchLayout(home, MANAGED_LAYOUT, herdrApp))) {
-    return result('manual', 'the window did not switch layouts', { manual: 'Choose the "' + MANAGED_TITLE + '" layout in Herdr (Settings > Look) to see the buttons.' });
+  // Files a newer helper wrote stay as they are; only showing them is retried below.
+  let files = owned, wrote = false;
+  if (newer) {
+    const same = receipt.extensions.length === extensions.length && extensions.every(id => receipt.extensions.includes(id));
+    if (!same) {
+      return result('manual', 'the managed layout was written by a newer version of this helper', {
+        manual: 'Another Herdr extension installed a newer managed layout. Nothing was changed. ' +
+          'Update the other extension (its update command) or this one to its latest version, then run this again.' });
+    }
+  } else {
+    const { stockLayout, stockTabs } = readStock(home);
+    if (stockLayout === undefined) return result('manual', 'Herdr\'s main layout is missing', { manual: manualStep('Herdr has not written its main layout yet; open Herdr Desktop once') });
+    const composed = composeLayout({ stockLayout, stockTabs, extensions, appVersion: appVersionOf(herdrApp) });
+    if (!composed.ok) return result('manual', composed.reason, { manual: manualStep(composed.reason + ' (this Herdr version is not supported for automatic placement)') });
+    const next = { ['layouts/' + MANAGED_LAYOUT + '.json']: composed.layout };
+    for (const [name, text] of Object.entries(composed.tabs)) next['mods/' + MANAGED_TABS + '/' + name] = text;
+    files = Object.fromEntries(Object.entries(next).map(([name, text]) => [name, sha(text)]));
+    const same = receipt?.helper === LAYOUT_HELPER_VERSION && Object.keys(files).length === Object.keys(owned).length &&
+      Object.entries(files).every(([name, hash]) => owned[name] === hash);
+    if (!same) {
+      if (dryRun) return result(receipt ? 'updated' : 'placed', 'would write the managed layout');
+      for (const name of Object.keys(owned)) if (!(name in next)) next[name] = undefined;
+      // Until the window shows the layout once, every run retries showing it.
+      next[RECEIPT] = receiptText({ schema: 1, helper: LAYOUT_HELPER_VERSION, extensions, files, show: receipt ? receipt.show ?? 'done' : 'pending' });
+      replaceFiles(home, next);
+      wrote = true;
+      if (!receipt) carrySettings(home);
+    }
   }
-  return result(placed ? 'updated' : 'placed', (placed ? 'updated' : 'placed') + ' the managed layout "' + MANAGED_TITLE + '" with ' + extensions.join(' + ') +
-    (show || active === MANAGED_LAYOUT ? '' : '; the window shows "' + active + '", choose "' + MANAGED_TITLE + '" to see the buttons'));
+  const pending = (wrote ? (receipt ? receipt.show ?? 'done' : 'pending') : receipt.show ?? 'done') === 'pending';
+  const done = () => writeAtomic(join(home, RECEIPT), receiptText({ ...readReceipt(home), show: 'done' }));
+  if (pending && active === STOCK_LAYOUT) {
+    if (dryRun) return result(wrote ? 'placed' : 'updated', 'would show the managed layout');
+    if (!switchLayout(home, MANAGED_LAYOUT, herdrApp)) {
+      return result('manual', 'the window was not switched to the managed layout', {
+        manual: 'Choose the "' + MANAGED_TITLE + '" layout in Herdr (Settings > Look) to see the buttons, or run this again with Herdr open.' });
+    }
+    done();
+    return result(receipt ? 'updated' : 'placed', 'showed the managed layout "' + MANAGED_TITLE + '" with ' + extensions.join(' + '));
+  }
+  // The person chose another layout meanwhile: that choice stands.
+  if (pending && !dryRun) done();
+  const where = active === MANAGED_LAYOUT ? '' : '; the window shows "' + active + '", choose "' + MANAGED_TITLE + '" to see the buttons';
+  if (!wrote) return result('unchanged', 'managed layout is current' + (newer ? ' (written by a newer helper)' : '') + where);
+  return result('updated', 'updated the managed layout "' + MANAGED_TITLE + '" with ' + extensions.join(' + ') + where);
 }
 
 /** Read-only summary for status commands. */
@@ -382,5 +430,5 @@ export function layoutStatus(home) {
     const text = readText(join(home, name));
     return text === undefined || sha(text) !== hash;
   }).map(([name]) => name);
-  return { placed: true, shown: active === MANAGED_LAYOUT, active, extensions: receipt.extensions, modified };
+  return { placed: true, shown: active === MANAGED_LAYOUT, active, helper: receipt.helper, extensions: receipt.extensions, modified };
 }
