@@ -269,24 +269,26 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
   let keptCopy = receipt?.keptCopy;
   const active = activeLayout(home);
   if (receipt && !hasButtons(readText(layoutPath(home, receipt.layout)))) {
-    const orphan = receipt.copy && existsSync(layoutPath(home, receipt.layout)) ? receipt : undefined;
-    if (orphan && orphan.base === undefined) {
-      rmSync(join(home, RECEIPT), { force: true });
-      receipt = undefined;
-    } else if (orphan && (active === STOCK || active === orphan.layout)) {
-      // The own copy is still there without the buttons: they go back into it.
-      const added = addButtons(readText(layoutPath(home, orphan.layout))!);
-      if (!added.ok) return done('manual', added.reason, { manual: manualStep(added.reason + ' in the "' + COPY_TITLE + '" layout') });
-      writeAtomic(layoutPath(home, orphan.layout), added.text);
-      receipt = { ...orphan, show: active === STOCK ? 'pending' : 'done' };
-      writeReceipt(home, receipt);
-      if (active !== STOCK) return done('placed', 'added Operator and Tasks to the "' + COPY_TITLE + '" layout');
+    // The buttons are gone from where they were placed: the person took the block out, or the layout
+    // went. A kept own copy stays recorded on disk whatever this run does next, so a run that stops at
+    // a manual step loses nothing and a later uninstall still deletes the copy.
+    const base = receipt.copy ? receipt.base : receipt.keptCopy;
+    if (base !== undefined && existsSync(layoutPath(home, COPY_LAYOUT))) {
+      const orphan: Receipt = { schema: 1, layout: COPY_LAYOUT, copy: true, base, show: 'done' };
+      writeReceipt(home, orphan);
+      keptCopy = base;
+      if (active === STOCK || active === COPY_LAYOUT) {
+        // The buttons go back into the own copy.
+        const added = addButtons(readText(layoutPath(home, COPY_LAYOUT))!);
+        if (!added.ok) return done('manual', added.reason, { manual: manualStep(added.reason + ' in the "' + COPY_TITLE + '" layout') });
+        writeAtomic(layoutPath(home, COPY_LAYOUT), added.text);
+        receipt = { ...orphan, show: active === STOCK ? 'pending' : 'done' };
+        writeReceipt(home, receipt);
+        if (active !== STOCK) return done('placed', 'added Operator and Tasks to the "' + COPY_TITLE + '" layout');
+      } else receipt = undefined;
     } else {
-      // The person took the block out or deleted the layout: place them again where the window is.
-      // A kept own copy stays recorded on disk until a placement elsewhere records it in turn, so a
-      // run that stops at a manual step loses nothing and a later uninstall still deletes the copy.
-      if (orphan) keptCopy = orphan.base;
-      else rmSync(join(home, RECEIPT), { force: true });
+      rmSync(join(home, RECEIPT), { force: true });
+      keptCopy = undefined;
       receipt = undefined;
     }
   }

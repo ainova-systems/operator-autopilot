@@ -454,3 +454,29 @@ test('an install that stops at a manual step keeps a kept own copy recorded', as
     assert.equal(p.read(path), undefined);
   }
 });
+
+test('a kept own copy stays recorded when the buttons left a personal layout and the next install stops at a manual step', async t => {
+  const p = profile(t);
+  p.mode('open');
+  p.place();
+  const path = 'layouts/' + COPY_LAYOUT + '.json';
+  p.put(path, sampleAdd(p.read(path)!));
+  p.unplace();
+  p.put('layouts/mine.json', format({ ...JSON.parse(main), title: 'Mine' }));
+  p.put('shared.json', '{"layout":"mine"}');
+  assert.equal(p.place().state, 'placed');
+  // The person takes the block out of their layout, then installs on a layout without a tab row.
+  const mine = removeButtons(p.read('layouts/mine.json')!);
+  assert.ok(mine.ok);
+  if (mine.ok) p.put('layouts/mine.json', mine.text);
+  p.put('shared.json', '{"layout":"terminals"}');
+  assert.equal(p.place().state, 'manual');
+  assert.match(p.read('.operator-herdr-layout.json')!, /"copy": true/);
+  p.put('shared.json', '{"layout":"main"}');
+  assert.equal(p.place().state, 'placed');
+  assert.equal(p.active(), COPY_LAYOUT);
+  p.put(path, sampleRemove(p.read(path)!));
+  assert.equal(p.unplace().state, 'removed');
+  assert.equal(p.read(path), undefined);
+  assert.equal(p.read('.operator-herdr-layout.json'), undefined);
+});
