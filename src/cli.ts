@@ -967,7 +967,7 @@ export async function main(argv: string[]): Promise<number> {
         if (rest.length !== 1 || (action !== 'install' && action !== 'update' && action !== 'status' && action !== 'remove')) {
           throw new UsageError('usage: operator herdr install|update|status|remove');
         }
-        process.stdout.write(herdrExtension(action) + '\n');
+        process.stdout.write(await herdrExtension(action) + '\n');
         return 0;
       }
       case 'init': return await commandInit(values);

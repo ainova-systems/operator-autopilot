@@ -15,9 +15,9 @@ try {
   const packed = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', work], root));
   const tarball = join(work, packed[0].filename);
   const files = packed[0].files.map((file) => file.path);
-  const extension = ['operator-panel', 'task-board', 'layout'].flatMap(id =>
-    readdirSync(join(root, 'herdr', id)).filter(name => name === 'mod.json' || name.endsWith('.js'))
-      .map(name => 'herdr/' + id + '/' + name));
+  const extension = ['operator-panel', 'task-board'].flatMap(id =>
+    readdirSync(join(root, 'herdr', 'mods', id)).filter(name => name === 'mod.json' || name.endsWith('.js'))
+      .map(name => 'herdr/mods/' + id + '/' + name)).concat('herdr/layout/herdr-layout.js');
   assert.deepEqual(files.filter(path => path.startsWith('herdr/')).sort(), extension.sort());
   const unexpected = files.filter((path) => (!extension.includes(path) && !/^(dist\/|templates\/|README\.md$|LICENSE$|package\.json$)/.test(path)) || path.includes('.test.') || path.includes('test-support'));
   if (unexpected.length > 0) throw new Error(`the tarball carries files it should not: ${unexpected.join(', ')}`);
