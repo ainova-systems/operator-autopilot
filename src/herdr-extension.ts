@@ -6,15 +6,18 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OperatorError } from './errors.ts';
 import { RUNTIME_VERSION } from './version.ts';
-import { layoutStatus, MANAGED_TITLE, syncLayout, type LayoutResult } from '../herdr/layout/herdr-layout.js';
+import { buttonsStatus, COPY_TITLE, placeButtons, unplaceButtons, type ButtonsResult } from './herdr-buttons.ts';
 
-const mods = ['operator-panel', 'task-board'];
+const mods = ['operator-buttons', 'operator-panel', 'task-board'];
+// Releases before the buttons block recorded only these two; their receipts stay readable.
+const recordedMods = ['operator-panel', 'task-board'];
 // Files Herdr Desktop writes into a mod folder for editors; they are not part of a mod.
 const EDITOR_FILES = ['gpui-kit.d.ts', 'jsconfig.json'];
 const receipt = '.operator-herdr.json';
 const lock = '.operator-herdr-stage';
 const bundle = fileURLToPath(new URL('../herdr/mods/', import.meta.url));
 const assets = [
+  'operator-buttons/main.js', 'operator-buttons/mod.json',
   'operator-panel/context.js', 'operator-panel/main.js', 'operator-panel/navigation.js',
   'operator-panel/reports.js', 'operator-panel/sync.js', 'operator-panel/view.js', 'operator-panel/mod.json',
   'task-board/board.js', 'task-board/main.js', 'task-board/tasks.js', 'task-board/mod.json',
@@ -45,9 +48,9 @@ function readReceipt(path: string): Receipt {
   catch { return refuse(`invalid extension receipt at ${path}`); }
   // Old releases may own retired modules. Never take arbitrary paths from the receipt.
   if (data?.schema !== 1 || typeof data.version !== 'string' || !data.files ||
-      !mods.every(id => data.files[id + '/mod.json'] && data.files[id + '/main.js']) ||
+      !recordedMods.every(id => data.files[id + '/mod.json'] && data.files[id + '/main.js']) ||
       !Object.entries(data.files).every(([name, hash]) =>
-        /^(operator-panel|task-board)\/(mod\.json|[a-z][a-z0-9-]*\.js)$/.test(name) &&
+        /^(operator-buttons|operator-panel|task-board)\/(mod\.json|[a-z][a-z0-9-]*\.js)$/.test(name) &&
         typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))) {
     refuse(`invalid extension receipt at ${path}`);
   }
@@ -157,25 +160,45 @@ function apply(home: string, stage: string, state: ReturnType<typeof inspect>, w
   return cause => rollback(cause);
 }
 
-function describeLayout(result: LayoutResult): string {
-  const line = `Buttons: ${result.message}`;
-  return result.manual ? `${line}\n${result.manual}` : line;
+// What uninstall leaves on purpose: none of it is this package's.
+const KEPT = 'Kept: your Herdr settings in settings.json (only the entry for the "Herdr + Operator" layout goes with that layout), shared.json (only the shown layout changes when main is shown again), and every layout and mod not installed by this package.';
+
+/**
+ * Deletes a folder of this package's mods that holds nothing but the editor files Herdr writes into
+ * a mod folder; Herdr can write them again just after a mod went, so uninstall sweeps before and after.
+ */
+function sweepEditorFolders(home: string): void {
+  for (const id of mods) {
+    const folder = join(home, 'mods', id);
+    try {
+      const rest = readdirSync(folder);
+      if (!rest.every(name => EDITOR_FILES.includes(name))) continue;
+      for (const name of rest) rmSync(join(folder, name), { force: true });
+      rmdirSync(folder);
+    } catch { /* gone, or not ours to empty */ }
+  }
+}
+
+function describeLayout(result: ButtonsResult): string {
+  const lines = [`Buttons: ${result.message}`, ...result.notes.map(note => `Layout: ${note}`)];
+  if (result.manual) lines.push(result.manual);
+  return lines.join('\n');
 }
 
 function layoutLine(home: string): string {
-  const s = layoutStatus(home);
+  let s: ReturnType<typeof buttonsStatus>;
+  try { s = buttonsStatus(home); } catch (error) { return `Buttons: ${error instanceof Error ? error.message : String(error)}`; }
   if (!s.placed) return 'Buttons: not placed (install or update places them)';
-  if (s.modified?.length) return `Buttons: the "${MANAGED_TITLE}" layout was changed by hand: ${s.modified.join(', ')}`;
-  const shown = s.shown ? 'shown' : `placed, the window shows "${s.active ?? 'unknown'}"`;
-  return `Buttons: ${s.extensions.join(' + ')} in the "${MANAGED_TITLE}" layout, ${shown}`;
+  const where = s.copy ? `the "${COPY_TITLE}" layout` : 'a layout of yours';
+  return `Buttons: Operator and Tasks in ${where}, ${s.shown ? 'shown' : 'not the layout the window shows now'}`;
 }
 
 /**
  * Installs, updates, removes or reports the Operator + Tasks mods and the buttons that open them.
- * Install and update place the buttons through the shared layout helper, also on a repeat run, which
+ * Install and update place the buttons block in the layout the window shows, also on a repeat run, which
  * repairs a palette-only install. A layout step that fails undoes the mod change with it.
  */
-export async function herdrExtension(action: 'install' | 'update' | 'remove' | 'status'): Promise<string> {
+export async function herdrExtension(action: 'install' | 'update' | 'uninstall' | 'status'): Promise<string> {
   const override = process.env.HERDR_APP_HOME;
   if (override !== undefined && !override.trim()) refuse('HERDR_APP_HOME must not be empty');
   const home = resolve(override ?? join(homedir(), '.config', 'herdr-app'));
@@ -190,51 +213,51 @@ export async function herdrExtension(action: 'install' | 'update' | 'remove' | '
     if (state.installed) return `${label}: installed ${state.installed.version} (${state.current ? 'current' : 'package differs: ' + wanted.version})\n${layoutLine(home)}`;
     return `${label}: ${state.existing.size ? 'unmanaged matching files, run herdr install to adopt' : 'not installed'}`;
   }
-  const remove = action === 'remove';
+  const remove = action === 'uninstall';
+  if (remove) sweepEditorFolders(home);
   if (remove && !state.installed) {
     if (state.existing.size) refuse('cannot remove unmanaged mods');
-    return `${label}: not installed`;
+    // Buttons or a layout an interrupted run left behind still go; nothing else is touched.
+    const leftover = unplaceButtons(home);
+    if (leftover.state === 'manual') throw new OperatorError('HERDR_LAYOUT', `${leftover.message}. ${leftover.manual ?? ''}`.trim());
+    const note = leftover.message !== 'not placed' || leftover.notes.length ? `\n${describeLayout(leftover)}` : '';
+    return `${label}: not installed, nothing to uninstall${note}`;
   }
   // Removal takes the buttons away first, so the window never shows a layout naming missing mods.
   // With no managed layout there are no buttons to take away, whatever layout the window shows.
-  const before: LayoutResult | undefined = !remove ? undefined : layoutStatus(home).placed
-    ? await syncLayout({ home, exclude: ['operator'] }) : { state: 'unchanged', message: 'no managed layout', extensions: [] };
+  const before: ButtonsResult | undefined = remove ? unplaceButtons(home) : undefined;
   if (before?.state === 'manual') {
-    throw new OperatorError('HERDR_LAYOUT', `nothing was removed: ${before.message}. ${before.manual ?? ''}`.trim());
+    throw new OperatorError('HERDR_LAYOUT', `the mods were not removed: ${before.message}. ${before.manual ?? ''}`.trim());
   }
   if (!remove && state.current) {
-    return `${label}: already installed ${wanted.version}\n${describeLayout(await syncLayout({ home }))}`;
+    return `${label}: already installed ${wanted.version}\n${describeLayout(placeButtons(home))}`;
   }
   mkdirSync(home, { recursive: true });
   mkdirSync(stage, { mode: 0o700 });
   let keep = false;
-  let layout: LayoutResult;
+  let layout: ButtonsResult;
   try {
     if (!remove) stageMods(stage, wanted);
     const latest = inspect(home, wanted);
     if (latest.marker !== state.marker) refuse('extension ownership changed, retry');
     const undo = apply(home, stage, latest, wanted, remove);
     try {
-      layout = remove ? before! : await syncLayout({ home });
+      layout = remove ? before! : placeButtons(home);
     } catch (error) {
       undo(error);
       throw error;
     }
     if (remove) for (const id of mods) {
-      // Herdr writes editor files into a mod folder; with only those left, the folder goes too.
-      const folder = join(home, 'mods', id);
-      try {
-        if (readdirSync(folder).every(name => EDITOR_FILES.includes(name))) for (const name of EDITOR_FILES) rmSync(join(folder, name), { force: true });
-      } catch { /* the folder is already gone */ }
-      try { rmdirSync(folder); } catch { /* Leave directories containing local settings. */ }
+      try { rmdirSync(join(home, 'mods', id)); } catch { /* Leave directories containing local settings. */ }
     }
+    if (remove) sweepEditorFolders(home);
   } catch (error) {
     keep = error instanceof OperatorError && error.code === 'HERDR_ROLLBACK';
     // A removal that failed restored the mods: bring their buttons back as well.
-    if (remove && !keep) await syncLayout({ home }).catch(() => undefined);
+    if (remove && !keep) { try { placeButtons(home); } catch { /* the buttons come back on the next install */ } }
     throw error;
   } finally {
     if (!keep) rmSync(stage, { recursive: true, force: true });
   }
-  return `${label}: ${remove ? 'removed' : 'installed ' + wanted.version}\n${describeLayout(layout)}`;
+  return `${label}: ${remove ? 'uninstalled' : 'installed ' + wanted.version}\n${describeLayout(layout)}${remove ? '\n' + KEPT : ''}`;
 }

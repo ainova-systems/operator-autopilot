@@ -50,7 +50,7 @@ const HELP = `operator ${RUNTIME_VERSION} - runs a project's workflow operations
 Usage: operator <command> [options]
 
 Commands:
-  herdr install|update|status|remove
+  herdr install|update|status|uninstall
                                    Manage Operator + Tasks in Herdr Desktop on this workstation
   init [--project <name>] [--state file|ainoflow] [--terminal hc|herdr]
                                    Set up this checkout: check what it needs, write a starter manifest and
@@ -964,10 +964,11 @@ export async function main(argv: string[]): Promise<number> {
     switch (command) {
       case 'herdr': {
         const [action] = rest;
-        if (rest.length !== 1 || (action !== 'install' && action !== 'update' && action !== 'status' && action !== 'remove')) {
-          throw new UsageError('usage: operator herdr install|update|status|remove');
+        // remove is the earlier name of uninstall and stays accepted.
+        if (rest.length !== 1 || (action !== 'install' && action !== 'update' && action !== 'status' && action !== 'uninstall' && action !== 'remove')) {
+          throw new UsageError('usage: operator herdr install|update|status|uninstall');
         }
-        process.stdout.write(await herdrExtension(action) + '\n');
+        process.stdout.write(await herdrExtension(action === 'remove' ? 'uninstall' : action) + '\n');
         return 0;
       }
       case 'init': return await commandInit(values);

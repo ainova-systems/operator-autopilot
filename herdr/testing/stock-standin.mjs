@@ -1,5 +1,5 @@
 // Small stand-ins for Herdr's main layout and sheet-tabs mod, written for the tests. They carry
-// only the anchors the layout helper edits; Herdr's own sources are not copied.
+// only the anchors the tests need; Herdr's own sources are not copied.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -8,7 +8,7 @@ export const stockLayout = JSON.stringify({
   children: [
     { id: 'sidebar', type: 'column', children: [] },
     { id: 'work', type: 'column', children: [
-      { id: 'tabs', type: 'block', content: { mod: 'sheet-tabs' } },
+      { id: 'tabs', type: 'block', size: { px: 46 }, window_drag: true, content: { mod: 'sheet-tabs' } },
       { id: 'sheet', type: 'row', children: [
         { id: 'main', type: 'block', content: { tab: 'active' } },
         { id: 'panel', type: 'column', hidden: true, children: [
