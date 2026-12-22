@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { composeLayout, detectExtensions, failLayoutWritesForTest, LAYOUT_HELPER_VERSION, layoutStatus, MANAGED_LAYOUT, MANAGED_TABS, syncLayout, windowState } from './herdr-layout.js';
+import { fakeHerdrApp } from './fake-herdr-app.mjs';
 import { stockLayout, stockMain, stockTabs } from './stock-standin.mjs';
 
 
@@ -14,20 +15,21 @@ function profile(t) {
   const home = join(dir, 'profile');
   // A stand-in for herdr-app. The file "mode" says what it answers: open, closed, stuck
   // (open, but a switch has no effect) or anything else (an answer the helper cannot read).
-  writeFileSync(join(dir, 'herdr-app'), [
-    '#!/bin/sh',
-    'mode=$(cat "$HERDR_APP_HOME/../mode")',
-    'case "$1" in',
-    '  --version) echo "herdr-app 0.1.21" ;;',
-    '  status) case "$mode" in',
-    '      open|stuck) echo "{}" ;;',
-    '      closed) echo "herdr-app: no Herdr window at $HERDR_APP_HOME/herdr-app.sock: Connection refused" >&2; exit 2 ;;',
-    '      *) echo "connect EACCES" >&2; exit 1 ;;',
-    '    esac ;;',
-    '  do) echo "$*" >> "$HERDR_APP_HOME/../calls"',
-    '    if [ "$mode" = open ]; then printf \'{"layout":"%s"}\' "$4" > "$HERDR_APP_HOME/shared.json"; fi ;;',
-    'esac',
-  ].join('\n') + '\n', { mode: 0o755 });
+  const herdrApp = fakeHerdrApp(dir, `
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const home = process.env.HERDR_APP_HOME, args = process.argv.slice(2);
+const mode = readFileSync(join(home, '..', 'mode'), 'utf8').trim();
+if (args[0] === '--version') console.log('herdr-app 0.1.21');
+else if (args[0] === 'status') {
+  if (mode === 'open' || mode === 'stuck') console.log('{}');
+  else if (mode === 'closed') { console.error('herdr-app: no Herdr window at ' + join(home, 'herdr-app.sock') + ': Connection refused'); process.exitCode = 2; }
+  else { console.error('connect EACCES'); process.exitCode = 1; }
+} else if (args[0] === 'do') {
+  appendFileSync(join(home, '..', 'calls'), args.join(' ') + '\\n');
+  if (mode === 'open') writeFileSync(join(home, 'shared.json'), JSON.stringify({ layout: args[3] }));
+}
+`);
   writeFileSync(join(dir, 'mode'), 'closed');
   const put = (name, text) => { mkdirSync(join(home, name, '..'), { recursive: true }); writeFileSync(join(home, name), text); };
   put('layouts/main.json', stockLayout);
@@ -38,10 +40,10 @@ function profile(t) {
   const unmod = id => rmSync(join(home, 'mods', id), { recursive: true });
   const read = name => existsSync(join(home, name)) ? readFileSync(join(home, name), 'utf8') : undefined;
   // No Desktop runs in these tests: a missing program, and no window socket.
-  const sync = (options = {}) => syncLayout({ home, herdrApp: join(dir, 'herdr-app'), ...options });
+  const sync = (options = {}) => syncLayout({ home, herdrApp, ...options });
   const mode = value => writeFileSync(join(dir, 'mode'), value);
   const calls = () => existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8') : '';
-  return { home, put, mod, unmod, read, sync, mode, calls, active: () => JSON.parse(read('shared.json')).layout };
+  return { home, herdrApp, put, mod, unmod, read, sync, mode, calls, active: () => JSON.parse(read('shared.json')).layout };
 }
 
 function nodes(root, out = []) {
@@ -184,9 +186,9 @@ test('detects an extension only when all of its mods are present', t => {
 test('a window answer the helper cannot read never writes shared state, and a later run shows the layout', async t => {
   const p = profile(t);
   p.mod('operator-panel'); p.mod('task-board');
-  // As on Windows when the socket cannot be probed: herdr-app gives an unexpected answer.
+  // herdr-app gives an answer that is neither an open nor a closed window.
   p.mode('unreadable');
-  assert.equal(windowState(p.home, join(p.home, '..', 'herdr-app')), 'unknown');
+  assert.equal(windowState(p.home, p.herdrApp), 'unknown');
   assert.equal(windowState(p.home, join(p.home, 'missing-herdr-app')), 'unknown');
   const first = await p.sync();
   assert.equal(first.state, 'manual');

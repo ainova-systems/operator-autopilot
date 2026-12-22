@@ -3,10 +3,11 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { RUNTIME_VERSION } from './version.ts';
+import { fakeHerdrApp, fakeNodeOptions, pathFirst } from '../herdr/layout/fake-herdr-app.mjs';
 import { writeStock } from '../herdr/layout/stock-standin.mjs';
 
 const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
@@ -21,18 +22,20 @@ function profile(t: TestContext) {
   const panel = join(home, 'mods', 'operator-panel', 'main.js');
   const tasks = join(home, 'mods', 'task-board', 'main.js');
   // Simulate the editor files Desktop adds when validating a mod.
-  writeFileSync(join(dir, 'herdr-app'), `#!/bin/sh
-set -eu
-test "$1" = check
-test "$HERDR_APP_HOME" = "$PWD"
-test "$PWD" != "$HOME/profile"
-test -f "$2/mod.json" && test -f "$2/main.js" || exit 1
-echo "$2" >> "$HOME/checks"
-touch "$2/jsconfig.json"
-if [ -f "$HOME/fail" ] && [ "$2" = mods/task-board ]; then exit 1; fi
-`, { mode: 0o755 });
+  fakeHerdrApp(dir, `
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+const same = (a, b) => process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
+const [command, mod] = process.argv.slice(2);
+const home = process.env.HOME;
+if (command !== 'check' || !same(process.env.HERDR_APP_HOME, process.cwd()) || same(process.cwd(), join(home, 'profile'))
+  || !existsSync(join(mod, 'mod.json')) || !existsSync(join(mod, 'main.js'))) process.exit(1);
+appendFileSync(join(home, 'checks'), mod + '\\n');
+writeFileSync(join(mod, 'jsconfig.json'), '');
+if (existsSync(join(home, 'fail')) && mod === 'mods/task-board') process.exitCode = 1;
+`);
   function run(action: string, failure = false, overrides: NodeJS.ProcessEnv = {}) {
-    const env = { ...process.env, HOME: dir, HERDR_APP_HOME: home, PATH: dir + delimiter + process.env.PATH, ...overrides };
+    const env = { ...process.env, HOME: dir, HERDR_APP_HOME: home, ...pathFirst(dir), ...overrides };
     const result = spawnSync(process.execPath, [cli, 'herdr', action], { cwd: dir, env, encoding: 'utf8' });
     assert.equal(result.status, failure ? 1 : 0, result.stderr || result.stdout);
     return failure ? result.stderr : result.stdout;
@@ -72,7 +75,7 @@ test('a clean workstation installs both palette overlays, repeats and removes wi
 
 test('default profile honors HOME and validation failure publishes neither mod', t => {
   const { dir, run } = profile(t);
-  const env = { HERDR_APP_HOME: undefined };
+  const env = { HERDR_APP_HOME: undefined, USERPROFILE: dir };
   const path = join(dir, '.config', 'herdr-app', 'mods');
   writeFileSync(join(dir, 'fail'), '');
   assert.match(run('install', true, env), /check failed for task-board/);
@@ -170,12 +173,12 @@ test('update and pinned rollback replace only owned files and retire old modules
     const fs = module.createRequire(import.meta.url)('node:fs');
     const link = fs.linkSync;
     fs.linkSync = (src, dest) => {
-      if (src.endsWith('/.operator-herdr-stage/.operator-herdr.json')) throw Error('publish failed');
+      if (src.replaceAll('\\\\', '/').endsWith('/.operator-herdr-stage/.operator-herdr.json')) throw Error('publish failed');
       link(src, dest);
     };
     module.syncBuiltinESMExports();
   `);
-  assert.match(run('update', true, { NODE_OPTIONS: '--import=' + pathToFileURL(fault).href }), /publish failed/);
+  assert.match(run('update', true, { NODE_OPTIONS: (fakeNodeOptions + ' --import=' + pathToFileURL(fault).href).trim() }), /publish failed/);
   assert.equal(readFileSync(panel, 'utf8'), 'previous');
   assert.equal(readFileSync(retired, 'utf8'), 'retired');
   assert.equal(readFileSync(marker, 'utf8'), JSON.stringify(installed));
@@ -194,18 +197,21 @@ function desktop(t: TestContext) {
   writeFileSync(join(home, 'shared.json'), '{"layout":"main"}');
   writeFileSync(join(dir, 'mode'), 'closed');
   // A stand-in for herdr-app: check passes, and the file "mode" says whether a window is open.
-  writeFileSync(join(dir, 'herdr-app'), `#!/bin/sh
-mode=$(cat "$HOME/mode")
-case "$1" in
-  check) test -f "$2/mod.json" && test -f "$2/main.js" ;;
-  --version) echo "herdr-app 0.1.21" ;;
-  status) if [ "$mode" = closed ]; then echo "herdr-app: no Herdr window at x" >&2; exit 2; fi
-    if [ "$mode" = open ]; then echo "{}"; else echo "EACCES" >&2; exit 1; fi ;;
-  do) printf '{"layout":"%s"}' "$4" > "$HERDR_APP_HOME/shared.json" ;;
-esac
-`, { mode: 0o755 });
+  fakeHerdrApp(dir, `
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const args = process.argv.slice(2);
+const mode = readFileSync(join(process.env.HOME, 'mode'), 'utf8').trim();
+if (args[0] === 'check') process.exitCode = existsSync(join(args[1], 'mod.json')) && existsSync(join(args[1], 'main.js')) ? 0 : 1;
+else if (args[0] === '--version') console.log('herdr-app 0.1.21');
+else if (args[0] === 'status') {
+  if (mode === 'closed') { console.error('herdr-app: no Herdr window at x'); process.exitCode = 2; }
+  else if (mode === 'open') console.log('{}');
+  else { console.error('EACCES'); process.exitCode = 1; }
+} else if (args[0] === 'do') writeFileSync(join(process.env.HERDR_APP_HOME, 'shared.json'), JSON.stringify({ layout: args[3] }));
+`);
   function run(action: string, failure = false) {
-    const env = { ...process.env, HOME: dir, HERDR_APP_HOME: home, PATH: dir + delimiter + process.env.PATH };
+    const env = { ...process.env, HOME: dir, HERDR_APP_HOME: home, ...pathFirst(dir) };
     const result = spawnSync(process.execPath, [cli, 'herdr', action], { cwd: dir, env, encoding: 'utf8' });
     assert.equal(result.status, failure ? 1 : 0, result.stderr || result.stdout);
     return failure ? result.stderr : result.stdout;
