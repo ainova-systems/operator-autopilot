@@ -199,8 +199,8 @@ function layoutLine(home: string): string {
 
 /**
  * Installs, updates, removes or reports the Operator + Tasks mods and the buttons that open them.
- * Install and update place the buttons block in the layout the window shows, also on a repeat run, which
- * repairs a palette-only install. A layout step that fails undoes the mod change with it.
+ * Install and update place the buttons in the tab row of the layout the window shows, also on a repeat
+ * run, which repairs a palette-only install. A layout step that fails undoes the mod change with it.
  */
 export async function herdrExtension(action: 'install' | 'update' | 'uninstall' | 'status'): Promise<string> {
   const override = process.env.HERDR_APP_HOME;
@@ -243,12 +243,13 @@ export async function herdrExtension(action: 'install' | 'update' | 'uninstall' 
   let layout: ButtonsResult;
   try {
     if (!remove) stageMods(stage, wanted);
-    // An earlier placement goes after the checks and before the mods change, so the window never shows
-    // one naming a missing mod, and a failed check leaves it as it was.
-    if (!remove) earlier = retirePlacements(home);
-    if (earlier.stop) throw new OperatorError('HERDR_LAYOUT', `nothing was changed: ${earlier.stop.message}. ${earlier.stop.manual ?? ''}`.trim());
     const latest = inspect(home, wanted);
     if (latest.marker !== state.marker) refuse('extension ownership changed, retry');
+    // An earlier placement goes after every check and before the mods change, so the window never shows
+    // one naming a missing mod and a failed check leaves it as it was. A mod change that fails after it
+    // leaves that earlier version's buttons out until the next update places the new ones.
+    if (!remove) earlier = retirePlacements(home);
+    if (earlier.stop) throw new OperatorError('HERDR_LAYOUT', `nothing was changed: ${earlier.stop.message}. ${earlier.stop.manual ?? ''}`.trim());
     const undo = apply(home, stage, latest, wanted, remove);
     try {
       layout = remove ? before! : placeButtons(home);
