@@ -113,7 +113,10 @@ function apply(home: string, stage: string, state: ReturnType<typeof inspect>, w
     for (const step of undo.reverse()) {
       try { step(); } catch (error) { failures.push(error); }
     }
-    if (failures.length) throw new OperatorError('HERDR_ROLLBACK', `incomplete rollback, recover backups in ${stage}`, { cause });
+    if (failures.length) {
+      const why = cause instanceof Error ? cause.message : String(cause);
+      throw new OperatorError('HERDR_ROLLBACK', `incomplete rollback after: ${why}; recover backups in ${stage}`, { cause });
+    }
   };
   function replace(name: string, previous: string | undefined, next: string | undefined) {
     if (previous === next) return;

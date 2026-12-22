@@ -123,8 +123,9 @@ Install and update validate each mod with `herdr-app check` in an isolated profi
 JavaScript and `mod.json` into the two mod folders, recording their hashes in `.operator-herdr.json`.
 The managed layout and tab row are recorded in `.herdr-extensions-layout.json`. A file changed by hand,
 an unowned or incomplete copy, or a redirected path stops the operation. A complete, byte-identical
-copy of either mod can be adopted by install or update; removal never adopts files. Editor files
-Herdr adds to a mod folder stay, so a folder may remain after removal.
+copy of either mod can be adopted by install or update; removal never adopts files. Removal also
+deletes the editor files Herdr adds to a mod folder when nothing else is left in it; a folder holding
+your own files stays.
 
 If the layout step fails, the mod change is undone with it. Use a local filesystem supporting hard
 links within the profile and avoid concurrent edits. An interrupted process may leave

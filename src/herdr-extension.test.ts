@@ -291,3 +291,23 @@ test('removal goes ahead without a managed layout while the window shows a layou
   assert.ok(existsSync(join(d.home, 'mods', 'herdr-code', 'main.js')));
   assert.equal(d.active(), 'mine');
 });
+
+test('a rollback that fails after a layout failure names that failure', t => {
+  const d = desktop(t);
+  mkdirSync(join(d.home, '.herdr-extensions-stage'));
+  const fault = join(d.dir, 'fault.mjs');
+  writeFileSync(fault, `
+    import * as module from 'node:module';
+    const fs = module.createRequire(import.meta.url)('node:fs');
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = path => {
+      if (String(path).replaceAll('\\\\', '/').endsWith('/mods/task-board/main.js')) throw Error('unlink failed');
+      unlink(path);
+    };
+    module.syncBuiltinESMExports();
+  `);
+  const env = { ...process.env, HOME: d.dir, HERDR_APP_HOME: d.home, ...pathFirst(d.dir), NODE_OPTIONS: (fakeNodeOptions + ' --import=' + pathToFileURL(fault).href).trim() };
+  const result = spawnSync(process.execPath, [cli, 'herdr', 'install'], { cwd: d.dir, env, encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /incomplete rollback after: [^;]*in progress or was interrupted/);
+});
