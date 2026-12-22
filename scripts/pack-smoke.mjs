@@ -15,7 +15,7 @@ try {
   const packed = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', work], root));
   const tarball = join(work, packed[0].filename);
   const files = packed[0].files.map((file) => file.path);
-  const extension = ['operator-panel', 'task-board'].flatMap(id =>
+  const extension = ['operator-panel', 'task-board', 'layout'].flatMap(id =>
     readdirSync(join(root, 'herdr', id)).filter(name => name === 'mod.json' || name.endsWith('.js'))
       .map(name => 'herdr/' + id + '/' + name));
   assert.deepEqual(files.filter(path => path.startsWith('herdr/')).sort(), extension.sort());
