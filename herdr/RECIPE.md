@@ -21,8 +21,8 @@ the runs, waits and live session of every card.
 
 - **Tab row:** `Operator` (server icon) and `Tasks` (check-circle icon) at the right end, in this order,
   in the same 28px, 12.5px-text buttons as Files and Changes: right before Files and Changes when they
-  are shown, right before the window buttons when they are not. A narrow row shows icons with a
-  tooltip, and hides them with Files and Changes when there is no room.
+  are shown, right before the window buttons when they are not. A narrower row shows icons with a
+  tooltip, and they hide a step before Files and Changes, so the tabs keep their room.
 - **Operator panel:** in Herdr's side panel, where Files and Changes open (an overlay of 490px x 88% when
   opened from the palette). A header with the title,
   the time of the last update, Refresh and Close; then one block per project: machines with their

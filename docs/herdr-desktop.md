@@ -68,9 +68,9 @@ Install changes nothing, and prints the exact step instead, when:
   placed, and the next install or update shows them.
 
 Files and Changes are optional in Herdr (Settings > Look, kept as `workspace.panels`). The buttons
-never depend on them, and the installer never reads or changes that setting. When the tab row is too
-narrow, Operator and Tasks hide the way Files and Changes do; between that and full width they show as
-icons with a tooltip.
+never depend on them, and the installer never reads or changes that setting. When the window narrows,
+Operator and Tasks follow Files and Changes from labels to icons with a tooltip, and hide a step before
+them, so the tabs keep the room Herdr keeps for them.
 
 ## Check what a host reports
 

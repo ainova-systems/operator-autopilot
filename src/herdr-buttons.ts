@@ -29,7 +29,11 @@ export const ANCHOR = '.when(panelIcons && enabled.includes("files")';
 // The tab row opens its hidden-tabs list from its own mod; a copy opens it from itself.
 const POPUP = 'mod: "' + TAB_ROW_MOD + '", kind: "popup"';
 // What the inserted lines use from the tab row's render method; a row without them is not one this version knows.
-const NEEDS = [/\bconst panelButton = /, /\bpanelLabels\b/, /\bconst stop = /, /\bconst t = /, /\bh_flex\b/, /\bsvg\b/, /\brun\b/];
+const NEEDS = [/\bconst panelButton = /, /\bpanelLabels\b/, /\bconst stop = /, /\bconst t = /, /\bh_flex\b/, /\bsvg\b/, /\brun\b/,
+  /\bconst tabRoom = /, /\bconst panelWidths = /, /\bconst iconWidths = /];
+// The room the two buttons take, labelled and as icons, so they show only when the active tab keeps
+// the room Herdr keeps for it; on a narrow row they hide before Files and Changes do.
+const OWN_LABELS = 161, OWN_ICONS = 64;
 /** The first of the lines this package inserts; it marks them for a reader of the file. */
 export const MARK = '// Operator and Tasks: added by operator herdr install, removed by operator herdr uninstall.';
 // The layout of an earlier version of this package, retired on install, update and removal.
@@ -37,7 +41,7 @@ const EARLIER = { receipt: '.herdr-extensions-layout.json', layout: 'herdr-exten
 // The buttons block an earlier version of this package docked at the start of the tab row, and its row.
 const LEFT = { node: 'operator-buttons', mod: 'operator-buttons', row: 'operator-tab-row' };
 const EDITOR_FILES = ['gpui-kit.d.ts', 'jsconfig.json'];
-const NAME = /^[A-Za-z0-9_.-]+$/;
+const NAME = /^(?!\.+$)[A-Za-z0-9_.-]+$/;
 
 type Node = { id?: unknown; type?: unknown; size?: unknown; content?: { mod?: unknown }; children?: Node[]; [key: string]: unknown };
 /**
@@ -93,10 +97,11 @@ function parse(text: string): { root: Node } | { reason: string } {
 
 /** The lines this package inserts, indented as the line they go before and with its line ending. */
 export function ownLines(indent: string, eol = '\n'): string {
+  const room = 'panelIcons && tabRoom >= 110 + (panelLabels ? panelWidths + ' + OWN_LABELS + ' : iconWidths + ' + OWN_ICONS + ')';
   return [
     MARK,
-    '.when(panelIcons, el => el.child(panelButton("' + PANEL_ID + '", "Operator", "mods/workspace-chrome/server.svg")))',
-    '.when(panelIcons, el => el.child(h_flex().id("operator-tasks").h(28).px(9).gap(6).flex_none().items_center().rounded(7)' +
+    '.when(' + room + ', el => el.child(panelButton("' + PANEL_ID + '", "Operator", "mods/workspace-chrome/server.svg")))',
+    '.when(' + room + ', el => el.child(h_flex().id("operator-tasks").h(28).px(9).gap(6).flex_none().items_center().rounded(7)' +
       '.accessibility_label("Tasks").when(!panelLabels, el => el.tooltip("Tasks")).text_size(12.5).text_color(t.muted)' +
       '.hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => run("mod.open", { name: "task-board" }))' +
       '.child(svg("mods/workspace-chrome/circle-check.svg").size(14)).when(panelLabels, el => el.child("Tasks"))))',
@@ -375,6 +380,19 @@ export function retirePlacements(home: string, herdrApp = 'herdr-app'): { stop?:
   return stop ? { stop, notes } : { notes };
 }
 
+/** Whether a layout this package did not point at its tab row copy uses that copy, such as a clone of its layout. */
+function otherUsers(home: string, receipt: Receipt): boolean {
+  let names: string[] = [];
+  try { names = readdirSync(join(home, 'layouts')).filter(name => name.endsWith('.json')); } catch { return false; }
+  return names.some(file => {
+    const layout = file.slice(0, -5);
+    if (layout === COPY_LAYOUT && receipt.copy) return false;
+    let text: string | undefined;
+    try { text = readText(join(home, 'layouts', file)); } catch { return false; }
+    return has(text, node => node.content?.mod === TABS_MOD && !receipt.pointers.some(p => p.layout === layout && p.node === node.id));
+  });
+}
+
 /** Whether Herdr's installed tab row is not the one this package's copy was made from. */
 function staleTabs(home: string, tabs: Tabs | undefined): boolean {
   if (!tabs || !existsSync(tabsPath(home))) return false;
@@ -404,6 +422,10 @@ function copyTabs(home: string): { ok: true; tabs: Tabs; files: Map<string, stri
  * package's lines; a copy that holds other lines is left as it is and the notes say so.
  */
 function refreshTabs(home: string, receipt: Receipt, notes: string[]): void {
+  refreshFiles(home, receipt, notes);
+  writeReceipt(home, receipt);
+}
+function refreshFiles(home: string, receipt: Receipt, notes: string[]): void {
   const tabs = receipt.tabs;
   if (!tabs || !staleTabs(home, tabs)) return;
   const current = readText(tabsPath(home))!;
@@ -466,6 +488,11 @@ function undo(home: string, receipt: Receipt, herdrApp: string, all: boolean, no
     const path = join(home, 'mods', receipt.lines.mod, 'main.js'), text = textOf(path);
     const next = text === undefined ? undefined : removeLines(text, receipt.lines.text);
     if (next !== undefined) { writes.set(path, next); removed = true; }
+    else if (text !== undefined && text.includes(MARK)) {
+      // The lines were changed since they went in: they stay recorded until they are taken out by hand.
+      return { ok: false, result: { state: 'manual', message: 'the Operator and Tasks lines in the tab row were changed since they were added', notes,
+        manual: 'Nothing was removed. Take the lines from "' + MARK + '" up to Herdr\'s Files button line out of the tab row the layout your window showed uses, by hand, then run this again.' } };
+    }
   }
   const tabs = receipt.tabs;
   let tabsGone = !tabs || !all ? !tabs : false, tabsKept = false;
@@ -475,9 +502,11 @@ function undo(home: string, receipt: Receipt, herdrApp: string, all: boolean, no
     if (current === undefined) tabsGone = true;
     else {
       const without = current.includes(tabs.lines) ? removeLines(current, tabs.lines) : current;
-      if (without !== current) removed = true;
+      if (without !== undefined && without !== current) removed = true;
       const others = Object.entries(tabs.files).every(([name, hash]) => { const t = readText(tabsPath(home, name)); return t === undefined || sha(t) === hash; });
-      if (without !== undefined && sha(without) === tabs.fixed && others) { tabsGone = true; tabsFiles.push('main.js', ...Object.keys(tabs.files)); }
+      const users = otherUsers(home, receipt);
+      if (users) notes.push('the Operator tab row copy stays because a layout this package did not change uses it');
+      if (without !== undefined && sha(without) === tabs.fixed && others && !users) { tabsGone = true; tabsFiles.push('main.js', ...Object.keys(tabs.files)); }
       else { tabsKept = true; if (without !== undefined && without !== current) writes.set(tabsPath(home), without); }
     }
   }
@@ -601,14 +630,15 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
     if (!edited.ok) return done('manual', edited.reason, { manual: manualStep(edited.reason + (made ? ' (this Herdr version is not supported for automatic placement)' : ' in the "' + COPY_TITLE + '" layout')) });
     const why = ensureTabs();
     if (why) return done('manual', why, { manual: manualStep(why) });
-    for (const [file, body] of writes) writeAtomic(file, body);
-    writeAtomic(path, edited.text);
     if (edited.pointer && !receipt.pointers.some(p => p.layout === COPY_LAYOUT && p.node === edited.pointer)) receipt.pointers.push({ layout: COPY_LAYOUT, node: edited.pointer });
     if (edited.panel && !receipt.panels.includes(COPY_LAYOUT)) receipt.panels.push(COPY_LAYOUT);
-    if (made) copySettings(home, true);
     receipt.layout = COPY_LAYOUT;
     receipt.show = active === STOCK ? 'pending' : 'done';
+    // The record goes first: an interrupted run leaves files the next run knows as this package's.
     writeReceipt(home, receipt);
+    for (const [file, body] of writes) writeAtomic(file, body);
+    writeAtomic(path, edited.text);
+    if (made) copySettings(home, true);
     if (active === COPY_LAYOUT) return done('placed', 'added Operator and Tasks to the tab row of the "' + COPY_TITLE + '" layout');
     if (!switchLayout(home, COPY_LAYOUT, herdrApp)) {
       return done('manual', 'placed in "' + COPY_TITLE + '", the window was not switched to it', {
@@ -631,7 +661,7 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
     const mods = new Set<string>();
     if (!('reason' in parse(text))) walk(JSON.parse(text), node => {
       const mod = node.content?.mod;
-      if (node.type !== 'block' || typeof mod !== 'string' || !NAME.test(mod) || mod === TABS_MOD) return;
+      if (node.type !== 'block' || typeof mod !== 'string' || !NAME.test(mod) || mod === TABS_MOD || mod === TAB_ROW_MOD) return;
       const code = readText(join(home, 'mods', mod, 'main.js'));
       if (code !== undefined && code.split(ANCHOR).length === 2) mods.add(mod);
     });
@@ -646,14 +676,14 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
   }
   if (!edited.ok) return done('manual', edited.reason, { manual: manualStep(edited.reason + ' in the layout your window shows') });
   if (!foreign) { const why = ensureTabs(); if (why) return done('manual', why, { manual: manualStep(why) }); }
-  for (const [file, body] of writes) writeAtomic(file, body);
-  writeAtomic(path, edited.text);
   if (edited.pointer) receipt.pointers.push({ layout: active, node: edited.pointer });
   if (edited.panel) receipt.panels.push(active);
   if (foreign) receipt.lines = foreign;
   receipt.layout = active;
   receipt.show = 'done';
   writeReceipt(home, receipt);
+  for (const [file, body] of writes) writeAtomic(file, body);
+  writeAtomic(path, edited.text);
   return done('placed', 'added Operator and Tasks to the tab row of the layout your window shows');
 }
 
@@ -675,7 +705,7 @@ export function unplaceButtons(home: string, herdrApp = 'herdr-app'): ButtonsRes
   const said: string[] = [];
   if (back.copyGone) said.push((placed ? 'removed Operator and Tasks and ' : 'removed ') + 'the "' + COPY_TITLE + '" layout' + (back.shown ? ', Herdr\'s main layout is shown again' : ''));
   else if (placed) said.push('removed Operator and Tasks from ' + named(receipt.layout!));
-  if (back.kept) said.push('the "' + COPY_TITLE + '" layout or the Operator tab row copy stays because it holds another mod\'s changes; uninstall again once those are gone to delete it');
+  if (back.kept) said.push('the "' + COPY_TITLE + '" layout or the Operator tab row copy stays because it holds or serves something that is not this package\'s; uninstall again once that is gone to delete it');
   if (!said.length) said.push(back.removed || moved ? 'removed what was left of Operator and Tasks' : 'Operator and Tasks were no longer placed');
   return { state: back.removed || placed || back.copyGone || moved ? 'removed' : 'unchanged', message: said.join('; '), notes };
 }

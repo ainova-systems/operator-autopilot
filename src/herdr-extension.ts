@@ -236,15 +236,17 @@ export async function herdrExtension(action: 'install' | 'update' | 'uninstall' 
   if (!remove && state.current) {
     return `${label}: already installed ${wanted.version}\n${describeLayout(placeButtons(home))}`;
   }
-  // An earlier placement goes before the mods change, so the window never shows one naming a missing mod.
-  const earlier = remove ? { notes: [] as string[] } : retirePlacements(home);
-  if (earlier.stop) throw new OperatorError('HERDR_LAYOUT', `nothing was changed: ${earlier.stop.message}. ${earlier.stop.manual ?? ''}`.trim());
+  let earlier: { notes: string[]; stop?: ButtonsResult } = { notes: [] };
   mkdirSync(home, { recursive: true });
   mkdirSync(stage, { mode: 0o700 });
   let keep = false;
   let layout: ButtonsResult;
   try {
     if (!remove) stageMods(stage, wanted);
+    // An earlier placement goes after the checks and before the mods change, so the window never shows
+    // one naming a missing mod, and a failed check leaves it as it was.
+    if (!remove) earlier = retirePlacements(home);
+    if (earlier.stop) throw new OperatorError('HERDR_LAYOUT', `nothing was changed: ${earlier.stop.message}. ${earlier.stop.manual ?? ''}`.trim());
     const latest = inspect(home, wanted);
     if (latest.marker !== state.marker) refuse('extension ownership changed, retry');
     const undo = apply(home, stage, latest, wanted, remove);

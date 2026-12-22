@@ -316,7 +316,7 @@ test('uninstall takes the buttons away before the mods, keeps another mod\'s blo
   const copy = JSON.parse(readFileSync(path, 'utf8'));
   copy.children.push({ id: 'sample-node', type: 'block', content: { mod: 'sample-widget' } });
   writeFileSync(path, JSON.stringify(copy, null, 2) + '\n');
-  assert.match(d.run('remove'), /uninstalled[^]*stays because it holds another mod's changes/);
+  assert.match(d.run('remove'), /uninstalled[^]*stays because it holds or serves something that is not this package's/);
   assert.match(d.read('layouts/operator-main.json') ?? '', /sample-node/);
   assert.doesNotMatch(d.read('layouts/operator-main.json') ?? '', /operator-sheet-tabs|"operator-panel"/);
   assert.ok(!existsSync(join(d.home, 'mods', 'operator-sheet-tabs')));
@@ -390,7 +390,7 @@ test('uninstall after the mods are gone still cleans a kept copy, and leaves no 
   copy.children.push({ id: 'sample-node', type: 'block', content: { mod: 'sample-widget' } });
   writeFileSync(path, JSON.stringify(copy, null, 2) + '\n');
   for (const id of mods) for (const name of ['gpui-kit.d.ts', 'jsconfig.json']) writeFileSync(join(d.home, 'mods', id, name), '');
-  assert.match(d.run('uninstall'), /stays because it holds another mod's changes/);
+  assert.match(d.run('uninstall'), /stays because it holds or serves something that is not this package's/);
   for (const id of mods) assert.ok(!existsSync(join(d.home, 'mods', id)), id);
   // Herdr writes its editor files into a folder again after the mod went: the next uninstall sweeps them.
   mkdirSync(join(d.home, 'mods', 'operator-buttons'));

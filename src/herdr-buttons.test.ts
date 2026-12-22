@@ -86,7 +86,7 @@ test('the lines go right before the Files button and come out byte for byte', ()
   assert.equal(removeLines(added.text, added.lines), stockMain);
   // Operator before Tasks, both under the row's own room check, neither tied to Files or Changes.
   assert.ok(added.lines.indexOf('"Operator"') < added.lines.indexOf('"Tasks"'));
-  for (const line of added.lines.split('\n').slice(1, -1)) assert.match(line, /^\s+\.when\(panelIcons, /);
+  for (const line of added.lines.split('\n').slice(1, -1)) assert.match(line, /^\s+\.when\(panelIcons && tabRoom >= 110 \+ \(panelLabels \? panelWidths \+ \d+ : iconWidths \+ \d+\), /);
   assert.doesNotMatch(added.lines, /enabled|workspace\.panels|files|changes/);
   // Windows line endings stay Windows line endings.
   const crlf = stockMain.replaceAll('\n', '\r\n');
@@ -201,7 +201,7 @@ test('another mod\'s line in the own tab row copy: uninstall keeps the copy work
       continue;
     }
     const removed = p.unplace();
-    assert.match(removed.message, /stays because it holds another mod's changes/);
+    assert.match(removed.message, /stays because it holds or serves something that is not this package's/);
     // The window keeps a working tab row: the layout still names the copy, which still has the other line.
     const row = p.read(TABS)!;
     assert.ok(row.includes(SAMPLE) && !row.includes(MARK));
@@ -398,5 +398,49 @@ test('parts taken out by hand are respected and the rest is placed again', async
   assert.equal(p.place().state, 'placed');
   assert.equal(p.read(TABS)!.split(MARK).length, 2);
   assert.equal(p.unplace().state, 'removed');
+  assert.equal(p.read(COPY), undefined);
+});
+
+test('Herdr\'s own tab row is never edited, even beside a copy in one layout', async t => {
+  const p = profile(t);
+  const layout = JSON.parse(main);
+  const work = nodes(layout).find(n => n.id === 'work')!;
+  work.children!.push({ id: 'tabs-2', type: 'block', content: { mod: TABS_MOD } });
+  p.put('layouts/two.json', format(layout));
+  p.put('shared.json', '{"layout":"two"}');
+  assert.equal(p.place().state, 'manual');
+  assert.equal(p.read('mods/sheet-tabs/main.js'), stockMain);
+  assert.equal(p.read('.operator-herdr-layout.json'), undefined);
+});
+
+test('lines changed by hand in another mod\'s copy stay recorded until they are taken out', async t => {
+  const p = profile(t);
+  sampleCopy(p);
+  p.place();
+  const path = 'mods/sample-tabs/main.js';
+  p.put(path, p.read(path)!.replace('"Operator", ', '"Operator",  '));
+  const result = p.unplace();
+  assert.equal(result.state, 'manual');
+  assert.match(result.manual!, /Nothing was removed/);
+  assert.ok(p.read('.operator-herdr-layout.json'));
+  const text = p.read(path)!;
+  const from = text.lastIndexOf('\n', text.indexOf(MARK)) + 1, to = text.lastIndexOf('\n', text.indexOf(ANCHOR)) + 1;
+  p.put(path, text.slice(0, from) + text.slice(to));
+  assert.equal(p.unplace().state, 'removed');
+  assert.equal(p.read('.operator-herdr-layout.json'), undefined);
+});
+
+test('a layout the person cloned from the copy keeps a working tab row after uninstall', async t => {
+  const p = profile(t);
+  p.mode('open');
+  p.place();
+  p.put('layouts/my-clone.json', p.read(COPY)!.replace('Herdr + Operator', 'My clone'));
+  const result = p.unplace();
+  assert.match(result.notes.join(), /stays because a layout this package did not change uses it/);
+  assert.ok(existsSync(join(p.home, 'mods', TABS_MOD, 'main.js')));
+  assert.ok(!p.read(TABS)!.includes(MARK));
+  rmSync(join(p.home, 'layouts', 'my-clone.json'));
+  assert.equal(p.unplace().state, 'removed');
+  assert.equal(existsSync(join(p.home, 'mods', TABS_MOD)), false);
   assert.equal(p.read(COPY), undefined);
 });
