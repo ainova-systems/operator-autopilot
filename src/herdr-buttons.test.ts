@@ -433,3 +433,24 @@ test('a kept own copy stays recorded while the buttons sit in another layout, an
   assert.ok(p.read(path)!.includes('sample-node'));
   assert.match(p.unplace().message, /removed Operator and Tasks from the layout your window showed; the "Herdr \+ Operator" layout stays/);
 });
+
+test('an install that stops at a manual step keeps a kept own copy recorded', async t => {
+  for (const shown of ['terminals', 'odd']) {
+    const p = profile(t);
+    p.mode('open');
+    p.place();
+    const path = 'layouts/' + COPY_LAYOUT + '.json';
+    p.put(path, sampleAdd(p.read(path)!));
+    p.unplace();
+    if (shown === 'odd') p.put('layouts/odd.json', JSON.stringify(JSON.parse(main)));
+    p.put('shared.json', JSON.stringify({ layout: shown }));
+    assert.equal(p.place().state, 'manual');
+    assert.ok(p.read('.operator-herdr-layout.json'), shown);
+    // Back on main the copy is reused, and uninstall after the other block is gone deletes it.
+    p.put('shared.json', '{"layout":"main"}');
+    assert.equal(p.place().state, 'placed');
+    p.put(path, sampleRemove(p.read(path)!));
+    assert.equal(p.unplace().state, 'removed');
+    assert.equal(p.read(path), undefined);
+  }
+});

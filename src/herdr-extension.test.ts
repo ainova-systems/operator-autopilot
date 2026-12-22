@@ -319,7 +319,7 @@ test('uninstall takes the buttons away before the mods, keeps another mod\'s blo
   writeFileSync(path, JSON.stringify(copy, null, 2) + '\n');
   d.run('install');
   d.mode('unknown');
-  assert.match(d.run('uninstall', true), /nothing was removed/);
+  assert.match(d.run('uninstall', true), /the mods were not removed/);
   assert.ok(existsSync(join(d.home, 'mods', 'operator-panel', 'main.js')));
   d.mode('open');
   assert.match(d.run('uninstall'), /uninstalled[^]*Buttons: removed Operator and Tasks and the "Herdr \+ Operator" layout, Herdr's main layout is shown again/);
@@ -398,4 +398,26 @@ test('uninstall after the mods are gone still cleans a kept copy, and leaves no 
   assert.ok(!existsSync(path));
   assert.equal(d.active(), 'main');
   assert.match(d.run('uninstall'), /^[^\n]*not installed, nothing to uninstall\n$/);
+});
+
+test('status reports an unreadable buttons receipt instead of failing', t => {
+  const d = desktop(t);
+  d.run('install');
+  writeFileSync(join(d.home, '.operator-herdr-layout.json'), '{');
+  assert.match(d.run('status'), /Buttons: invalid buttons receipt/);
+});
+
+test('an uninstall of leftover buttons that cannot switch the window back is refused, not reported as done', t => {
+  const d = desktop(t);
+  d.mode('open');
+  d.run('install');
+  // The mods and their receipt are gone; the buttons in the shown copy are left.
+  rmSync(join(d.home, '.operator-herdr.json'));
+  for (const id of mods) rmSync(join(d.home, 'mods', id), { recursive: true });
+  d.mode('unknown');
+  assert.match(d.run('uninstall', true), /could not be switched back to main/);
+  assert.ok(existsSync(join(d.home, 'layouts', 'operator-main.json')));
+  d.mode('open');
+  assert.match(d.run('uninstall'), /not installed, nothing to uninstall[^]*removed Operator and Tasks and the "Herdr \+ Operator" layout/);
+  assert.equal(d.active(), 'main');
 });

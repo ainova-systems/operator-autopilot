@@ -227,7 +227,7 @@ export async function herdrExtension(action: 'install' | 'update' | 'uninstall' 
   // With no managed layout there are no buttons to take away, whatever layout the window shows.
   const before: ButtonsResult | undefined = remove ? unplaceButtons(home) : undefined;
   if (before?.state === 'manual') {
-    throw new OperatorError('HERDR_LAYOUT', `nothing was removed: ${before.message}. ${before.manual ?? ''}`.trim());
+    throw new OperatorError('HERDR_LAYOUT', `the mods were not removed: ${before.message}. ${before.manual ?? ''}`.trim());
   }
   if (!remove && state.current) {
     return `${label}: already installed ${wanted.version}\n${describeLayout(placeButtons(home))}`;

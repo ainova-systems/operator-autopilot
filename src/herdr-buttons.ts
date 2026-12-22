@@ -138,7 +138,7 @@ export function hasButtons(text: string | undefined): boolean {
 }
 
 const layoutPath = (home: string, name: string) => join(home, 'layouts', name + '.json');
-/** Only this package's own copy is named; any other layout's name is the person's or another tool's. */
+/** Only this package's own copy is named; any other layout's name is the person's. */
 const named = (receipt: Pick<Receipt, 'copy'>) => receipt.copy ? 'the "' + COPY_TITLE + '" layout' : 'the layout your window showed';
 
 /** Which layout the window shows, from Herdr's shared state (main when unset); undefined when unreadable. */
@@ -283,9 +283,10 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
       if (active !== STOCK) return done('placed', 'added Operator and Tasks to the "' + COPY_TITLE + '" layout');
     } else {
       // The person took the block out or deleted the layout: place them again where the window is.
-      // A kept own copy stays recorded, so a later uninstall still deletes it.
+      // A kept own copy stays recorded on disk until a placement elsewhere records it in turn, so a
+      // run that stops at a manual step loses nothing and a later uninstall still deletes the copy.
       if (orphan) keptCopy = orphan.base;
-      rmSync(join(home, RECEIPT), { force: true });
+      else rmSync(join(home, RECEIPT), { force: true });
       receipt = undefined;
     }
   }
