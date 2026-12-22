@@ -480,3 +480,31 @@ test('a kept own copy stays recorded when the buttons left a personal layout and
   assert.equal(p.read(path), undefined);
   assert.equal(p.read('.operator-herdr-layout.json'), undefined);
 });
+
+test('a manual uninstall step keeps the record, so the run after the hand edit still ends a kept own copy', async t => {
+  const p = profile(t);
+  p.mode('open');
+  p.place();
+  const path = 'layouts/' + COPY_LAYOUT + '.json';
+  p.put(path, sampleAdd(p.read(path)!));
+  p.unplace();
+  p.put('layouts/mine.json', format({ ...JSON.parse(main), title: 'Mine' }));
+  p.put('shared.json', '{"layout":"mine"}');
+  p.place();
+  // An editor rewrote the person's layout in another form.
+  p.put('layouts/mine.json', JSON.stringify(JSON.parse(p.read('layouts/mine.json')!)));
+  const first = p.unplace();
+  assert.equal(first.state, 'manual');
+  assert.doesNotMatch(first.manual!, /delete/);
+  assert.ok(p.read('.operator-herdr-layout.json'));
+  // The person takes the block out by hand, keeping their own form; the other block leaves the copy.
+  const fixed = removeButtons(format(JSON.parse(p.read('layouts/mine.json')!)));
+  assert.ok(fixed.ok);
+  if (fixed.ok) p.put('layouts/mine.json', JSON.stringify(JSON.parse(fixed.text)));
+  const mineAfter = p.read('layouts/mine.json');
+  p.put(path, sampleRemove(p.read(path)!));
+  assert.equal(p.unplace().state, 'removed');
+  assert.equal(p.read(path), undefined);
+  assert.equal(p.read('.operator-herdr-layout.json'), undefined);
+  assert.equal(p.read('layouts/mine.json'), mineAfter);
+});

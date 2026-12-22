@@ -128,6 +128,16 @@ export function removeButtons(text: string): { ok: true; text: string; found: bo
   return { ok: true, text: format(parsed.root), found, buttons };
 }
 
+/** Whether a layout holds anything this package placed: the buttons block or its own row. */
+function holdsOwn(text: string | undefined): boolean {
+  if (text === undefined) return false;
+  try {
+    let found = false;
+    walk(JSON.parse(text), node => { if (node.id === WRAP_ID || (node.id === NODE_ID && node.content?.mod === BUTTONS_MOD)) found = true; });
+    return found;
+  } catch { return false; }
+}
+
 export function hasButtons(text: string | undefined): boolean {
   if (text === undefined) return false;
   try {
@@ -375,10 +385,12 @@ export function unplaceButtons(home: string, herdrApp = 'herdr-app'): ButtonsRes
   if (!receipt.copy) {
     const path = layoutPath(home, receipt.layout);
     const text = readText(path);
-    if (text !== undefined) {
-      const removed = removeButtons(text);
+    // A block already taken out by hand leaves nothing to do here, whatever form the file has now.
+    if (holdsOwn(text)) {
+      const removed = removeButtons(text!);
       if (!removed.ok) {
-        return done('manual', removed.reason, { manual: 'Nothing was removed. Take the "' + NODE_ID + '" block out of the layout your window showed at install by hand, delete ' + RECEIPT + ' from ' + home + ', then run this again.' });
+        // The record stays, so the run after the hand edit still ends a kept own copy.
+        return done('manual', removed.reason, { manual: 'Nothing was removed. Take the "' + NODE_ID + '" block out of the layout your window showed at install by hand, then run this again.' });
       }
       if (removed.found) writeAtomic(path, removed.text);
       if (removed.buttons) { removedAny = true; said.push('removed Operator and Tasks from the layout your window showed'); }
@@ -388,9 +400,10 @@ export function unplaceButtons(home: string, herdrApp = 'herdr-app'): ButtonsRes
   const copyPath = layoutPath(home, COPY_LAYOUT);
   const copyText = receipt.copy || base !== undefined ? readText(copyPath) : undefined;
   if (copyText !== undefined) {
-    const removed = removeButtons(copyText);
+    const removed: { ok: true; text: string; found: boolean; buttons: boolean } | { ok: false; reason: string } =
+      holdsOwn(copyText) ? removeButtons(copyText) : { ok: true, text: copyText, found: false, buttons: false };
     if (!removed.ok) {
-      return done('manual', removed.reason, { manual: 'Nothing more was removed. Take the "' + NODE_ID + '" block out of the "' + COPY_TITLE + '" layout by hand, delete ' + RECEIPT + ' from ' + home + ', then run this again.' });
+      return done('manual', removed.reason, { manual: 'Nothing more was removed. Take the "' + NODE_ID + '" block out of the "' + COPY_TITLE + '" layout by hand, then run this again.' });
     }
     if (removed.buttons) removedAny = true;
     if (base !== undefined && sha(removed.text) === base) {
