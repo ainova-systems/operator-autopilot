@@ -1,49 +1,12 @@
-// Tests for the shared layout helper. The stock files here are small stand-ins written for
-// these tests that carry only the anchors the helper edits; Herdr's own sources are not copied.
+// Tests for the shared layout helper, on stand-ins for Herdr's stock files (stock-standin.mjs).
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { composeLayout, detectExtensions, failLayoutWritesForTest, LAYOUT_HELPER_VERSION, layoutStatus, MANAGED_LAYOUT, MANAGED_TABS, syncLayout, windowState } from './herdr-layout.js';
+import { stockLayout, stockMain, stockTabs } from './stock-standin.mjs';
 
-const stockLayout = JSON.stringify({
-  id: 'root', type: 'row', options: { pane_gaps: { kind: 'choice', default: 'off', choices: [] } },
-  children: [
-    { id: 'sidebar', type: 'column', children: [] },
-    { id: 'work', type: 'column', children: [
-      { id: 'tabs', type: 'block', content: { mod: 'sheet-tabs' } },
-      { id: 'sheet', type: 'row', children: [
-        { id: 'main', type: 'block', content: { tab: 'active' } },
-        { id: 'panel', type: 'column', hidden: true, children: [
-          { id: 'panel-body', type: 'stack', active: 'files', children: [
-            { id: 'files', type: 'block', content: { mod: 'files' } },
-            { id: 'changes', type: 'block', content: { mod: 'changes' } },
-          ] },
-        ] },
-      ] },
-    ] },
-  ],
-});
-const stockMain = [
-  'import { View, svg } from "gpui-kit";',
-  'import { h_flex } from "gpui-base";',
-  'import { run, shared, openOverlay } from "herdr";',
-  'import { helper } from "./sidebar.js";',
-  'export default class Tabs extends View {',
-  '  render() {',
-  '    const enabled = shared("workspace.panels") ?? ["files", "changes"];',
-  '    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);',
-  '    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;',
-  '    const more = () => openOverlay({ mod: "sheet-tabs", kind: "popup", width: 220 });',
-  '    return h_flex()',
-  '        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))',
-  '        .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")));',
-  '  }',
-  '}',
-  '',
-].join('\n');
-const stockTabs = { 'main.js': stockMain, 'mod.json': '{ "place": "none", "title": "Sheet tabs" }', 'sidebar.js': 'export const helper = 1;\n' };
 
 function profile(t) {
   const dir = mkdtempSync(join(tmpdir(), 'herdr layout-'));
@@ -314,4 +277,33 @@ test('an older helper never rewrites files a newer helper wrote', async t => {
   // Removing everything needs no composition, so any version may do it.
   for (const id of ['operator-panel', 'task-board', 'herdr-code']) p.unmod(id);
   assert.equal((await p.sync()).state, 'removed');
+});
+
+test('an exception while switching returns manual after the files are written, and a later run shows them', async t => {
+  const p = profile(t);
+  p.mod('operator-panel'); p.mod('task-board');
+  // shared.json cannot be replaced: its temporary file's name is taken by a folder.
+  const obstacle = join(p.home, 'shared.json.herdr-extensions-tmp');
+  mkdirSync(obstacle);
+  const result = await p.sync();
+  assert.equal(result.state, 'manual');
+  assert.equal(p.active(), 'main');
+  assert.equal(layoutStatus(p.home).placed, true);
+  assert.deepEqual(layoutStatus(p.home).modified, []);
+  rmSync(obstacle, { recursive: true });
+  assert.equal((await p.sync()).state, 'updated');
+  assert.equal(p.active(), MANAGED_LAYOUT);
+});
+
+test('an exception while switching back on removal changes nothing', async t => {
+  const p = profile(t);
+  p.mod('operator-panel'); p.mod('task-board');
+  await p.sync();
+  const obstacle = join(p.home, 'shared.json.herdr-extensions-tmp');
+  mkdirSync(obstacle);
+  p.unmod('operator-panel');
+  const result = await p.sync();
+  assert.equal(result.state, 'manual');
+  assert.ok(p.read('layouts/' + MANAGED_LAYOUT + '.json'));
+  assert.equal(p.active(), MANAGED_LAYOUT);
 });

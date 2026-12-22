@@ -210,8 +210,16 @@ export function windowState(home, herdrApp = 'herdr-app') {
   }
 }
 
-/** Shows a layout: through the open window, or in shared state when no window runs. */
+/**
+ * Shows a layout and says whether it did. Any exception in the window check or the switch
+ * reads as "not switched", so the caller returns manual instead of throwing past files it wrote.
+ */
 function switchLayout(home, name, herdrApp) {
+  try { return switchLayoutOnce(home, name, herdrApp); } catch { return false; }
+}
+
+/** Shows a layout: through the open window, or in shared state when no window runs. */
+function switchLayoutOnce(home, name, herdrApp) {
   const state = windowState(home, herdrApp);
   if (state === 'open') {
     try {
@@ -401,11 +409,13 @@ export async function syncLayout({ home, herdrApp = 'herdr-app', exclude = [], d
       next[RECEIPT] = receiptText({ schema: 1, helper: LAYOUT_HELPER_VERSION, extensions, files, show: receipt ? receipt.show ?? 'done' : 'pending' });
       replaceFiles(home, next);
       wrote = true;
-      if (!receipt) carrySettings(home);
+      // Carrying the person's choices is a courtesy: a failure there changes no outcome.
+      if (!receipt) try { carrySettings(home); } catch { /* the managed layout starts at Herdr's defaults */ }
     }
   }
   const pending = (wrote ? (receipt ? receipt.show ?? 'done' : 'pending') : receipt.show ?? 'done') === 'pending';
-  const done = () => writeAtomic(join(home, RECEIPT), receiptText({ ...readReceipt(home), show: 'done' }));
+  // Marking the layout shown can fail like any write; the next run then retries the switch, which is harmless.
+  const done = () => { try { writeAtomic(join(home, RECEIPT), receiptText({ ...readReceipt(home), show: 'done' })); } catch { /* retried next run */ } };
   if (pending && active === STOCK_LAYOUT) {
     if (dryRun) return result(wrote ? 'placed' : 'updated', 'would show the managed layout');
     if (!switchLayout(home, MANAGED_LAYOUT, herdrApp)) {
