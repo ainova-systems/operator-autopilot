@@ -1,18 +1,21 @@
 // Tests for the Operator and Tasks buttons in Herdr Desktop, on stand-ins for Herdr's stock files.
-// "sample-*" names stand for another mod's block and folder: unknown content this package must keep.
+// "sample-*" names stand for another mod: its folder, its copy of the tab row, its line and its layout,
+// all unknown content this package must keep byte for byte.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { addButtons, buttonsStatus, COPY_LAYOUT, placeButtons, removeButtons, unplaceButtons, windowState } from './herdr-buttons.ts';
+import { ANCHOR, buttonsStatus, COPY_LAYOUT, editLayout, insertLines, MARK, placeButtons, removeLines, TABS_MOD, unplaceButtons, windowState } from './herdr-buttons.ts';
 import { fakeHerdrApp } from '../herdr/testing/fake-herdr-app.mjs';
-import { stockLayout, stockTabs } from '../herdr/testing/stock-standin.mjs';
+import { stockLayout, stockMain, stockTabs } from '../herdr/testing/stock-standin.mjs';
 
 const format = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const main = format(JSON.parse(stockLayout));
+const COPY = 'layouts/' + COPY_LAYOUT + '.json';
+const TABS = 'mods/' + TABS_MOD + '/main.js';
 
 function profile(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'operator buttons-'));
@@ -55,199 +58,271 @@ else if (args[0] === 'status') {
   };
 }
 
+
 type Node = { id?: string; type?: string; size?: unknown; content?: { mod?: string }; children?: Node[] };
 const nodes = (root: Node, out: Node[] = []) => { out.push(root); for (const child of root.children ?? []) nodes(child, out); return out; };
+const find = (text: string, id: string) => nodes(JSON.parse(text)).find(n => n.id === id);
 
-/** Adds or takes out another mod's block beside the tab row, wrapped in a row that is not this package's. */
-function sampleAdd(text: string): string {
-  const root = JSON.parse(text);
-  const visit = (node: Node): void => {
-    if (!Array.isArray(node.children)) return;
-    node.children = node.children.map(child => child.content?.mod === 'sheet-tabs'
-      ? { id: 'sample-row', type: 'row', ...(child.size ? { size: child.size } : {}), children: [{ ...child, size: { weight: 1 } }, { id: 'sample-node', type: 'block', size: { px: 80 }, content: { mod: 'sample-widget' } }] }
-      : child);
-    node.children.filter(child => child.id !== 'sample-row').forEach(visit);
-  };
-  visit(root);
-  return format(root);
-}
-function sampleRemove(text: string): string {
-  const root = JSON.parse(text);
-  const visit = (node: Node): void => {
-    if (!Array.isArray(node.children)) return;
-    node.children = node.children.map(child => {
-      if (child.id !== 'sample-row') return child;
-      const inner: Node = { ...child.children![0]! };
-      if (child.size === undefined) delete inner.size; else inner.size = child.size;
-      return inner;
-    });
-    node.children.forEach(visit);
-  };
-  visit(root);
-  return format(root);
+// Another mod that follows the same rules: one marked line of its own right before Herdr's Files button.
+const SAMPLE = '        // sample-tool line\n        .when(true, el => el)\n';
+const sampleInsert = (text: string) => { const at = text.lastIndexOf('\n', text.indexOf(ANCHOR)) + 1; return text.slice(0, at) + SAMPLE + text.slice(at); };
+const sampleRemove = (text: string) => text.replace(SAMPLE, '');
+/** The other mod's own copy of the tab row and a layout of its own that uses it, shown in the window. */
+function sampleCopy(p: ReturnType<typeof profile>) {
+  for (const [name, text] of Object.entries(stockTabs)) p.put('mods/sample-tabs/' + name, name === 'main.js' ? sampleInsert(text.replace('mod: "sheet-tabs"', 'mod: "sample-tabs"')) : text);
+  const layout = JSON.parse(main);
+  find(format(layout), 'tabs');
+  for (const n of nodes(layout)) if (n.content?.mod === 'sheet-tabs') n.content = { mod: 'sample-tabs' };
+  p.put('layouts/sample-desk.json', format({ ...layout, title: 'Sample desk' }));
+  p.put('shared.json', '{"layout":"sample-desk"}');
 }
 
-test('adds the block before the tab row in a row of its own and takes it out byte for byte', () => {
-  const added = addButtons(main);
-  assert.equal(added.ok, true);
+test('the lines go right before the Files button and come out byte for byte', () => {
+  const added = insertLines(stockMain);
+  assert.ok(added.ok);
   if (!added.ok) return;
-  const all = nodes(JSON.parse(added.text));
-  const row = all.find(n => n.id === 'operator-tab-row')!;
-  assert.deepEqual(row.size, { px: 46 });
-  assert.deepEqual(row.children!.map(c => c.id), ['operator-buttons', 'tabs']);
-  assert.equal(row.children![0]!.content!.mod, 'operator-buttons');
-  assert.deepEqual(row.children![1]!.size, { weight: 1 });
-  const removed = removeButtons(added.text);
-  assert.ok(removed.ok && removed.found);
-  if (removed.ok) assert.equal(removed.text, main);
-  // A second add is refused rather than doubled.
-  assert.equal(addButtons(added.text).ok, false);
+  assert.ok(added.text.indexOf(MARK) < added.text.indexOf(ANCHOR));
+  assert.equal(added.text.slice(added.text.indexOf(added.lines) + added.lines.length).trimStart().startsWith(ANCHOR), true);
+  assert.equal(removeLines(added.text, added.lines), stockMain);
+  // Operator before Tasks, both under the row's own room check, neither tied to Files or Changes.
+  assert.ok(added.lines.indexOf('"Operator"') < added.lines.indexOf('"Tasks"'));
+  for (const line of added.lines.split('\n').slice(1, -1)) assert.match(line, /^\s+\.when\(panelIcons, /);
+  assert.doesNotMatch(added.lines, /enabled|workspace\.panels|files|changes/);
+  // Windows line endings stay Windows line endings.
+  const crlf = stockMain.replaceAll('\n', '\r\n');
+  const added2 = insertLines(crlf);
+  assert.ok(added2.ok && !added2.text.replaceAll('\r\n', '').includes('\n'));
 });
 
-test('leaves a layout alone when an edit could move anything else in it', () => {
-  assert.match((addButtons(JSON.stringify(JSON.parse(main))) as { reason: string }).reason, /form Herdr writes/);
-  assert.match((addButtons(format({ id: 'root', type: 'row', children: [] })) as { reason: string }).reason, /exactly one Herdr tab row/);
-  assert.equal(addButtons('{').ok, false);
+test('a tab row without the Files button line exactly once is left alone', () => {
+  for (const text of [stockMain.replace(ANCHOR, '.when(true'), stockMain.replace(ANCHOR, ANCHOR + ', x).when(panelIcons && enabled.includes("files")'), 'export default 1;\n']) {
+    const added = insertLines(text);
+    assert.equal(added.ok, false);
+  }
 });
 
-test('install on main makes its own copy, shows it, and uninstall returns to main with nothing left', async t => {
+test('install on main makes the own copy, its own tab row and the side panel node, and shows it', async t => {
+  for (const mode of ['open', 'closed']) {
+    const p = profile(t);
+    p.mode(mode);
+    const sharedBefore = p.read('shared.json');
+    const placed = p.place();
+    assert.equal(placed.state, 'placed', placed.manual);
+    assert.equal(p.active(), COPY_LAYOUT);
+    const copy = p.read(COPY)!;
+    assert.equal(find(copy, 'tabs')!.content!.mod, TABS_MOD);
+    assert.deepEqual(find(copy, 'panel-body')!.children!.map(c => c.id), ['files', 'changes', 'operator-panel']);
+    const row = p.read(TABS)!;
+    assert.ok(row.includes(MARK) && row.includes('mod: "' + TABS_MOD + '", kind: "popup"') && !row.includes('mod: "sheet-tabs"'));
+    assert.equal(p.read('mods/' + TABS_MOD + '/sidebar.js'), stockTabs['sidebar.js']);
+    // Herdr's own files are untouched, and so is the panels setting.
+    assert.equal(p.read('mods/sheet-tabs/main.js'), stockMain);
+    assert.equal(p.read('layouts/main.json'), main);
+    // The stand-in window rewrites shared state itself when open; closed, only the shown layout changes.
+    if (mode === 'closed') assert.deepEqual({ ...JSON.parse(p.read('shared.json')!), layout: undefined }, { ...JSON.parse(sharedBefore!), layout: undefined });
+    assert.deepEqual(buttonsStatus(p.home), { placed: true, copy: true, shown: true, stale: false });
+    assert.equal(p.place().state, 'unchanged');
+    const removed = p.unplace();
+    assert.equal(removed.state, 'removed');
+    assert.match(removed.message, /removed Operator and Tasks and the "Herdr \+ Operator" layout/);
+    assert.equal(p.active(), 'main');
+    for (const name of [COPY, TABS, '.operator-herdr-layout.json']) assert.equal(p.read(name), undefined);
+    assert.equal(existsSync(join(p.home, 'mods', TABS_MOD)), false);
+    assert.equal(p.unplace().message, 'not placed');
+  }
+});
+
+test('the panels setting is never read as an error and never changed', async t => {
+  for (const panels of [[], ['files'], ['changes'], ['files', 'changes'], undefined]) {
+    const p = profile(t);
+    const shared = JSON.stringify({ layout: 'main', ...(panels ? { 'workspace.panels': panels } : {}) });
+    p.put('shared.json', shared);
+    assert.equal(p.place().state, 'placed');
+    assert.deepEqual(JSON.parse(p.read('shared.json')!)['workspace.panels'], panels);
+    p.unplace();
+    assert.equal(p.read('shared.json'), shared);
+  }
+});
+
+test('a layout of the person\'s own gets its tab row pointed at the copy, and is given back byte for byte', async t => {
+  for (const mode of ['open', 'closed']) {
+    const p = profile(t);
+    p.mode(mode);
+    const mine = format({ ...JSON.parse(main), title: 'Mine' });
+    p.put('layouts/mine.json', mine);
+    p.put('shared.json', '{"layout":"mine"}');
+    const placed = p.place();
+    assert.equal(placed.message, 'added Operator and Tasks to the tab row of the layout your window shows');
+    assert.equal(find(p.read('layouts/mine.json')!, 'tabs')!.content!.mod, TABS_MOD);
+    assert.equal(p.read(COPY), undefined);
+    assert.match(buttonsStatus(p.home).copy ? 'copy' : 'own', /own/);
+    const removed = p.unplace();
+    assert.equal(removed.message, 'removed Operator and Tasks from the layout your window showed');
+    assert.equal(p.read('layouts/mine.json'), mine);
+    assert.equal(existsSync(join(p.home, 'mods', TABS_MOD)), false);
+    assert.equal(p.active(), 'mine');
+  }
+});
+
+test('a layout that already uses another mod\'s copy of the tab row gets only the lines, taken out in either order', async t => {
+  for (const order of ['buttons out first', 'other mod out first']) {
+    const p = profile(t);
+    sampleCopy(p);
+    const desk = p.read('layouts/sample-desk.json')!, row = p.read('mods/sample-tabs/main.js')!;
+    assert.equal(p.place().state, 'placed');
+    const withBoth = p.read('mods/sample-tabs/main.js')!;
+    assert.ok(withBoth.includes(MARK) && withBoth.includes(SAMPLE));
+    assert.equal(p.read(TABS), undefined, 'no tab row copy of its own is needed');
+    assert.equal(find(p.read('layouts/sample-desk.json')!, 'tabs')!.content!.mod, 'sample-tabs');
+    if (order === 'buttons out first') {
+      p.unplace();
+      assert.equal(p.read('mods/sample-tabs/main.js'), row);
+      assert.equal(p.read('layouts/sample-desk.json'), desk);
+    } else {
+      p.put('mods/sample-tabs/main.js', sampleRemove(withBoth));
+      p.unplace();
+      assert.equal(p.read('mods/sample-tabs/main.js'), sampleRemove(row));
+      assert.equal(p.read('layouts/sample-desk.json'), desk);
+    }
+    assert.equal(p.read('.operator-herdr-layout.json'), undefined);
+  }
+});
+
+test('another mod\'s line in the own tab row copy: uninstall keeps the copy working, and a later one cleans up', async t => {
+  for (const order of ['buttons out first', 'other mod out first']) {
+    const p = profile(t);
+    p.mode('open');
+    p.place();
+    p.put(TABS, sampleInsert(p.read(TABS)!));
+    if (order === 'other mod out first') {
+      p.put(TABS, sampleRemove(p.read(TABS)!));
+      assert.equal(p.unplace().state, 'removed');
+      assert.equal(p.read(COPY), undefined);
+      continue;
+    }
+    const removed = p.unplace();
+    assert.match(removed.message, /stays because it holds another mod's changes/);
+    // The window keeps a working tab row: the layout still names the copy, which still has the other line.
+    const row = p.read(TABS)!;
+    assert.ok(row.includes(SAMPLE) && !row.includes(MARK));
+    assert.equal(find(p.read(COPY)!, 'tabs')!.content!.mod, TABS_MOD);
+    assert.equal(find(p.read(COPY)!, 'operator-panel'), undefined);
+    assert.equal(p.active(), COPY_LAYOUT);
+    // A new install reuses both; then the other line goes and uninstall removes everything.
+    assert.equal(p.place().state, 'placed');
+    assert.ok(p.read(TABS)!.includes(MARK));
+    p.unplace();
+    p.put(TABS, sampleRemove(p.read(TABS)!));
+    assert.equal(p.unplace().state, 'removed');
+    for (const name of [COPY, TABS, '.operator-herdr-layout.json']) assert.equal(p.read(name), undefined);
+    assert.equal(p.active(), 'main');
+  }
+});
+
+test('a tab row Herdr changed since install: status says so, update brings an untouched copy up to it', async t => {
   const p = profile(t);
-  const placed = p.place();
-  assert.equal(placed.state, 'placed');
-  assert.match(placed.message, /added Operator and Tasks/);
-  assert.equal(p.active(), COPY_LAYOUT);
-  assert.equal(JSON.parse(p.read('shared.json')!).other, 1);
-  assert.deepEqual(JSON.parse(p.read('settings.json')!).layouts[COPY_LAYOUT], { pane_gaps: '8' });
-  assert.equal(p.read('layouts/main.json'), main);
-  assert.equal(p.place().state, 'unchanged');
-  assert.deepEqual(buttonsStatus(p.home), { placed: true, copy: true, shown: true });
-  const removed = p.unplace();
-  assert.equal(removed.state, 'removed');
-  assert.equal(p.active(), 'main');
-  assert.equal(p.read('layouts/' + COPY_LAYOUT + '.json'), undefined);
-  assert.equal(p.read('.operator-herdr-layout.json'), undefined);
-  assert.equal(JSON.parse(p.read('settings.json')!).layouts[COPY_LAYOUT], undefined);
-  assert.equal(p.unplace().state, 'unchanged');
+  p.place();
+  const changed = stockMain.replace('const t = theme();', 'const t = theme(); // new in this Herdr');
+  p.put('mods/sheet-tabs/main.js', changed);
+  assert.equal(buttonsStatus(p.home).stale, true);
+  const updated = p.place();
+  assert.match(updated.notes.join(), /brought the Operator tab row copy up to the installed Herdr/);
+  assert.ok(p.read(TABS)!.includes('new in this Herdr') && p.read(TABS)!.includes(MARK));
+  assert.equal(buttonsStatus(p.home).stale, false);
+  // With another mod's line in the copy it is not rewritten, and status keeps saying it is older.
+  p.put(TABS, sampleInsert(p.read(TABS)!));
+  p.put('mods/sheet-tabs/main.js', changed + '// newer\n');
+  const kept = p.place();
+  assert.match(kept.notes.join(), /holds changes that are not this package's/);
+  assert.ok(p.read(TABS)!.includes(SAMPLE));
+  assert.equal(buttonsStatus(p.home).stale, true);
 });
 
-test('a mod this package did not install gets no button and no mention', async t => {
+test('a tab row without the anchor, a shipped layout or an unknown window change nothing and give the manual step', async t => {
   const p = profile(t);
-  const placed = p.place();
-  const text = p.read('layouts/' + COPY_LAYOUT + '.json')!;
-  assert.doesNotMatch(text, /sample/);
-  assert.doesNotMatch(JSON.stringify(placed), /sample/);
-  assert.doesNotMatch(JSON.stringify(buttonsStatus(p.home)), /sample/);
-  assert.ok(p.read('mods/sample-widget/main.js') !== undefined);
-  p.unplace();
-  assert.ok(p.read('mods/sample-widget/main.js') !== undefined);
+  p.put('mods/sheet-tabs/main.js', 'export default 1;\n');
+  const before = p.read('shared.json');
+  const result = p.place();
+  assert.equal(result.state, 'manual');
+  assert.match(result.manual!, /Nothing in the layout was changed/);
+  assert.equal(p.read(COPY), undefined);
+  assert.equal(existsSync(join(p.home, 'mods', TABS_MOD)), false);
+  assert.equal(p.read('shared.json'), before);
+  const q = profile(t);
+  q.put('shared.json', '{"layout":"terminals"}');
+  assert.equal(q.place().state, 'manual');
+  const w = profile(t);
+  w.mode('unknown');
+  assert.equal(windowState(w.home, w.herdrApp), 'unknown');
+  const r = w.place();
+  assert.equal(r.state, 'manual');
+  assert.ok(w.read(COPY), 'placed in the copy, the window is only asked to show it');
+  assert.equal(w.active(), 'main');
 });
 
-test('on a personal layout only the own node is added and removed; every other node survives', async t => {
+test('messages name only the own copy, never a layout or mod the package did not make', async t => {
   const p = profile(t);
-  const mine = sampleAdd(format({ ...JSON.parse(main), title: 'Mine' }));
-  p.put('layouts/mine.json', mine);
-  p.put('shared.json', '{"layout":"mine"}');
-  assert.equal(p.place().state, 'placed');
-  const withButtons = p.read('layouts/mine.json')!;
-  assert.ok(nodes(JSON.parse(withButtons)).some(n => n.id === 'sample-node'));
-  assert.equal(p.active(), 'mine');
-  // An update run changes nothing.
-  assert.equal(p.place().state, 'unchanged');
-  assert.equal(p.read('layouts/mine.json'), withButtons);
-  assert.equal(p.unplace().state, 'removed');
-  assert.equal(p.read('layouts/mine.json'), mine);
-  assert.equal(p.active(), 'mine');
+  sampleCopy(p);
+  const results = [p.place(), p.place(), p.unplace(), p.unplace()];
+  for (const result of results) assert.doesNotMatch(JSON.stringify(result), /sample/i);
 });
 
-for (const order of ['buttons first', 'other block first']) {
-  test('beside another mod\'s block, ' + order + ', in both removal orders', async t => {
-    for (const removeFirst of ['operator', 'other']) {
+test('the side panel node is refused when the layout has none to add it to', () => {
+  const layout = JSON.parse(main);
+  for (const n of nodes(layout)) if (n.children) n.children = n.children.filter(c => c.id !== 'panel');
+  const edited = editLayout(format(layout));
+  assert.equal(edited.ok, false);
+});
+
+/** What the released version with the buttons at the start of the tab row left in a profile. */
+function leftBlock(p: ReturnType<typeof profile>, mode: 'copy' | 'mine') {
+  const wrap = (text: string) => {
+    const root = JSON.parse(text);
+    for (const n of nodes(root)) {
+      const at = (n.children ?? []).findIndex(c => c.content?.mod === 'sheet-tabs');
+      if (at < 0) continue;
+      const row = n.children![at]!;
+      n.children![at] = { id: 'operator-tab-row', type: 'row', size: row.size, resizable: false, children: [
+        { id: 'operator-buttons', type: 'block', size: { px: 190 }, window_drag: true, content: { mod: 'operator-buttons' } }, { ...row, size: { weight: 1 } }] } as Node;
+    }
+    return format(root);
+  };
+  if (mode === 'copy') {
+    const { id, type, title: _t, cloned_from: _c, ...rest } = JSON.parse(main);
+    const base = format({ id, type, title: 'Herdr + Operator', cloned_from: { name: 'main', version: '0.1.21' }, ...rest });
+    p.put(COPY, wrap(base));
+    p.put('.operator-herdr-layout.json', JSON.stringify({ schema: 1, layout: COPY_LAYOUT, copy: true, base: sha(base), show: 'done' }));
+    p.put('shared.json', JSON.stringify({ layout: COPY_LAYOUT }));
+    return base;
+  }
+  const mine = format({ ...JSON.parse(main), title: 'Mine' });
+  p.put('layouts/mine.json', wrap(mine));
+  p.put('.operator-herdr-layout.json', JSON.stringify({ schema: 1, layout: 'mine', copy: false, show: 'done' }));
+  p.put('shared.json', JSON.stringify({ layout: 'mine' }));
+  return mine;
+}
+
+test('install and uninstall move the buttons of the released version out of the start of the tab row', async t => {
+  for (const mode of ['copy', 'mine'] as const) {
+    for (const action of ['install', 'uninstall']) {
       const p = profile(t);
       p.mode('open');
-      const sample = () => {
-        // The other block goes into the shown layout; on main into a copy that is not this package's.
-        const shown = p.active();
-        if (shown === 'main') { p.put('layouts/sample-main.json', sampleAdd(main)); p.put('shared.json', '{"layout":"sample-main"}'); }
-        else p.put('layouts/' + shown + '.json', sampleAdd(p.read('layouts/' + shown + '.json')!));
-      };
-      if (order === 'buttons first') { p.place(); sample(); } else { sample(); p.place(); }
-      const shown = p.active();
-      const both = nodes(JSON.parse(p.read('layouts/' + shown + '.json')!));
-      assert.ok(both.some(n => n.id === 'sample-node') && both.some(n => n.id === 'operator-buttons'));
-      const tabs = () => nodes(JSON.parse(p.read('layouts/' + shown + '.json')!)).filter(n => n.content?.mod === 'sheet-tabs');
-      assert.equal(tabs().length, 1);
-      if (removeFirst === 'operator') {
-        assert.equal(p.unplace().state, 'removed');
-        // A layout that holds another mod's block is never deleted.
-        const left = p.read('layouts/' + shown + '.json')!;
-        assert.ok(nodes(JSON.parse(left)).some(n => n.id === 'sample-node'));
-        assert.ok(!nodes(JSON.parse(left)).some(n => n.id?.startsWith('operator-')));
-        p.put('layouts/' + shown + '.json', sampleRemove(left));
-      } else {
-        p.put('layouts/' + shown + '.json', sampleRemove(p.read('layouts/' + shown + '.json')!));
-        assert.equal(p.unplace().state, 'removed');
+      const base = leftBlock(p, mode);
+      const result = action === 'install' ? p.place() : p.unplace();
+      assert.match(result.notes.join(), /took the buttons of an earlier version out of the start of the tab row/);
+      const layout = mode === 'copy' ? COPY : 'layouts/mine.json';
+      if (action === 'install') {
+        assert.equal(result.state, 'placed', result.manual);
+        const text = p.read(layout)!;
+        assert.doesNotMatch(text, /operator-buttons|operator-tab-row/);
+        assert.equal(find(text, 'tabs')!.content!.mod, TABS_MOD);
+        p.unplace();
       }
-      const final = p.read('layouts/' + shown + '.json');
-      if (shown === COPY_LAYOUT && removeFirst === 'other') assert.equal(final, undefined);
-      else {
-        const stripped = JSON.parse(final!);
-        assert.equal(nodes(stripped).filter(n => n.content?.mod === 'sheet-tabs').length, 1);
-        assert.deepEqual(nodes(stripped).find(n => n.content?.mod === 'sheet-tabs')!.size, { px: 46 });
-        assert.ok(!nodes(stripped).some(n => n.id?.startsWith('operator-') || n.id?.startsWith('sample-')));
-      }
-      assert.equal(p.read('layouts/main.json'), main);
+      assert.equal(result.state === 'manual', false);
+      if (mode === 'copy') assert.equal(p.read(COPY), undefined); else assert.equal(p.read('layouts/mine.json'), base);
+      assert.equal(p.read('.operator-herdr-layout.json'), undefined);
     }
-  });
-}
-
-test('a copy another mod\'s block was added to stays on uninstall, without the buttons', async t => {
-  const p = profile(t);
-  p.place();
-  const path = 'layouts/' + COPY_LAYOUT + '.json';
-  p.put(path, sampleAdd(p.read(path)!));
-  assert.equal(p.unplace().state, 'removed');
-  assert.ok(p.read(path)!.includes('sample-node'));
-  assert.ok(!p.read(path)!.includes('operator-buttons'));
-  assert.equal(p.active(), COPY_LAYOUT);
-});
-
-test('Herdr layouts without a tab row and layouts in another form get the manual step and no change', async t => {
-  const p = profile(t);
-  p.put('shared.json', '{"layout":"terminals"}');
-  const shipped = p.place();
-  assert.equal(shipped.state, 'manual');
-  assert.match(shipped.manual!, /palette/);
-  p.put('layouts/mine.json', JSON.stringify(JSON.parse(main)));
-  p.put('shared.json', '{"layout":"mine"}');
-  assert.equal(p.place().state, 'manual');
-  assert.equal(p.read('layouts/mine.json'), JSON.stringify(JSON.parse(main)));
-  assert.equal(p.read('.operator-herdr-layout.json'), undefined);
-});
-
-test('a window that cannot be asked keeps the files placed and a later run shows them', async t => {
-  const p = profile(t);
-  p.mode('unreadable');
-  assert.equal(windowState(p.home, p.herdrApp), 'unknown');
-  const first = p.place();
-  assert.equal(first.state, 'manual');
-  assert.equal(p.active(), 'main');
-  assert.ok(p.read('layouts/' + COPY_LAYOUT + '.json'));
-  p.mode('open');
-  assert.equal(p.place().state, 'placed');
-  assert.match(p.calls(), /do layout\.switch --name operator-main/);
-  assert.equal(p.active(), COPY_LAYOUT);
-  // A window that cannot be switched back keeps everything on uninstall.
-  p.mode('stuck');
-  assert.equal(p.unplace().state, 'manual');
-  assert.ok(p.read('layouts/' + COPY_LAYOUT + '.json'));
-});
-
-test('a person who took the block out or chose another layout is respected', async t => {
-  const p = profile(t);
-  p.place();
-  p.put('shared.json', '{"layout":"main"}');
-  assert.match(p.place().message, /choose "Herdr \+ Operator"/);
-  assert.equal(p.active(), 'main');
+  }
 });
 
 function earlier(p: ReturnType<typeof profile>, edited = false) {
@@ -265,6 +340,7 @@ function earlier(p: ReturnType<typeof profile>, edited = false) {
   if (edited) p.put('layouts/herdr-extensions.json', files['layouts/herdr-extensions.json']!.replace('old', 'mine'));
 }
 
+
 test('install retires the layout of an earlier version and places only its own buttons', async t => {
   const p = profile(t);
   earlier(p);
@@ -275,9 +351,8 @@ test('install retires the layout of an earlier version and places only its own b
   for (const name of ['layouts/herdr-extensions.json', '.herdr-extensions-layout.json', 'mods/herdr-extensions-tabs/main.js']) assert.equal(p.read(name), undefined);
   assert.equal(existsSync(join(p.home, 'mods', 'herdr-extensions-tabs')), false);
   assert.equal(p.active(), COPY_LAYOUT);
-  assert.doesNotMatch(p.read('layouts/' + COPY_LAYOUT + '.json')!, /sample|herdr-extensions/);
+  assert.doesNotMatch(p.read(COPY)!, /sample|herdr-extensions/);
   assert.ok(p.read('mods/sample-widget/main.js') !== undefined);
-  assert.equal(JSON.parse(p.read('settings.json')!).zoom, 1);
 });
 
 test('an earlier version\'s layout changed by hand is kept and reported', async t => {
@@ -286,7 +361,6 @@ test('an earlier version\'s layout changed by hand is kept and reported', async 
   const placed = p.place();
   assert.match(placed.notes.join(), /kept the layout of an earlier version, it was changed by hand: layouts\/herdr-extensions\.json/);
   assert.match(p.read('layouts/herdr-extensions.json')!, /mine/);
-  assert.ok(p.read('.herdr-extensions-layout.json'));
 });
 
 test('uninstall also retires the layout of an earlier version, with the window open or closed', async t => {
@@ -295,216 +369,34 @@ test('uninstall also retires the layout of an earlier version, with the window o
     earlier(p);
     p.mode(mode);
     const result = p.unplace();
-    assert.equal(result.state, 'unchanged');
     assert.match(result.notes.join(), /retired/);
     assert.equal(p.active(), 'main');
     assert.equal(p.read('layouts/herdr-extensions.json'), undefined);
   }
 });
 
-test('messages name only the own copy, never a layout the package did not make', async t => {
-  const p = profile(t);
-  p.put('layouts/sample-desk.json', format({ ...JSON.parse(main), title: 'Sample desk' }));
-  p.put('shared.json', '{"layout":"sample-desk"}');
-  const results = [p.place(), p.place(), p.unplace(), p.unplace()];
-  assert.match(results[0]!.message, /the layout your window shows/);
-  for (const result of results) assert.doesNotMatch(JSON.stringify(result), /sample/i);
-});
-
-test('the tab row is found under a column or beside another mod\'s block in a row, and comes back byte for byte', async t => {
-  const row = (tabs: unknown) => ({ id: 'top', type: 'row', size: { px: 46 }, children: [tabs, { id: 'sample-block', type: 'block', size: { px: 120 }, content: { mod: 'sample-widget' } }] });
-  const base = JSON.parse(main);
-  const work = base.children.find((n: Node) => n.id === 'work');
-  const tabs = work.children[0];
-  const beside = format({ ...base, children: base.children.map((n: Node) => n.id !== 'work' ? n : { ...n, children: [row({ ...tabs, size: { weight: 1 } }), ...(n.children ?? []).slice(1)] }) });
-  for (const [name, text] of [['column', main], ['row', beside]] as const) {
-    const p = profile(t);
-    p.put('layouts/desk.json', text);
-    p.put('shared.json', '{"layout":"desk"}');
-    assert.equal(p.place().state, 'placed', name);
-    const placed = JSON.parse(p.read('layouts/desk.json')!);
-    const wrapper = nodes(placed).find(n => n.id === 'operator-tab-row')!;
-    assert.deepEqual(wrapper.children!.map(c => c.id), ['operator-buttons', 'tabs']);
-    if (name === 'row') assert.deepEqual((nodes(placed).find(n => n.id === 'top')?.children ?? []).map(c => c.id), ['operator-tab-row', 'sample-block']);
-    assert.equal(p.unplace().state, 'removed');
-    assert.equal(p.read('layouts/desk.json'), text, name);
-  }
-});
-
-test('an own copy kept for another mod\'s block stays recorded and goes on a later uninstall', async t => {
+test('a window that cannot be switched back keeps everything on uninstall', async t => {
   const p = profile(t);
   p.mode('open');
   p.place();
-  const path = 'layouts/' + COPY_LAYOUT + '.json';
-  p.put(path, sampleAdd(p.read(path)!));
-  const kept = p.unplace();
-  assert.match(kept.message, /stays because it holds another mod's block/);
-  assert.ok(p.read('.operator-herdr-layout.json'));
+  p.mode('stuck');
+  const result = p.unplace();
+  assert.equal(result.state, 'manual');
+  assert.ok(p.read(COPY) && p.read(TABS)!.includes(MARK));
+  p.mode('open');
+  assert.equal(p.unplace().state, 'removed');
+  assert.equal(p.active(), 'main');
+});
+
+test('parts taken out by hand are respected and the rest is placed again', async t => {
+  const p = profile(t);
+  p.place();
+  const row = p.read(TABS)!;
+  const marked = row.slice(row.indexOf(MARK) - 8);
+  p.put(TABS, row.replace(marked.slice(0, marked.indexOf(ANCHOR) - 8), ''));
   assert.equal(buttonsStatus(p.home).placed, false);
-  // Still something else in it: a repeat keeps it and says so.
-  assert.match(p.unplace().message, /^the "Herdr \+ Operator" layout stays/);
-  // Once it is gone, the next uninstall deletes the copy and shows main.
-  p.put(path, sampleRemove(p.read(path)!));
-  const gone = p.unplace();
-  assert.equal(gone.state, 'removed');
-  assert.equal(p.read(path), undefined);
-  assert.equal(p.read('.operator-herdr-layout.json'), undefined);
-  assert.equal(p.active(), 'main');
-});
-
-test('install puts the buttons back into a kept own copy instead of making another', async t => {
-  const p = profile(t);
-  p.mode('open');
-  p.place();
-  const path = 'layouts/' + COPY_LAYOUT + '.json';
-  p.put(path, sampleAdd(p.read(path)!));
-  p.unplace();
-  p.put('shared.json', '{"layout":"main"}');
-  const again = p.place();
-  assert.equal(again.state, 'placed');
-  assert.equal(p.active(), COPY_LAYOUT);
-  const all = nodes(JSON.parse(p.read(path)!));
-  assert.ok(all.some(n => n.id === 'operator-buttons') && all.some(n => n.id === 'sample-node'));
-});
-
-// Another mod's block put into the own row beside the tab row, as a tool editing the shown layout may do.
-function intoOwnRow(text: string, add: boolean): string {
-  const root = JSON.parse(text);
-  const row = nodes(root).find(n => n.id === 'operator-tab-row')!;
-  if (add) row.children!.push({ id: 'sample-block', type: 'block', size: { px: 80 }, content: { mod: 'sample-widget' } });
-  else row.children = row.children!.filter(c => c.id !== 'sample-block');
-  return format(root);
-}
-
-test('an own row kept for another mod\'s block is reused by the next install and goes once that block is gone', async t => {
-  const p = profile(t);
-  p.mode('open');
-  p.place();
-  const path = 'layouts/' + COPY_LAYOUT + '.json';
-  p.put(path, intoOwnRow(p.read(path)!, true));
-  assert.match(p.unplace().message, /stays because it holds another mod's block/);
-  assert.deepEqual(nodes(JSON.parse(p.read(path)!)).find(n => n.id === 'operator-tab-row')!.children!.map(c => c.id), ['tabs', 'sample-block']);
-  // The install after it does not trip over its own row: the block goes back in.
-  p.put('shared.json', '{"layout":"main"}');
   assert.equal(p.place().state, 'placed');
-  assert.deepEqual(nodes(JSON.parse(p.read(path)!)).find(n => n.id === 'operator-tab-row')!.children!.map(c => c.id), ['operator-buttons', 'tabs', 'sample-block']);
+  assert.equal(p.read(TABS)!.split(MARK).length, 2);
   assert.equal(p.unplace().state, 'removed');
-  // The other block leaves; the next uninstall unwraps the row, deletes the copy and shows main.
-  p.put(path, intoOwnRow(p.read(path)!, false));
-  const gone = p.unplace();
-  assert.equal(gone.state, 'removed');
-  assert.equal(p.read(path), undefined);
-  assert.equal(p.read('.operator-herdr-layout.json'), undefined);
-  assert.equal(p.active(), 'main');
-  assert.equal(p.unplace().state, 'unchanged');
-});
-
-test('a kept own copy stays recorded while the buttons sit in another layout, and is cleaned and reused later', async t => {
-  const p = profile(t);
-  p.mode('open');
-  p.place();
-  const path = 'layouts/' + COPY_LAYOUT + '.json';
-  p.put(path, sampleAdd(p.read(path)!));
-  p.unplace();
-  // The person moves to a layout of their own and installs there.
-  p.put('layouts/mine.json', format({ ...JSON.parse(main), title: 'Mine' }));
-  p.put('shared.json', '{"layout":"mine"}');
-  assert.equal(p.place().state, 'placed');
-  const removed = p.unplace();
-  assert.match(removed.message, /removed Operator and Tasks from the layout your window showed; the "Herdr \+ Operator" layout stays/);
-  // Once the other block is gone, uninstall deletes the copy; install on main then makes a fresh one.
-  p.put(path, sampleRemove(p.read(path)!));
-  assert.equal(p.unplace().state, 'removed');
-  assert.equal(p.read(path), undefined);
-  p.put('shared.json', '{"layout":"main"}');
-  assert.equal(p.place().state, 'placed');
-  assert.equal(p.active(), COPY_LAYOUT);
-
-  // The same with the copy still holding the other block: install on main puts the buttons back into it.
-  p.put(path, sampleAdd(p.read(path)!));
-  p.unplace();
-  p.put('shared.json', '{"layout":"mine"}');
-  p.place();
-  p.put('shared.json', '{"layout":"main"}');
-  // The buttons are in "mine": the run says where they are and makes no second copy.
-  const back = p.place();
-  assert.equal(back.state, 'unchanged');
-  assert.match(back.message, /switch back to the layout they were added to/);
-  assert.ok(p.read(path)!.includes('sample-node'));
-  assert.match(p.unplace().message, /removed Operator and Tasks from the layout your window showed; the "Herdr \+ Operator" layout stays/);
-});
-
-test('an install that stops at a manual step keeps a kept own copy recorded', async t => {
-  for (const shown of ['terminals', 'odd']) {
-    const p = profile(t);
-    p.mode('open');
-    p.place();
-    const path = 'layouts/' + COPY_LAYOUT + '.json';
-    p.put(path, sampleAdd(p.read(path)!));
-    p.unplace();
-    if (shown === 'odd') p.put('layouts/odd.json', JSON.stringify(JSON.parse(main)));
-    p.put('shared.json', JSON.stringify({ layout: shown }));
-    assert.equal(p.place().state, 'manual');
-    assert.ok(p.read('.operator-herdr-layout.json'), shown);
-    // Back on main the copy is reused, and uninstall after the other block is gone deletes it.
-    p.put('shared.json', '{"layout":"main"}');
-    assert.equal(p.place().state, 'placed');
-    p.put(path, sampleRemove(p.read(path)!));
-    assert.equal(p.unplace().state, 'removed');
-    assert.equal(p.read(path), undefined);
-  }
-});
-
-test('a kept own copy stays recorded when the buttons left a personal layout and the next install stops at a manual step', async t => {
-  const p = profile(t);
-  p.mode('open');
-  p.place();
-  const path = 'layouts/' + COPY_LAYOUT + '.json';
-  p.put(path, sampleAdd(p.read(path)!));
-  p.unplace();
-  p.put('layouts/mine.json', format({ ...JSON.parse(main), title: 'Mine' }));
-  p.put('shared.json', '{"layout":"mine"}');
-  assert.equal(p.place().state, 'placed');
-  // The person takes the block out of their layout, then installs on a layout without a tab row.
-  const mine = removeButtons(p.read('layouts/mine.json')!);
-  assert.ok(mine.ok);
-  if (mine.ok) p.put('layouts/mine.json', mine.text);
-  p.put('shared.json', '{"layout":"terminals"}');
-  assert.equal(p.place().state, 'manual');
-  assert.match(p.read('.operator-herdr-layout.json')!, /"copy": true/);
-  p.put('shared.json', '{"layout":"main"}');
-  assert.equal(p.place().state, 'placed');
-  assert.equal(p.active(), COPY_LAYOUT);
-  p.put(path, sampleRemove(p.read(path)!));
-  assert.equal(p.unplace().state, 'removed');
-  assert.equal(p.read(path), undefined);
-  assert.equal(p.read('.operator-herdr-layout.json'), undefined);
-});
-
-test('a manual uninstall step keeps the record, so the run after the hand edit still ends a kept own copy', async t => {
-  const p = profile(t);
-  p.mode('open');
-  p.place();
-  const path = 'layouts/' + COPY_LAYOUT + '.json';
-  p.put(path, sampleAdd(p.read(path)!));
-  p.unplace();
-  p.put('layouts/mine.json', format({ ...JSON.parse(main), title: 'Mine' }));
-  p.put('shared.json', '{"layout":"mine"}');
-  p.place();
-  // An editor rewrote the person's layout in another form.
-  p.put('layouts/mine.json', JSON.stringify(JSON.parse(p.read('layouts/mine.json')!)));
-  const first = p.unplace();
-  assert.equal(first.state, 'manual');
-  assert.doesNotMatch(first.manual!, /delete/);
-  assert.ok(p.read('.operator-herdr-layout.json'));
-  // The person takes the block out by hand, keeping their own form; the other block leaves the copy.
-  const fixed = removeButtons(format(JSON.parse(p.read('layouts/mine.json')!)));
-  assert.ok(fixed.ok);
-  if (fixed.ok) p.put('layouts/mine.json', JSON.stringify(JSON.parse(fixed.text)));
-  const mineAfter = p.read('layouts/mine.json');
-  p.put(path, sampleRemove(p.read(path)!));
-  assert.equal(p.unplace().state, 'removed');
-  assert.equal(p.read(path), undefined);
-  assert.equal(p.read('.operator-herdr-layout.json'), undefined);
-  assert.equal(p.read('layouts/mine.json'), mineAfter);
+  assert.equal(p.read(COPY), undefined);
 });

@@ -11,7 +11,7 @@ import { fakeHerdrApp, fakeNodeOptions, pathFirst } from '../herdr/testing/fake-
 import { writeStock } from '../herdr/testing/stock-standin.mjs';
 
 const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
-const mods = ['operator-buttons', 'operator-panel', 'task-board'];
+const mods = ['operator-panel', 'task-board'];
 
 function profile(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'operator desktop-'));
@@ -58,8 +58,6 @@ test('a clean workstation installs both palette overlays, repeats and removes wi
     const mod = JSON.parse(readFileSync(join(folder, 'mod.json'), 'utf8'));
     assert.equal(mod.place, 'none');
     assert.ok(readdirSync(folder).every(name => name === 'mod.json' || name.endsWith('.js')));
-    // The buttons block is docked by the installer, not opened from the palette.
-    if (id === 'operator-buttons') continue;
     assert.ok(mod.overlay);
     assert.equal(mod.palette[0].command, 'mod.open');
     assert.equal(mod.palette[0].args.name, id);
@@ -69,7 +67,7 @@ test('a clean workstation installs both palette overlays, repeats and removes wi
   writeFileSync(settings[2]!, 'local');
   run('install');
   run('update');
-  assert.equal(readFileSync(log, 'utf8'), 'mods/operator-buttons\nmods/operator-panel\nmods/task-board\n');
+  assert.equal(readFileSync(log, 'utf8'), 'mods/operator-panel\nmods/task-board\n');
   run('remove');
   run('remove');
   assert.ok(!existsSync(panel) && !existsSync(tasks));
@@ -226,11 +224,17 @@ else if (args[0] === 'status') {
 
 test('install shows Operator and Tasks buttons in its own copy, a repeat keeps them, status reports them', t => {
   const d = desktop(t);
-  assert.match(d.run('install'), /Buttons: added Operator and Tasks and showed the "Herdr \+ Operator" layout/);
+  assert.match(d.run('install'), /Buttons: added Operator and Tasks to the tab row and showed the "Herdr \+ Operator" layout/);
   assert.equal(d.active(), 'operator-main');
-  assert.match(d.read('layouts/operator-main.json') ?? '', /"mod": "operator-buttons"/);
-  assert.match(d.run('install'), /already installed[^]*Buttons: Operator and Tasks are in the "Herdr \+ Operator" layout/);
-  assert.match(d.run('status'), /Buttons: Operator and Tasks in the "Herdr \+ Operator" layout, shown/);
+  assert.match(d.read('layouts/operator-main.json') ?? '', /"mod": "operator-sheet-tabs"/);
+  assert.match(d.run('install'), /already installed[^]*Buttons: Operator and Tasks are in the tab row of the "Herdr \+ Operator" layout/);
+  assert.match(d.run('status'), /Buttons: Operator and Tasks at the right end of the tab row in the "Herdr \+ Operator" layout, shown/);
+  // After a Herdr update the copy is older than the installed tab row: status says so, update fixes it.
+  const row = join(d.home, 'mods', 'sheet-tabs', 'main.js');
+  writeFileSync(row, readFileSync(row, 'utf8') + '// a newer Herdr\n');
+  assert.match(d.run('status'), /the Operator tab row copy is older than the tab row of the installed Herdr; run herdr update/);
+  assert.match(d.run('update'), /Layout: brought the Operator tab row copy up to the installed Herdr/);
+  assert.doesNotMatch(d.run('status'), /older/);
 });
 
 // What the previous published release left on a workstation: its two mods, their receipt, and a
@@ -312,11 +316,13 @@ test('uninstall takes the buttons away before the mods, keeps another mod\'s blo
   const copy = JSON.parse(readFileSync(path, 'utf8'));
   copy.children.push({ id: 'sample-node', type: 'block', content: { mod: 'sample-widget' } });
   writeFileSync(path, JSON.stringify(copy, null, 2) + '\n');
-  assert.match(d.run('remove'), /uninstalled[^]*stays because it holds another mod's block/);
+  assert.match(d.run('remove'), /uninstalled[^]*stays because it holds another mod's changes/);
   assert.match(d.read('layouts/operator-main.json') ?? '', /sample-node/);
-  assert.doesNotMatch(d.read('layouts/operator-main.json') ?? '', /operator-buttons/);
-  copy.children.pop();
-  writeFileSync(path, JSON.stringify(copy, null, 2) + '\n');
+  assert.doesNotMatch(d.read('layouts/operator-main.json') ?? '', /operator-sheet-tabs|"operator-panel"/);
+  assert.ok(!existsSync(join(d.home, 'mods', 'operator-sheet-tabs')));
+  const left = JSON.parse(readFileSync(path, 'utf8'));
+  left.children.pop();
+  writeFileSync(path, JSON.stringify(left, null, 2) + '\n');
   d.run('install');
   d.mode('unknown');
   assert.match(d.run('uninstall', true), /the mods were not removed/);
@@ -334,7 +340,7 @@ test('uninstall goes ahead on a layout of the person and keeps every other node 
   writeFileSync(join(d.home, 'layouts', 'mine.json'), JSON.stringify({ ...parsed, title: 'Mine' }, null, 2) + '\n');
   const before = d.read('layouts/mine.json');
   writeFileSync(join(d.home, 'shared.json'), '{"layout":"mine"}');
-  assert.match(d.run('install'), /installed [^]*Buttons: added Operator and Tasks to the layout your window shows/);
+  assert.match(d.run('install'), /installed [^]*Buttons: added Operator and Tasks to the tab row of the layout your window shows/);
   // The editor files Herdr Desktop adds to a mod folder leave with the mod.
   for (const name of ['gpui-kit.d.ts', 'jsconfig.json']) writeFileSync(join(d.home, 'mods', 'task-board', name), '');
   assert.match(d.run('uninstall'), /uninstalled[^]*Buttons: removed Operator and Tasks from the layout your window showed/);
@@ -384,13 +390,13 @@ test('uninstall after the mods are gone still cleans a kept copy, and leaves no 
   copy.children.push({ id: 'sample-node', type: 'block', content: { mod: 'sample-widget' } });
   writeFileSync(path, JSON.stringify(copy, null, 2) + '\n');
   for (const id of mods) for (const name of ['gpui-kit.d.ts', 'jsconfig.json']) writeFileSync(join(d.home, 'mods', id, name), '');
-  assert.match(d.run('uninstall'), /stays because it holds another mod's block/);
+  assert.match(d.run('uninstall'), /stays because it holds another mod's changes/);
   for (const id of mods) assert.ok(!existsSync(join(d.home, 'mods', id)), id);
   // Herdr writes its editor files into a folder again after the mod went: the next uninstall sweeps them.
   mkdirSync(join(d.home, 'mods', 'operator-buttons'));
   writeFileSync(join(d.home, 'mods', 'operator-buttons', 'jsconfig.json'), '');
   const kept = JSON.parse(readFileSync(path, 'utf8'));
-  assert.doesNotMatch(JSON.stringify(kept), /operator-buttons/);
+  assert.doesNotMatch(JSON.stringify(kept), /operator-sheet-tabs|"operator-panel"/);
   kept.children.pop();
   writeFileSync(path, JSON.stringify(kept, null, 2) + '\n');
   assert.match(d.run('uninstall'), /not installed, nothing to uninstall[^]*removed the "Herdr \+ Operator" layout, Herdr's main layout is shown again/);
@@ -420,4 +426,62 @@ test('an uninstall of leftover buttons that cannot switch the window back is ref
   d.mode('open');
   assert.match(d.run('uninstall'), /not installed, nothing to uninstall[^]*removed Operator and Tasks and the "Herdr \+ Operator" layout/);
   assert.equal(d.active(), 'main');
+});
+
+// What the released version with the buttons at the start of the tab row left: its three mods with
+// their receipt, and its block docked before the tab row of its own copy of main, shown.
+function leftBlockRelease(d: ReturnType<typeof desktop>) {
+  const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
+  const bundle = fileURLToPath(new URL('../herdr/mods/', import.meta.url));
+  const files: Record<string, string> = {};
+  const put = (name: string, text: string | Buffer) => { mkdirSync(join(d.home, 'mods', name, '..'), { recursive: true }); writeFileSync(join(d.home, 'mods', name), text); files[name] = hash(text); };
+  for (const id of mods) for (const name of readdirSync(join(bundle, id)).filter(n => n === 'mod.json' || n.endsWith('.js'))) put(id + '/' + name, readFileSync(join(bundle, id, name)));
+  put('operator-buttons/main.js', 'export default class OperatorButtons {}\n');
+  put('operator-buttons/mod.json', '{ "place": "none" }\n');
+  writeFileSync(join(d.home, 'mods', 'operator-buttons', 'jsconfig.json'), '');
+  writeFileSync(join(d.home, '.operator-herdr.json'), JSON.stringify({ schema: 1, version: '0.0.2', files }, null, 2) + '\n');
+  const root = JSON.parse(readFileSync(join(d.home, 'layouts', 'main.json'), 'utf8'));
+  const { id, type, title: _t, cloned_from: _c, ...rest } = root;
+  const base = JSON.stringify({ id, type, title: 'Herdr + Operator', cloned_from: { name: 'main', version: '0.1.21' }, ...rest }, null, 2) + '\n';
+  const copy = JSON.parse(base);
+  const work = copy.children.find((c: { id: string }) => c.id === 'work');
+  const tabs = work.children[0];
+  work.children[0] = { id: 'operator-tab-row', type: 'row', size: tabs.size, resizable: false, children: [
+    { id: 'operator-buttons', type: 'block', size: { px: 190 }, window_drag: true, content: { mod: 'operator-buttons' } }, { ...tabs, size: { weight: 1 } }] };
+  writeFileSync(join(d.home, 'layouts', 'operator-main.json'), JSON.stringify(copy, null, 2) + '\n');
+  writeFileSync(join(d.home, '.operator-herdr-layout.json'), JSON.stringify({ schema: 1, layout: 'operator-main', copy: true, base: hash(base), show: 'done' }));
+  writeFileSync(join(d.home, 'shared.json'), '{"layout":"operator-main"}');
+}
+
+test('update from the release with the buttons at the start of the tab row moves them to its right end, with no leftovers', t => {
+  for (const mode of ['open', 'closed']) {
+    const d = desktop(t);
+    leftBlockRelease(d);
+    d.mode(mode);
+    assert.match(d.run('status'), /Buttons: at the start of the tab row, where an earlier version put them; herdr update moves them to its right end/);
+    const out = d.run('update');
+    assert.match(out, /installed [^]*Buttons: added Operator and Tasks to the tab row of the "Herdr \+ Operator" layout[^]*took the buttons of an earlier version out of the start of the tab row/);
+    assert.ok(!existsSync(join(d.home, 'mods', 'operator-buttons')));
+    const copy = d.read('layouts/operator-main.json')!;
+    assert.doesNotMatch(copy, /operator-buttons|operator-tab-row/);
+    assert.match(copy, /"mod": "operator-sheet-tabs"/);
+    assert.equal(d.active(), 'operator-main');
+    assert.match(d.run('uninstall'), /removed Operator and Tasks and the "Herdr \+ Operator" layout/);
+    for (const name of ['layouts/operator-main.json', '.operator-herdr.json', '.operator-herdr-layout.json']) assert.equal(d.read(name), undefined);
+    assert.deepEqual(readdirSync(join(d.home, 'mods')).filter(n => n.startsWith('operator') || n === 'task-board'), []);
+    assert.equal(d.active(), 'main');
+  }
+});
+
+test('uninstall straight after the release with the buttons at the start of the tab row leaves nothing of either', t => {
+  for (const mode of ['open', 'closed']) {
+    const d = desktop(t);
+    leftBlockRelease(d);
+    d.mode(mode);
+    assert.match(d.run('uninstall'), /uninstalled[^]*took the buttons of an earlier version out of the start of the tab row/);
+    for (const name of ['layouts/operator-main.json', '.operator-herdr.json', '.operator-herdr-layout.json']) assert.equal(d.read(name), undefined);
+    assert.deepEqual(readdirSync(join(d.home, 'mods')).filter(n => n.startsWith('operator') || n === 'task-board'), []);
+    assert.equal(d.active(), 'main');
+    assert.match(d.run('uninstall'), /not installed, nothing to uninstall/);
+  }
 });

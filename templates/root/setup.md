@@ -13,8 +13,9 @@ What init wrote (only what did not exist):
 
 If the person uses Herdr Desktop 0.1.21, offer Operator + Tasks on their workstation.
 With Node.js 24+ and `herdr-app` on PATH, `npx @ainova-systems/operator@latest herdr install`
-adds **Operator** and **Tasks** buttons at the start of the tab row (a personal copy of Herdr's main
-layout, or one block added to the person's own layout) and palette entries;
+adds **Operator** and **Tasks** buttons at the right end of the tab row, beside Files and Changes (a
+personal copy of Herdr's main layout, or the person's own layout), with Operator in the side panel, and
+palette entries;
 `npx @ainova-systems/operator@latest herdr uninstall` takes them away again.
 Leave installation to the workstation. The project runs unchanged without these views.
 The task board needs discovery to publish tasks. See the Desktop guide in `docs/herdr-desktop.md`

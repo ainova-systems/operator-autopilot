@@ -6,10 +6,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OperatorError } from './errors.ts';
 import { RUNTIME_VERSION } from './version.ts';
-import { buttonsStatus, COPY_TITLE, placeButtons, unplaceButtons, type ButtonsResult } from './herdr-buttons.ts';
+import { buttonsStatus, COPY_TITLE, placeButtons, retirePlacements, unplaceButtons, type ButtonsResult } from './herdr-buttons.ts';
 
-const mods = ['operator-buttons', 'operator-panel', 'task-board'];
-// Releases before the buttons block recorded only these two; their receipts stay readable.
+const mods = ['operator-panel', 'task-board'];
+// A mod an earlier version installed and this one no longer ships: its recorded files go on update and
+// uninstall, and its folder with them once nothing else is in it.
+const retiredMods = ['operator-buttons'];
+// Every release recorded at least these two; their receipts stay readable.
 const recordedMods = ['operator-panel', 'task-board'];
 // Files Herdr Desktop writes into a mod folder for editors; they are not part of a mod.
 const EDITOR_FILES = ['gpui-kit.d.ts', 'jsconfig.json'];
@@ -17,7 +20,6 @@ const receipt = '.operator-herdr.json';
 const lock = '.operator-herdr-stage';
 const bundle = fileURLToPath(new URL('../herdr/mods/', import.meta.url));
 const assets = [
-  'operator-buttons/main.js', 'operator-buttons/mod.json',
   'operator-panel/context.js', 'operator-panel/main.js', 'operator-panel/navigation.js',
   'operator-panel/reports.js', 'operator-panel/sync.js', 'operator-panel/view.js', 'operator-panel/mod.json',
   'task-board/board.js', 'task-board/main.js', 'task-board/tasks.js', 'task-board/mod.json',
@@ -167,8 +169,8 @@ const KEPT = 'Kept: your Herdr settings in settings.json (only the entry for the
  * Deletes a folder of this package's mods that holds nothing but the editor files Herdr writes into
  * a mod folder; Herdr can write them again just after a mod went, so uninstall sweeps before and after.
  */
-function sweepEditorFolders(home: string): void {
-  for (const id of mods) {
+function sweepEditorFolders(home: string, ids: string[]): void {
+  for (const id of ids) {
     const folder = join(home, 'mods', id);
     try {
       const rest = readdirSync(folder);
@@ -188,9 +190,11 @@ function describeLayout(result: ButtonsResult): string {
 function layoutLine(home: string): string {
   let s: ReturnType<typeof buttonsStatus>;
   try { s = buttonsStatus(home); } catch (error) { return `Buttons: ${error instanceof Error ? error.message : String(error)}`; }
-  if (!s.placed) return 'Buttons: not placed (install or update places them)';
+  const stale = s.stale ? '\nButtons: the Operator tab row copy is older than the tab row of the installed Herdr; run herdr update' : '';
+  if (s.earlier) return 'Buttons: at the start of the tab row, where an earlier version put them; herdr update moves them to its right end';
+  if (!s.placed) return 'Buttons: not placed (install or update places them)' + stale;
   const where = s.copy ? `the "${COPY_TITLE}" layout` : 'a layout of yours';
-  return `Buttons: Operator and Tasks in ${where}, ${s.shown ? 'shown' : 'not the layout the window shows now'}`;
+  return `Buttons: Operator and Tasks at the right end of the tab row in ${where}, ${s.shown ? 'shown' : 'not the layout the window shows now'}${stale}`;
 }
 
 /**
@@ -214,7 +218,7 @@ export async function herdrExtension(action: 'install' | 'update' | 'uninstall' 
     return `${label}: ${state.existing.size ? 'unmanaged matching files, run herdr install to adopt' : 'not installed'}`;
   }
   const remove = action === 'uninstall';
-  if (remove) sweepEditorFolders(home);
+  if (remove) sweepEditorFolders(home, [...mods, ...retiredMods]);
   if (remove && !state.installed) {
     if (state.existing.size) refuse('cannot remove unmanaged mods');
     // Buttons or a layout an interrupted run left behind still go; nothing else is touched.
@@ -232,6 +236,9 @@ export async function herdrExtension(action: 'install' | 'update' | 'uninstall' 
   if (!remove && state.current) {
     return `${label}: already installed ${wanted.version}\n${describeLayout(placeButtons(home))}`;
   }
+  // An earlier placement goes before the mods change, so the window never shows one naming a missing mod.
+  const earlier = remove ? { notes: [] as string[] } : retirePlacements(home);
+  if (earlier.stop) throw new OperatorError('HERDR_LAYOUT', `nothing was changed: ${earlier.stop.message}. ${earlier.stop.manual ?? ''}`.trim());
   mkdirSync(home, { recursive: true });
   mkdirSync(stage, { mode: 0o700 });
   let keep = false;
@@ -243,6 +250,7 @@ export async function herdrExtension(action: 'install' | 'update' | 'uninstall' 
     const undo = apply(home, stage, latest, wanted, remove);
     try {
       layout = remove ? before! : placeButtons(home);
+      layout = { ...layout, notes: [...earlier.notes, ...layout.notes] };
     } catch (error) {
       undo(error);
       throw error;
@@ -250,7 +258,7 @@ export async function herdrExtension(action: 'install' | 'update' | 'uninstall' 
     if (remove) for (const id of mods) {
       try { rmdirSync(join(home, 'mods', id)); } catch { /* Leave directories containing local settings. */ }
     }
-    if (remove) sweepEditorFolders(home);
+    sweepEditorFolders(home, remove ? [...mods, ...retiredMods] : retiredMods);
   } catch (error) {
     keep = error instanceof OperatorError && error.code === 'HERDR_ROLLBACK';
     // A removal that failed restored the mods: bring their buttons back as well.

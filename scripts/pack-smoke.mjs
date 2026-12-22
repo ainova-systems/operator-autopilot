@@ -19,7 +19,7 @@ try {
   const packed = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', work], root));
   const tarball = join(work, packed[0].filename);
   const files = packed[0].files.map((file) => file.path);
-  const extension = ['operator-buttons', 'operator-panel', 'task-board'].flatMap(id =>
+  const extension = ['operator-panel', 'task-board'].flatMap(id =>
     readdirSync(join(root, 'herdr', 'mods', id)).filter(name => name === 'mod.json' || name.endsWith('.js'))
       .map(name => 'herdr/mods/' + id + '/' + name));
   assert.deepEqual(files.filter(path => path.startsWith('herdr/')).sort(), extension.sort());
@@ -40,7 +40,7 @@ try {
   assert.match(desktop('install'), /installed/);
   assert.match(desktop('update'), /already installed/);
   assert.match(desktop('status'), /current/);
-  assert.deepEqual(readdirSync(join(profile, 'mods')).sort(), ['operator-buttons', 'operator-panel', 'task-board']);
+  assert.deepEqual(readdirSync(join(profile, 'mods')).sort(), ['operator-panel', 'task-board']);
   assert.match(desktop('uninstall'), /uninstalled/);
   assert.match(desktop('remove'), /nothing to uninstall/);
   assert.deepEqual(readdirSync(join(profile, 'mods')), []);

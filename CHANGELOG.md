@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- `operator herdr install` and `update` place the **Operator** and **Tasks** buttons at the right end of the tab row, in the style of Files and Changes and right before them, or right before the window buttons when Herdr hides Files and Changes; `update` moves the buttons of 0.26.1 there from the start of the tab row.
+- **Operator** opens its view in Herdr's side panel, where Files and Changes open; **Tasks** still opens its board over the window.
+- `operator herdr status` says when Herdr's installed tab row is newer than the copy carrying the buttons, and `update` brings that copy up to it.
+
 ## [0.26.1] - 2026-12-22
 
 - `operator herdr install` and `update` place the **Operator** and **Tasks** buttons as one block of this package's own at the start of the tab row - in a personal copy of Herdr's `main` layout, or added to the person's own layout - and keep everything else in the window untouched; the layout of 0.26.0 is retired on update when it is unchanged.
