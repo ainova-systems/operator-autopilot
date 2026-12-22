@@ -42,7 +42,8 @@ export const EXTENSIONS = [
       context: { props: { settings: true }, width: 390 } },
   ] },
   { id: 'operator', mods: ['operator-panel', 'task-board'], buttons: [
-    { id: 'operator', label: 'Operator', icon: 'mods/workspace-chrome/server.svg', place: 'after-changes', panel: 'operator-panel' },
+    // A panel's id is also its stack child's id; the operator-panel mod polls only while that child shows.
+    { id: 'operator-panel', label: 'Operator', icon: 'mods/workspace-chrome/server.svg', place: 'after-changes', panel: 'operator-panel' },
     { id: 'tasks', label: 'Tasks', icon: 'mods/workspace-chrome/circle-check.svg', place: 'after-changes', open: 'task-board' },
   ] },
 ];

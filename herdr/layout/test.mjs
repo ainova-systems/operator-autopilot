@@ -94,8 +94,8 @@ test('composes Operator and Tasks after Changes and Code before Files from the s
   assert.deepEqual(layout.cloned_from, { name: 'main', version: '0.1.21' });
   const all = nodes(layout);
   assert.equal(all.find(n => n.id === 'tabs').content.mod, MANAGED_TABS);
-  assert.deepEqual(all.find(n => n.id === 'panel-body').children.map(c => c.id), ['files', 'changes', 'operator']);
-  assert.equal(all.find(n => n.id === 'operator').content.mod, 'operator-panel');
+  assert.deepEqual(all.find(n => n.id === 'panel-body').children.map(c => c.id), ['files', 'changes', 'operator-panel']);
+  assert.equal(all.find(n => n.id === 'operator-panel').content.mod, 'operator-panel');
   const main = both.tabs['main.js'];
   const at = text => main.indexOf(text);
   assert.ok(at('extensionButtons("before-files"') < at('panelButton("files"'));
@@ -103,7 +103,7 @@ test('composes Operator and Tasks after Changes and Code before Files from the s
   assert.match(main, /"id":"code".*"open":"herdr-code","context":\{"props":\{"settings":true\},"width":390\}/);
   assert.match(main, /on_mouse_down\("right"[^]*openOverlay\(\{ mod: b\.open, kind: "dialog", width: b\.context\.width, props: b\.context\.props \}\)/);
   assert.match(main, /"id":"tasks".*"open":"task-board"/);
-  assert.match(main, /EXTENSION_PANELS = \["operator"\]/);
+  assert.match(main, /EXTENSION_PANELS = \["operator-panel"\]/);
   assert.match(main, new RegExp('mod: "' + MANAGED_TABS + '", kind: "popup"'));
   assert.equal(both.tabs['sidebar.js'], stockTabs['sidebar.js']);
 
