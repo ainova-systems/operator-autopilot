@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { RUNTIME_VERSION } from './version.ts';
@@ -191,7 +191,7 @@ test('update and pinned rollback replace only owned files and retire old modules
   assert.equal(JSON.parse(readFileSync(marker, 'utf8')).version, RUNTIME_VERSION);
 });
 
-// The buttons: install and update place them through the shared layout helper.
+// The buttons: install and update place them, uninstall takes them away.
 function desktop(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'operator buttons-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -245,7 +245,7 @@ function previousRelease(d: ReturnType<typeof desktop>) {
   };
   const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
   for (const [name, text] of Object.entries(files)) { mkdirSync(join(d.home, name, '..'), { recursive: true }); writeFileSync(join(d.home, name), text); }
-  writeFileSync(join(d.home, '.herdr-extensions-layout.json'), JSON.stringify({ schema: 1, helper: 2, extensions: ['operator'], files: Object.fromEntries(Object.entries(files).map(([n, t]) => [n, hash(t)])), show: 'done' }));
+  writeFileSync(join(d.home, '.herdr-extensions-layout.json'), JSON.stringify({ schema: 1, files: Object.fromEntries(Object.entries(files).map(([n, t]) => [n, hash(t)])), show: 'done' }));
   const bundle = fileURLToPath(new URL('../herdr/mods/', import.meta.url));
   const old: Record<string, string> = {};
   for (const id of ['operator-panel', 'task-board']) {
@@ -257,7 +257,7 @@ function previousRelease(d: ReturnType<typeof desktop>) {
     }
   }
   writeFileSync(join(d.home, '.operator-herdr.json'), JSON.stringify({ schema: 1, version: '0.0.1', files: old }, null, 2) + '\n');
-  writeFileSync(join(d.home, 'shared.json'), '{"layout":"herdr-extensions"}');
+  writeFileSync(join(d.home, 'shared.json'), JSON.stringify({ layout: basename(Object.keys(files)[0]!, '.json') }));
 }
 
 test('update from the previous release retires its layout and places only its own buttons', t => {
@@ -283,7 +283,7 @@ test('uninstall after the previous release, with the window open or closed, leav
     previousRelease(d);
     d.mode(mode);
     const out = d.run('uninstall');
-    assert.match(out, /uninstalled[^]*retired the layout of an earlier version[^]*Kept: settings\.json/);
+    assert.match(out, /uninstalled[^]*retired the layout of an earlier version[^]*Kept: your Herdr settings in settings\.json/);
     assert.equal(d.active(), 'main');
     for (const name of ['layouts/herdr-extensions.json', '.herdr-extensions-layout.json', '.operator-herdr.json', '.operator-herdr-layout.json']) assert.equal(d.read(name), undefined);
     for (const id of mods) assert.ok(!existsSync(join(d.home, 'mods', id)));

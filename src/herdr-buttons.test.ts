@@ -1,5 +1,5 @@
 // Tests for the Operator and Tasks buttons in Herdr Desktop, on stand-ins for Herdr's stock files.
-// "sample-*" names stand for any other tool's mods and nodes: unknown content this package must keep.
+// "sample-*" names stand for another mod's block and folder: unknown content this package must keep.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -41,7 +41,7 @@ else if (args[0] === 'status') {
   for (const [name, text] of Object.entries(stockTabs)) put('mods/sheet-tabs/' + name, text);
   put('shared.json', '{"layout":"main","other":1}');
   put('settings.json', JSON.stringify({ zoom: 1, layouts: { main: { pane_gaps: '8' } } }));
-  // Another tool's mod in the profile that nothing placed.
+  // A mod in the profile this package did not install and nothing placed.
   put('mods/sample-widget/mod.json', '{}');
   put('mods/sample-widget/main.js', '');
   const read = (name: string) => existsSync(join(home, name)) ? readFileSync(join(home, name), 'utf8') : undefined;
@@ -58,10 +58,7 @@ else if (args[0] === 'status') {
 type Node = { id?: string; type?: string; size?: unknown; content?: { mod?: string }; children?: Node[] };
 const nodes = (root: Node, out: Node[] = []) => { out.push(root); for (const child of root.children ?? []) nodes(child, out); return out; };
 
-/**
- * Another tool following the same rule: on main it makes its own copy, elsewhere it wraps the tab
- * row in a node of its own. It knows nothing of this package.
- */
+/** Adds or takes out another mod's block beside the tab row, wrapped in a row that is not this package's. */
 function sampleAdd(text: string): string {
   const root = JSON.parse(text);
   const visit = (node: Node): void => {
@@ -133,7 +130,7 @@ test('install on main makes its own copy, shows it, and uninstall returns to mai
   assert.equal(p.unplace().state, 'unchanged');
 });
 
-test('mods of another tool present in the profile get no button and no mention', async t => {
+test('a mod this package did not install gets no button and no mention', async t => {
   const p = profile(t);
   const placed = p.place();
   const text = p.read('layouts/' + COPY_LAYOUT + '.json')!;
@@ -162,18 +159,18 @@ test('on a personal layout only the own node is added and removed; every other n
   assert.equal(p.active(), 'mine');
 });
 
-for (const order of ['operator first', 'other tool first']) {
-  test('side by side with another tool, ' + order + ', in both removal orders', async t => {
+for (const order of ['buttons first', 'other block first']) {
+  test('beside another mod\'s block, ' + order + ', in both removal orders', async t => {
     for (const removeFirst of ['operator', 'other']) {
       const p = profile(t);
       p.mode('open');
       const sample = () => {
-        // The other tool works on the shown layout; on main it makes its own copy.
+        // The other block goes into the shown layout; on main into a copy that is not this package's.
         const shown = p.active();
         if (shown === 'main') { p.put('layouts/sample-main.json', sampleAdd(main)); p.put('shared.json', '{"layout":"sample-main"}'); }
         else p.put('layouts/' + shown + '.json', sampleAdd(p.read('layouts/' + shown + '.json')!));
       };
-      if (order === 'operator first') { p.place(); sample(); } else { sample(); p.place(); }
+      if (order === 'buttons first') { p.place(); sample(); } else { sample(); p.place(); }
       const shown = p.active();
       const both = nodes(JSON.parse(p.read('layouts/' + shown + '.json')!));
       assert.ok(both.some(n => n.id === 'sample-node') && both.some(n => n.id === 'operator-buttons'));
@@ -181,7 +178,7 @@ for (const order of ['operator first', 'other tool first']) {
       assert.equal(tabs().length, 1);
       if (removeFirst === 'operator') {
         assert.equal(p.unplace().state, 'removed');
-        // A layout that holds another tool's node is never deleted.
+        // A layout that holds another mod's block is never deleted.
         const left = p.read('layouts/' + shown + '.json')!;
         assert.ok(nodes(JSON.parse(left)).some(n => n.id === 'sample-node'));
         assert.ok(!nodes(JSON.parse(left)).some(n => n.id?.startsWith('operator-')));
@@ -203,7 +200,7 @@ for (const order of ['operator first', 'other tool first']) {
   });
 }
 
-test('a copy another tool added a node to stays on uninstall, without the buttons', async t => {
+test('a copy another mod\'s block was added to stays on uninstall, without the buttons', async t => {
   const p = profile(t);
   p.place();
   const path = 'layouts/' + COPY_LAYOUT + '.json';
@@ -262,7 +259,7 @@ function earlier(p: ReturnType<typeof profile>, edited = false) {
   };
   for (const [name, text] of Object.entries(files)) p.put(name, text);
   p.put('mods/herdr-extensions-tabs/jsconfig.json', '');
-  p.put('.herdr-extensions-layout.json', JSON.stringify({ schema: 1, helper: 2, extensions: ['operator'], files: Object.fromEntries(Object.entries(files).map(([n, t]) => [n, sha(t)])), show: 'done' }));
+  p.put('.herdr-extensions-layout.json', JSON.stringify({ schema: 1, files: Object.fromEntries(Object.entries(files).map(([n, t]) => [n, sha(t)])), show: 'done' }));
   p.put('shared.json', '{"layout":"herdr-extensions","other":1}');
   p.put('settings.json', JSON.stringify({ zoom: 1, layouts: { main: { pane_gaps: '8' }, 'herdr-extensions': { pane_gaps: '8' } } }));
   if (edited) p.put('layouts/herdr-extensions.json', files['layouts/herdr-extensions.json']!.replace('old', 'mine'));
@@ -345,7 +342,7 @@ test('an own copy kept for another mod\'s block stays recorded and goes on a lat
   assert.ok(p.read('.operator-herdr-layout.json'));
   assert.equal(buttonsStatus(p.home).placed, false);
   // Still something else in it: a repeat keeps it and says so.
-  assert.match(p.unplace().message, /nothing to remove; .*stays/);
+  assert.match(p.unplace().message, /^the "Herdr \+ Operator" layout stays/);
   // Once it is gone, the next uninstall deletes the copy and shows main.
   p.put(path, sampleRemove(p.read(path)!));
   const gone = p.unplace();
@@ -400,4 +397,39 @@ test('an own row kept for another mod\'s block is reused by the next install and
   assert.equal(p.read('.operator-herdr-layout.json'), undefined);
   assert.equal(p.active(), 'main');
   assert.equal(p.unplace().state, 'unchanged');
+});
+
+test('a kept own copy stays recorded while the buttons sit in another layout, and is cleaned and reused later', async t => {
+  const p = profile(t);
+  p.mode('open');
+  p.place();
+  const path = 'layouts/' + COPY_LAYOUT + '.json';
+  p.put(path, sampleAdd(p.read(path)!));
+  p.unplace();
+  // The person moves to a layout of their own and installs there.
+  p.put('layouts/mine.json', format({ ...JSON.parse(main), title: 'Mine' }));
+  p.put('shared.json', '{"layout":"mine"}');
+  assert.equal(p.place().state, 'placed');
+  const removed = p.unplace();
+  assert.match(removed.message, /removed Operator and Tasks from the layout your window showed; the "Herdr \+ Operator" layout stays/);
+  // Once the other block is gone, uninstall deletes the copy; install on main then makes a fresh one.
+  p.put(path, sampleRemove(p.read(path)!));
+  assert.equal(p.unplace().state, 'removed');
+  assert.equal(p.read(path), undefined);
+  p.put('shared.json', '{"layout":"main"}');
+  assert.equal(p.place().state, 'placed');
+  assert.equal(p.active(), COPY_LAYOUT);
+
+  // The same with the copy still holding the other block: install on main puts the buttons back into it.
+  p.put(path, sampleAdd(p.read(path)!));
+  p.unplace();
+  p.put('shared.json', '{"layout":"mine"}');
+  p.place();
+  p.put('shared.json', '{"layout":"main"}');
+  // The buttons are in "mine": the run says where they are and makes no second copy.
+  const back = p.place();
+  assert.equal(back.state, 'unchanged');
+  assert.match(back.message, /switch back to the layout they were added to/);
+  assert.ok(p.read(path)!.includes('sample-node'));
+  assert.match(p.unplace().message, /removed Operator and Tasks from the layout your window showed; the "Herdr \+ Operator" layout stays/);
 });

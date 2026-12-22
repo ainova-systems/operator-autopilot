@@ -27,7 +27,8 @@ const EDITOR_FILES = ['gpui-kit.d.ts', 'jsconfig.json'];
 type Node = { id?: unknown; type?: unknown; size?: unknown; content?: { mod?: unknown }; children?: Node[]; [key: string]: unknown };
 // copy: the layout is this package's own copy of main; base: its hash without the buttons, so it can go
 // once nothing else was added to it. A copy kept because it held more stays recorded, without buttons.
-type Receipt = { schema: 1; layout: string; copy: boolean; base?: string; show?: 'pending' | 'done' };
+// keptCopy: the base hash of the own copy while it is kept without the buttons and they sit elsewhere.
+type Receipt = { schema: 1; layout: string; copy: boolean; base?: string; keptCopy?: string; show?: 'pending' | 'done' };
 export type ButtonsState = 'placed' | 'unchanged' | 'removed' | 'manual';
 export interface ButtonsResult { state: ButtonsState; message: string; manual?: string; notes: string[] }
 
@@ -265,10 +266,14 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
   if (stop) return stop;
   const done = (state: ButtonsState, message: string, extra: { manual?: string } = {}): ButtonsResult => ({ state, message, notes, ...extra });
   let receipt = readReceipt(home);
+  let keptCopy = receipt?.keptCopy;
   const active = activeLayout(home);
   if (receipt && !hasButtons(readText(layoutPath(home, receipt.layout)))) {
     const orphan = receipt.copy && existsSync(layoutPath(home, receipt.layout)) ? receipt : undefined;
-    if (orphan && (active === STOCK || active === orphan.layout)) {
+    if (orphan && orphan.base === undefined) {
+      rmSync(join(home, RECEIPT), { force: true });
+      receipt = undefined;
+    } else if (orphan && (active === STOCK || active === orphan.layout)) {
       // The own copy is still there without the buttons: they go back into it.
       const added = addButtons(readText(layoutPath(home, orphan.layout))!);
       if (!added.ok) return done('manual', added.reason, { manual: manualStep(added.reason + ' in the "' + COPY_TITLE + '" layout') });
@@ -278,7 +283,9 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
       if (active !== STOCK) return done('placed', 'added Operator and Tasks to the "' + COPY_TITLE + '" layout');
     } else {
       // The person took the block out or deleted the layout: place them again where the window is.
-      if (!orphan) rmSync(join(home, RECEIPT), { force: true });
+      // A kept own copy stays recorded, so a later uninstall still deletes it.
+      if (orphan) keptCopy = orphan.base;
+      rmSync(join(home, RECEIPT), { force: true });
       receipt = undefined;
     }
   }
@@ -300,7 +307,15 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
 
   if (active === STOCK) {
     const path = layoutPath(home, COPY_LAYOUT);
-    // A copy the package recorded as its own was handled above; any other file under that name is not its.
+    if (keptCopy !== undefined && existsSync(path)) {
+      // The own copy, kept while the buttons sat in another layout: they go back into it.
+      const added = addButtons(readText(path)!);
+      if (!added.ok) return done('manual', added.reason, { manual: manualStep(added.reason + ' in the "' + COPY_TITLE + '" layout') });
+      writeAtomic(path, added.text);
+      writeReceipt(home, { schema: 1, layout: COPY_LAYOUT, copy: true, base: keptCopy, show: 'pending' });
+      return placeButtons(home, herdrApp);
+    }
+    // Any other file under that name is not this package's.
     if (existsSync(path)) return done('manual', 'a layout named ' + COPY_LAYOUT + ' already exists', { manual: manualStep('a layout named "' + COPY_LAYOUT + '" already exists and is not this package\'s') });
     const stock = readText(layoutPath(home, STOCK));
     if (stock === undefined) return done('manual', 'Herdr\'s main layout is missing', { manual: manualStep('Herdr has not written its main layout yet; open Herdr Desktop once') });
@@ -328,20 +343,22 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
   const path = layoutPath(home, active);
   const text = readText(path);
   if (text === undefined) return done('manual', 'the layout your window shows has no file', { manual: manualStep('the layout your window shows has no file in layouts/') });
+  const kept = keptCopy !== undefined ? { keptCopy } : {};
   if (hasButtons(text)) {
-    writeReceipt(home, { schema: 1, layout: active, copy: false, show: 'done' });
+    writeReceipt(home, { schema: 1, layout: active, copy: false, ...kept, show: 'done' });
     return done('unchanged', 'Operator and Tasks are in the layout your window shows');
   }
   const added = addButtons(text);
   if (!added.ok) return done('manual', added.reason, { manual: manualStep(added.reason + ' in the layout your window shows') });
   writeAtomic(path, added.text);
-  writeReceipt(home, { schema: 1, layout: active, copy: false, show: 'done' });
+  writeReceipt(home, { schema: 1, layout: active, copy: false, ...kept, show: 'done' });
   return done('placed', 'added Operator and Tasks to the layout your window shows');
 }
 
 /**
  * Takes the buttons away. A copy this package made goes too when nothing else was added to it;
- * otherwise only the block leaves and the layout stays. Changes nothing when that is not safe.
+ * otherwise only the block leaves, and the copy stays recorded so a later uninstall deletes it once
+ * it holds nothing else. Changes nothing when that is not safe.
  */
 export function unplaceButtons(home: string, herdrApp = 'herdr-app'): ButtonsResult {
   const notes: string[] = [];
@@ -350,34 +367,52 @@ export function unplaceButtons(home: string, herdrApp = 'herdr-app'): ButtonsRes
   const done = (state: ButtonsState, message: string, extra: { manual?: string } = {}): ButtonsResult => ({ state, message, notes, ...extra });
   const receipt = readReceipt(home);
   if (!receipt) return done('unchanged', 'not placed');
-  const path = layoutPath(home, receipt.layout);
-  const text = readText(path);
-  if (text === undefined) { unlinkSync(join(home, RECEIPT)); return done('unchanged', 'not placed'); }
-  const removed = removeButtons(text);
-  if (!removed.ok) {
-    return done('manual', removed.reason, { manual: 'Nothing was removed. Take the "' + NODE_ID + '" block out of ' + named(receipt) + ' by hand, delete ' + RECEIPT + ' from ' + home + ', then run this again.' });
-  }
-  const activeShown = activeLayout(home) === receipt.layout;
-  if (receipt.copy && receipt.base && sha(removed.text) === receipt.base) {
-    if (activeShown && !switchLayout(home, STOCK, herdrApp)) {
-      return done('manual', 'the window could not be switched back to main', { manual: 'Switch Herdr to its main layout (Settings > Look), then run this again.' });
+  const said: string[] = [];
+  let removedAny = false;
+  if (!receipt.copy) {
+    const path = layoutPath(home, receipt.layout);
+    const text = readText(path);
+    if (text !== undefined) {
+      const removed = removeButtons(text);
+      if (!removed.ok) {
+        return done('manual', removed.reason, { manual: 'Nothing was removed. Take the "' + NODE_ID + '" block out of the layout your window showed at install by hand, delete ' + RECEIPT + ' from ' + home + ', then run this again.' });
+      }
+      if (removed.found) writeAtomic(path, removed.text);
+      if (removed.buttons) { removedAny = true; said.push('removed Operator and Tasks from the layout your window showed'); }
     }
-    unlinkSync(path);
-    unlinkSync(join(home, RECEIPT));
-    copySettings(home, false);
-    return done('removed', (removed.buttons ? 'removed Operator and Tasks and ' : 'removed ') + 'the "' + COPY_TITLE + '" layout' + (activeShown ? ', Herdr\'s main layout is shown again' : ''));
   }
-  if (removed.found) writeAtomic(path, removed.text);
-  if (receipt.copy) {
-    // The own copy holds another mod's block: it stays, still recorded as this package's, and a later
-    // uninstall deletes it once nothing else is left in it.
-    writeReceipt(home, { ...receipt, show: 'done' });
-    const kept = 'the "' + COPY_TITLE + '" layout stays because it holds another mod\'s block; uninstall again once that is gone to delete it';
-    return done(removed.buttons ? 'removed' : 'unchanged', (removed.buttons ? 'removed Operator and Tasks; ' : 'nothing to remove; ') + kept);
+  const base = receipt.copy ? receipt.base : receipt.keptCopy;
+  const copyPath = layoutPath(home, COPY_LAYOUT);
+  const copyText = receipt.copy || base !== undefined ? readText(copyPath) : undefined;
+  if (copyText !== undefined) {
+    const removed = removeButtons(copyText);
+    if (!removed.ok) {
+      return done('manual', removed.reason, { manual: 'Nothing more was removed. Take the "' + NODE_ID + '" block out of the "' + COPY_TITLE + '" layout by hand, delete ' + RECEIPT + ' from ' + home + ', then run this again.' });
+    }
+    if (removed.buttons) removedAny = true;
+    if (base !== undefined && sha(removed.text) === base) {
+      const shown = activeLayout(home) === COPY_LAYOUT;
+      if (shown && !switchLayout(home, STOCK, herdrApp)) {
+        if (said.length) writeReceipt(home, { schema: 1, layout: COPY_LAYOUT, copy: true, base, show: 'done' });
+        return done('manual', 'the window could not be switched back to main', { manual: 'Switch Herdr to its main layout (Settings > Look), then run this again.' });
+      }
+      unlinkSync(copyPath);
+      unlinkSync(join(home, RECEIPT));
+      copySettings(home, false);
+      said.push((removed.buttons ? 'removed Operator and Tasks and ' : 'removed ') + 'the "' + COPY_TITLE + '" layout' + (shown ? ', Herdr\'s main layout is shown again' : ''));
+      return done('removed', said.join('; '));
+    }
+    if (removed.found) writeAtomic(copyPath, removed.text);
+    if (base !== undefined) {
+      // The own copy holds another mod's block: it stays, still recorded as this package's.
+      writeReceipt(home, { schema: 1, layout: COPY_LAYOUT, copy: true, base, show: 'done' });
+      said.push((removed.buttons ? 'removed Operator and Tasks; ' : '') + 'the "' + COPY_TITLE + '" layout stays because it holds another mod\'s block; uninstall again once that is gone to delete it');
+      return done(removedAny ? 'removed' : 'unchanged', said.join('; '));
+    }
+    if (removed.buttons) said.push('removed Operator and Tasks from the "' + COPY_TITLE + '" layout');
   }
   unlinkSync(join(home, RECEIPT));
-  if (!removed.buttons) return done('unchanged', 'Operator and Tasks were no longer in ' + named(receipt));
-  return done('removed', 'removed Operator and Tasks from ' + named(receipt));
+  return done(removedAny ? 'removed' : 'unchanged', said.length ? said.join('; ') : 'Operator and Tasks were no longer placed');
 }
 
 /** Read-only: where the buttons are placed and whether the window shows them. */

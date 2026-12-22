@@ -37,7 +37,7 @@ jobs:
       - name: Pack and run the installed CLI
         run: npm run test:pack
 
-  # Herdr Desktop workstations are often Windows: the extension installer, the shared layout helper
+  # Herdr Desktop workstations are often Windows: the extension installer, its buttons placement
   # and the installed package also run there.
   windows:
     runs-on: windows-latest

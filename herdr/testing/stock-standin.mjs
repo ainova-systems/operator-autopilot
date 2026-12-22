@@ -1,5 +1,5 @@
 // Small stand-ins for Herdr's main layout and sheet-tabs mod, written for the tests. They carry
-// only the anchors the layout helper edits; Herdr's own sources are not copied.
+// only the anchors the tests need; Herdr's own sources are not copied.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 

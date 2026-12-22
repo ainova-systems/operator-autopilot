@@ -55,7 +55,8 @@ the runs, waits and live session of every card.
   `operator-tab-row` (taking over the tab row's size; the tab row gets `weight: 1`), whose first child is
   the block `operator-buttons` (190px, `window_drag: true`). On Herdr's `main` it does that in a
   personal copy, *Herdr + Operator* (`layouts/operator-main.json`, `cloned_from: main`); on a personal
-  layout in place. Uninstall unwraps it, which gives the layout back byte for byte.
+  layout in place. The tab row keeps its mod and content; only its size moves to the wrapping row.
+  Uninstall unwraps it, which gives the layout back byte for byte.
 - No `layouts/` folder ships: the copy is made on your machine from your Herdr's own `main`.
 
 ## Uninstall

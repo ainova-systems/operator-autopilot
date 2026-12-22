@@ -36,8 +36,8 @@ npx @ainova-systems/operator@latest herdr uninstall
 ```
 
 Uninstall takes away the buttons, the three mods and their receipts, and shows Herdr's `main` layout
-again when the layout it made holds nothing else. Your Herdr settings (`settings.json`), your own
-layouts and every mod it did not install stay. Running it again changes nothing.
+again when the layout it made holds nothing else. Your Herdr settings in `settings.json` (only the
+entry for its own layout goes), your own layouts and every mod it did not install stay. Running it again changes nothing.
 
 The hosts that run the work need Operator itself ([Fast start](#fast-start)); the workstation needs
 only this extension. See the [Desktop guide](https://github.com/ainova-systems/operator-autopilot/blob/master/docs/herdr-desktop.md)

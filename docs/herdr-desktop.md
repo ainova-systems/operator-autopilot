@@ -43,8 +43,9 @@ layout your window shows:
 - **Herdr's `main` layout** is read-only, so install makes a personal copy of it, **Herdr + Operator**
   (`layouts/operator-main.json`), with the buttons block added, carries your Look choices for `main`
   (pane gaps, sidebar button, ...) over to it and shows it. Nothing else in the window changes.
-- **A layout of your own** gets only the buttons block, beside its tab row; every other node in it stays
-  exactly as it was.
+- **A layout of your own** gets only the buttons block, in a row of its own around the tab row. The
+  tab row keeps its mod and content; its size moves to that row while the buttons are placed and comes
+  back on uninstall. Every other node stays exactly as it was.
 
 Install changes nothing in the layout, and prints the exact step instead, when:
 
@@ -132,12 +133,15 @@ the layout of 0.26.0. `remove`, the earlier name of this action, still works.
 - **Herdr + Operator**, the copy install made, is deleted and Herdr's `main` layout is shown again,
   unless another mod's block was added to it since: then the copy stays without the buttons and the
   output says so; a later uninstall deletes it once nothing else is left in it.
-- **A layout of your own** keeps everything but the buttons block, byte for byte.
+- **A layout of your own** gets back exactly the file it had before install. If another mod's block
+  was put into the row around the tab row meanwhile, that row stays with the block in it; the next
+  install puts the buttons back into it.
 - If the window cannot be switched back safely, uninstall changes nothing and says what to do.
 
-Kept on purpose, because none of it belongs to this extension: `settings.json` (your Look choices, theme
-and other Herdr settings, including the entry for **Herdr + Operator**, which Herdr ignores once that
-layout is gone), `shared.json`, `operator-links.json`, files of your own in the mod folders, and every
+Kept on purpose, because none of it belongs to this extension: your Herdr settings in `settings.json`
+(your Look choices, theme and the rest; only the entry install added for **Herdr + Operator** goes with
+that layout), `shared.json` (only the shown layout changes when `main` is shown again),
+`operator-links.json`, files of your own in the mod folders, and every
 layout and mod this extension did not install. Repeating uninstall prints `not installed, nothing to
 uninstall` and changes nothing.
 

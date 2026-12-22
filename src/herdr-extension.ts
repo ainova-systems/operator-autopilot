@@ -161,7 +161,7 @@ function apply(home: string, stage: string, state: ReturnType<typeof inspect>, w
 }
 
 // What uninstall leaves on purpose: none of it is this package's.
-const KEPT = 'Kept: settings.json (your Look choices, theme and other Herdr settings), shared.json and every layout and mod not installed by this package.';
+const KEPT = 'Kept: your Herdr settings in settings.json (only the entry for the "Herdr + Operator" layout goes with that layout), shared.json (only the shown layout changes when main is shown again), and every layout and mod not installed by this package.';
 
 /**
  * Deletes a folder of this package's mods that holds nothing but the editor files Herdr writes into
@@ -186,7 +186,8 @@ function describeLayout(result: ButtonsResult): string {
 }
 
 function layoutLine(home: string): string {
-  const s = buttonsStatus(home);
+  let s: ReturnType<typeof buttonsStatus>;
+  try { s = buttonsStatus(home); } catch (error) { return `Buttons: ${error instanceof Error ? error.message : String(error)}`; }
   if (!s.placed) return 'Buttons: not placed (install or update places them)';
   const where = s.copy ? `the "${COPY_TITLE}" layout` : 'a layout of yours';
   return `Buttons: Operator and Tasks in ${where}, ${s.shown ? 'shown' : 'not the layout the window shows now'}`;
@@ -194,7 +195,7 @@ function layoutLine(home: string): string {
 
 /**
  * Installs, updates, removes or reports the Operator + Tasks mods and the buttons that open them.
- * Install and update place the buttons through the shared layout helper, also on a repeat run, which
+ * Install and update place the buttons block in the layout the window shows, also on a repeat run, which
  * repairs a palette-only install. A layout step that fails undoes the mod change with it.
  */
 export async function herdrExtension(action: 'install' | 'update' | 'uninstall' | 'status'): Promise<string> {
@@ -218,7 +219,8 @@ export async function herdrExtension(action: 'install' | 'update' | 'uninstall' 
     if (state.existing.size) refuse('cannot remove unmanaged mods');
     // Buttons or a layout an interrupted run left behind still go; nothing else is touched.
     const leftover = unplaceButtons(home);
-    const note = leftover.state === 'removed' || leftover.notes.length ? `\n${describeLayout(leftover)}` : '';
+    if (leftover.state === 'manual') throw new OperatorError('HERDR_LAYOUT', `${leftover.message}. ${leftover.manual ?? ''}`.trim());
+    const note = leftover.message !== 'not placed' || leftover.notes.length ? `\n${describeLayout(leftover)}` : '';
     return `${label}: not installed, nothing to uninstall${note}`;
   }
   // Removal takes the buttons away first, so the window never shows a layout naming missing mods.
