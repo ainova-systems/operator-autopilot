@@ -9,6 +9,8 @@ import { RUNTIME_VERSION } from './version.ts';
 import { layoutStatus, MANAGED_TITLE, syncLayout, type LayoutResult } from '../herdr/layout/herdr-layout.js';
 
 const mods = ['operator-panel', 'task-board'];
+// Files Herdr Desktop writes into a mod folder for editors; they are not part of a mod.
+const EDITOR_FILES = ['gpui-kit.d.ts', 'jsconfig.json'];
 const receipt = '.operator-herdr.json';
 const lock = '.operator-herdr-stage';
 const bundle = fileURLToPath(new URL('../herdr/mods/', import.meta.url));
@@ -104,7 +106,7 @@ function stageMods(stage: string, wanted: Receipt): void {
 }
 
 /** Keep backups on the same filesystem and publish without replacing a late collision. */
-function apply(home: string, stage: string, state: ReturnType<typeof inspect>, wanted: Receipt, remove: boolean): () => void {
+function apply(home: string, stage: string, state: ReturnType<typeof inspect>, wanted: Receipt, remove: boolean): (cause: unknown) => void {
   const undo: (() => void)[] = [];
   const rollback = (cause: unknown) => {
     const failures: unknown[] = [];
@@ -148,8 +150,8 @@ function apply(home: string, stage: string, state: ReturnType<typeof inspect>, w
     rollback(cause);
     throw cause;
   }
-  // The caller undoes the whole change when the layout step after it fails.
-  return () => rollback(new Error('the layout step failed'));
+  // The caller undoes the whole change when the layout step after it fails, naming that failure.
+  return cause => rollback(cause);
 }
 
 function describeLayout(result: LayoutResult): string {
@@ -191,7 +193,9 @@ export async function herdrExtension(action: 'install' | 'update' | 'remove' | '
     return `${label}: not installed`;
   }
   // Removal takes the buttons away first, so the window never shows a layout naming missing mods.
-  const before = remove ? await syncLayout({ home, exclude: ['operator'] }) : undefined;
+  // With no managed layout there are no buttons to take away, whatever layout the window shows.
+  const before: LayoutResult | undefined = !remove ? undefined : layoutStatus(home).placed
+    ? await syncLayout({ home, exclude: ['operator'] }) : { state: 'unchanged', message: 'no managed layout', extensions: [] };
   if (before?.state === 'manual') {
     throw new OperatorError('HERDR_LAYOUT', `nothing was removed: ${before.message}. ${before.manual ?? ''}`.trim());
   }
@@ -210,11 +214,16 @@ export async function herdrExtension(action: 'install' | 'update' | 'remove' | '
     try {
       layout = remove ? before! : await syncLayout({ home });
     } catch (error) {
-      undo();
+      undo(error);
       throw error;
     }
     if (remove) for (const id of mods) {
-      try { rmdirSync(join(home, 'mods', id)); } catch { /* Leave directories containing local settings. */ }
+      // Herdr writes editor files into a mod folder; with only those left, the folder goes too.
+      const folder = join(home, 'mods', id);
+      try {
+        if (readdirSync(folder).every(name => EDITOR_FILES.includes(name))) for (const name of EDITOR_FILES) rmSync(join(folder, name), { force: true });
+      } catch { /* the folder is already gone */ }
+      try { rmdirSync(folder); } catch { /* Leave directories containing local settings. */ }
     }
   } catch (error) {
     keep = error instanceof OperatorError && error.code === 'HERDR_ROLLBACK';

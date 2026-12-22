@@ -277,3 +277,17 @@ test('removal takes the buttons away before the mods, keeps another extension an
   assert.equal(d.active(), 'main');
   assert.equal(d.read('layouts/herdr-extensions.json'), undefined);
 });
+
+test('removal goes ahead without a managed layout while the window shows a layout of the person', t => {
+  const d = desktop(t);
+  mkdirSync(join(d.home, 'mods', 'herdr-code'), { recursive: true });
+  for (const name of ['main.js', 'mod.json']) writeFileSync(join(d.home, 'mods', 'herdr-code', name), '{}');
+  writeFileSync(join(d.home, 'shared.json'), '{"layout":"mine"}');
+  assert.match(d.run('install'), /installed [^]*Buttons: [^]*"mine"/);
+  // The editor files Herdr Desktop adds to a mod folder leave with the mod.
+  for (const name of ['gpui-kit.d.ts', 'jsconfig.json']) writeFileSync(join(d.home, 'mods', 'task-board', name), '');
+  assert.match(d.run('remove'), /removed[^]*Buttons: no managed layout/);
+  assert.ok(!existsSync(join(d.home, 'mods', 'task-board')) && !existsSync(join(d.home, 'mods', 'operator-panel')));
+  assert.ok(existsSync(join(d.home, 'mods', 'herdr-code', 'main.js')));
+  assert.equal(d.active(), 'mine');
+});
