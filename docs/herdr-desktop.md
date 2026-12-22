@@ -1,47 +1,101 @@
 # Operator + Tasks for Herdr Desktop
 
-Install this optional extension **on the workstation running Herdr Desktop**. It adds two
-command palette overlays to stock and custom layouts. It needs no project checkout, layout
-edits, other extension, service restart or credentials on the workstation.
+Operator runs a project's work - its agents and scripts - on one or more hosts, each run in a
+terminal a person can watch and steer (see the [README](../README.md) and its
+[fast start](../README.md#fast-start)). This optional extension puts that work in front of the person
+at the workstation running Herdr Desktop:
 
-## Setup
+- **Operator** opens a side panel with every project the workstation can reach: its machines, slots
+  and what runs in them, questions that wait for an answer, failures, queued jobs and provider delays.
+- **Tasks** opens the task board: every task a project publishes, in columns from backlog to done,
+  with the runs, waits, slot and terminal of each. Selecting a card shows its details, links, and
+  the related Herdr session when one is live.
 
-Use Herdr Desktop 0.1.21 with its `herdr-app` command on PATH, Node.js 24+ and npm.
-Run these commands from a neutral directory outside a project, as your Desktop user.
+Both buttons sit in the tab row next to **Files** and **Changes**, and both views stay in the command
+palette as **Operator status** and **Operator tasks**. They only read: they never start work or
+change a tracker.
+
+## Two places, two installs
+
+| Where | What | How |
+|---|---|---|
+| **Host** - the machine where a project's work runs | Operator itself, one user service per project | the [fast start](../README.md#fast-start) |
+| **Workstation** - the computer running Herdr Desktop | this extension: two mods and the buttons | the commands below |
+
+The workstation needs no project checkout, credentials or service. The views reach hosts through the
+machines Herdr Desktop already has (Settings > Machines), as the users those connections log in as.
+Connect only accounts you trust.
+
+## Install on the workstation
+
+Use Herdr Desktop 0.1.21 with its `herdr-app` command on PATH, Node.js 24+ and npm. Run, as your
+Desktop user, from a folder outside any project:
 
 ```sh
 npx @ainova-systems/operator@latest herdr install
 npx @ainova-systems/operator@latest herdr status
 ```
 
-Open **Operator status** or **Operator tasks** in the command palette. Reopen Desktop
-if the entries have not refreshed. The installer uses `HERDR_APP_HOME` when set, otherwise
-`~/.config/herdr-app`. Use the same profile for Desktop and every invocation.
+Install copies the two mods (`mods/operator-panel`, `mods/task-board`) and then places the buttons.
+Herdr's own layouts and its tab row are read-only, so the buttons live in a managed copy: the
+layout **Herdr + extensions**, made from the `main` layout and tab row installed with your Herdr, with
+the extra buttons added. When your window shows Herdr's `main` layout, install switches it to the
+copy, with your Look choices for `main` (pane gaps, sidebar button, ...) carried over. Nothing else in
+the window changes.
 
-The views use Desktop's existing machine connections. Include only accounts you trust.
-Opening a view runs read commands on reachable accounts as their connected users. No host
-software is installed. Each account needs `operator` on its PATH and projects registered
-as Operator user services. Try `operator status --all --json` and `operator tasks --all --json`
-on that account to reproduce its reports.
+Install changes nothing in the layout, and prints the exact step instead, when:
 
-- **Operator status** (`operator-panel`) shows slots, waits, failures and provider delays.
-  Status requires Operator 0.19+ on the reporting account. Focus follows the active terminal
-  when it can be matched. Optional Linux memory readings use `/proc`. Workspace lookup
-  and the manual Intelligence sync check need compatible npm CLI installations, Node
-  and standard Linux tools. The sync check runs only on request with `sync --check`.
-- **Operator tasks** (`task-board`) needs Operator 0.23+ and [published task snapshots](tasks.md).
-  It requests up to 1,000 tasks per project, supports search and fetches details on selection.
-  It cannot infer an unpublished backlog. Missing, stale or conflicting reports can limit
-  navigation. Opening a session requires a matching live Herdr Core terminal.
-  The board requires nonblank task IDs, workflows and subjects without bidirectional
-  formatting controls. The CLI accepts some keys outside this subset, including an empty
-  subject. One such card makes the whole project unavailable in the board. Use the CLI
-  in that case. Cards without runtime associations can omit the subjects list.
+- the window shows another layout (your own, Terminals or Herdr 98): choose **Herdr + extensions** in
+  Settings > Look, or add the views to your own layout (below);
+- the managed layout files were edited by hand;
+- the window cannot be asked which layout it shows (Herdr running but not answering): the files are
+  placed, and the next install or update shows them;
+- the Herdr on the workstation changed its tab row in a way this version does not know: the palette
+  entries keep working until an update of this package supports it.
 
-The views poll about every 30 seconds while visible. They do not update a tracker or start
-work. A task may include a link to GitHub, Bitbucket or Asana. Follow only trusted links.
+Another extension using the same managed layout - [Herdr Code](https://github.com/ainova-systems/herdr-code),
+whose **Code** button sits before Files - shares it: the buttons follow the mods installed, whatever
+the order of install or removal.
 
-## Update, rollback and removal
+## Check what a host reports
+
+The views show what these read-only commands print on each connected account. Run them there to see
+what the views see:
+
+```sh
+operator status --all --json
+operator tasks --all --json
+```
+
+The Operator panel needs Operator 0.19+ on that account, the task board 0.23+. Each account needs
+`operator` on its PATH and its projects registered as Operator user services
+(`operator service install`).
+
+## Why the board can be empty
+
+- **No published task list.** A project shows tasks only when its discovery publishes them
+  ([tasks.md](tasks.md)); a board cannot infer a backlog nobody published. Until it does,
+  `operator tasks` on the host names `no source yet` and the board marks the project *No snapshot yet*.
+- **Wrong account.** The views read the accounts Herdr Desktop connects as. A project whose service
+  runs under another user is not there: connect that user's machine, or register the service under
+  the connected user.
+- **Service not registered.** `--all` reads only projects with an `operator@<project>` service set up
+  for that user; with none, `operator tasks --all` prints `no operator service is set up for this user`.
+  A project started by hand from a checkout does not appear.
+
+The panel and the board name each unreachable account, a project that failed to report, and a stale,
+partial or conflicting report, instead of showing an empty list.
+
+## Daily use
+
+- **Operator** toggles the side panel; **Files** and **Changes** take the same place. The panel follows
+  the active terminal when it belongs to a project's run, and lists questions and failures first.
+- **Tasks** toggles the board over the window. Search filters the cards; selecting one fetches its
+  details. *Related session* opens the run's terminal when it is live.
+- Both refresh about every 30 seconds while visible, and on Refresh.
+- A task may link to GitHub, Bitbucket or Asana. Follow only links you trust.
+
+## Update, status, rollback and removal
 
 ```sh
 npx @ainova-systems/operator@latest herdr update
@@ -49,41 +103,63 @@ npx @ainova-systems/operator@latest herdr status
 npx @ainova-systems/operator@latest herdr remove
 ```
 
-Record the installed version from `status` before updating. For rollback, substitute that
-exact published version for `<version>` in
-`npx @ainova-systems/operator@<version> herdr update`. The chosen package must contain
-the extension and understand its receipt. This changes only the workstation views.
+Update also repairs an install that has no buttons, such as one made with 0.25.0 (palette entries
+only), and refreshes the managed layout after Herdr itself was updated: run it after each Herdr
+update. A repeat run with nothing to change changes nothing. `status` reads the files and says
+whether the buttons are shown, placed beside another layout, or edited by hand.
 
-Install and update select the bundled version. Both validate changed installations with
-`herdr-app check` for each staged mod in an isolated profile. Only JavaScript and
-`mod.json` go into `mods/operator-panel` and `mods/task-board`. The installer records
-their hashes and version in `.operator-herdr.json`. Repeat runs with the same files are
-harmless. Status reads the receipt and files without starting Desktop.
+Record the installed version from `status` before updating. To roll back, run
+`npx @ainova-systems/operator@<version> herdr update` with that exact version; a version before this
+one has no buttons, so remove first (below) to take them away.
 
-A complete, byte-identical copy of either mod can be adopted by install or update.
-After adoption removal deletes its managed files. Removal never adopts files. A conflict,
-incomplete copy, modified or missing managed file, or redirected mod path stops the
-operation. Save local edits elsewhere and restore the original files before retrying.
-Extra settings and editor files stay in place, so a mod directory may remain after removal.
+Removal takes the Operator and Tasks buttons away before it deletes the mods, so the window never shows
+a layout naming a missing mod. When no extension is left it removes the managed layout and shows
+`main` again; another extension's buttons stay. If the window cannot be switched back safely, removal
+changes nothing and says what to do.
 
-Use a local filesystem supporting hard links within the profile. Avoid concurrent edits.
-A failed file replacement rolls back changes to both mods. An interrupted process or a
-failed rollback may leave `.operator-herdr-stage` in the profile. Further operations stop.
-Confirm no installer is running, back up the profile, inspect the staged `backup` tree
-for original files and the receipt, and restore the matching set before moving the staging
-directory aside and checking status again.
+### How install keeps your files safe
 
-## Optional integration
+Install and update validate each mod with `herdr-app check` in an isolated profile, then publish only
+JavaScript and `mod.json` into the two mod folders, recording their hashes in `.operator-herdr.json`.
+The managed layout and tab row are recorded in `.herdr-extensions-layout.json`. A file changed by hand,
+an unowned or incomplete copy, or a redirected path stops the operation. A complete, byte-identical
+copy of either mod can be adopted by install or update; removal never adopts files. Removal also
+deletes the editor files Herdr adds to a mod folder when nothing else is left in it; a folder holding
+your own files stays.
 
-A custom layout can dock `operator-panel` under a visible `panel` whose `panel-body`
-has `operator-panel` active. To receive wait counts, set the view's `props.badgeTarget`
-to a command prefix such as `tab-status`. The receiving mod handles commands such as
-`tab-status.waits-3`. Omit the property for no badge. Overlays never send badge commands.
+If the layout step fails, the mod change is undone with it. Use a local filesystem supporting hard
+links within the profile and avoid concurrent edits. An interrupted process may leave
+`.operator-herdr-stage` or `.herdr-extensions-stage` in the profile, and further operations stop.
+Confirm no installer is running, back up the profile, restore the original files from the staged
+`backup` tree, move the staging folder aside and run `status` again.
 
-For optional legacy queue and question links, Desktop reads `operator-links.json` in the
-profile when you expand a section. Each binding names a connected account, an absolute
-project folder on that account and a matching GitHub origin. Use only trusted bindings.
-For example, this maps an input field to a pull request when its number matches the subject.
+The installer uses `HERDR_APP_HOME` when set, otherwise `~/.config/herdr-app`. Use the same profile
+for Desktop and every invocation.
+
+## Add the views to your own layout
+
+A custom layout can dock `operator-panel` under a visible `panel` whose `panel-body` stack has a
+child with id `operator-panel` active; the panel polls only while that child shows. To receive wait
+counts, set the view's `props.badgeTarget` to a command prefix such as `tab-status`; the receiving
+mod handles commands such as `tab-status.waits-3`. Open the board with the command `mod.open`
+`{ "name": "task-board" }`. Remove such references yourself if you stop using the views.
+
+## Details
+
+- **Operator status** (`operator-panel`) shows slots, waits, failures and provider delays. Optional
+  Linux memory readings use `/proc`. Workspace lookup and the manual Intelligence sync check need
+  compatible npm CLI installations, Node and standard Linux tools; the sync check runs only on
+  request with `sync --check`.
+- **Operator tasks** (`task-board`) requests up to 1,000 tasks per project and fetches details on
+  selection. Missing, stale or conflicting reports can limit navigation. Opening a session requires a
+  matching live Herdr Core terminal. The board requires nonblank task IDs, workflows and subjects
+  without bidirectional formatting controls; one card outside that subset makes the whole project
+  unavailable in the board, so use the CLI in that case. Cards without runtime associations can omit
+  the subjects list.
+- For optional legacy queue and question links, Desktop reads `operator-links.json` in the profile
+  when you expand a section. Each binding names a connected account, an absolute project folder on
+  that account and a matching GitHub origin. Use only trusted bindings. For example, this maps an
+  input field to a pull request when its number matches the subject:
 
 ```json
 [
@@ -94,6 +170,5 @@ For example, this maps an input field to a pull request when its number matches 
 ]
 ```
 
-The optional lookup reads the remote origin, waits or queued jobs and tabs on that account.
-The installer never edits this file or any layout. Remove custom dock references separately
-if you stop using the views.
+  The lookup reads the remote origin, waits or queued jobs and tabs on that account. The installer
+  never edits this file.

@@ -5,6 +5,9 @@ WORKDIR /src
 COPY package.json package-lock.json tsconfig.json tsconfig.build.json README.md LICENSE ./
 RUN npm ci
 COPY src ./src
+# The package also ships the Herdr Desktop extension and the project templates.
+COPY herdr ./herdr
+COPY templates ./templates
 # `npm pack` builds dist/ through the prepack script.
 RUN mkdir /out && npm pack --pack-destination /out
 

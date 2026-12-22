@@ -3,10 +3,12 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { RUNTIME_VERSION } from './version.ts';
+import { fakeHerdrApp, fakeNodeOptions, pathFirst } from '../herdr/layout/fake-herdr-app.mjs';
+import { writeStock } from '../herdr/layout/stock-standin.mjs';
 
 const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
 const mods = ['operator-panel', 'task-board'];
@@ -20,18 +22,20 @@ function profile(t: TestContext) {
   const panel = join(home, 'mods', 'operator-panel', 'main.js');
   const tasks = join(home, 'mods', 'task-board', 'main.js');
   // Simulate the editor files Desktop adds when validating a mod.
-  writeFileSync(join(dir, 'herdr-app'), `#!/bin/sh
-set -eu
-test "$1" = check
-test "$HERDR_APP_HOME" = "$PWD"
-test "$PWD" != "$HOME/profile"
-test -f "$2/mod.json" && test -f "$2/main.js" || exit 1
-echo "$2" >> "$HOME/checks"
-touch "$2/jsconfig.json"
-if [ -f "$HOME/fail" ] && [ "$2" = mods/task-board ]; then exit 1; fi
-`, { mode: 0o755 });
+  fakeHerdrApp(dir, `
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+const same = (a, b) => process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
+const [command, mod] = process.argv.slice(2);
+const home = process.env.HOME;
+if (command !== 'check' || !same(process.env.HERDR_APP_HOME, process.cwd()) || same(process.cwd(), join(home, 'profile'))
+  || !existsSync(join(mod, 'mod.json')) || !existsSync(join(mod, 'main.js'))) process.exit(1);
+appendFileSync(join(home, 'checks'), mod + '\\n');
+writeFileSync(join(mod, 'jsconfig.json'), '');
+if (existsSync(join(home, 'fail')) && mod === 'mods/task-board') process.exitCode = 1;
+`);
   function run(action: string, failure = false, overrides: NodeJS.ProcessEnv = {}) {
-    const env = { ...process.env, HOME: dir, HERDR_APP_HOME: home, PATH: dir + delimiter + process.env.PATH, ...overrides };
+    const env = { ...process.env, HOME: dir, HERDR_APP_HOME: home, ...pathFirst(dir), ...overrides };
     const result = spawnSync(process.execPath, [cli, 'herdr', action], { cwd: dir, env, encoding: 'utf8' });
     assert.equal(result.status, failure ? 1 : 0, result.stderr || result.stdout);
     return failure ? result.stderr : result.stdout;
@@ -71,7 +75,7 @@ test('a clean workstation installs both palette overlays, repeats and removes wi
 
 test('default profile honors HOME and validation failure publishes neither mod', t => {
   const { dir, run } = profile(t);
-  const env = { HERDR_APP_HOME: undefined };
+  const env = { HERDR_APP_HOME: undefined, USERPROFILE: dir };
   const path = join(dir, '.config', 'herdr-app', 'mods');
   writeFileSync(join(dir, 'fail'), '');
   assert.match(run('install', true, env), /check failed for task-board/);
@@ -169,12 +173,12 @@ test('update and pinned rollback replace only owned files and retire old modules
     const fs = module.createRequire(import.meta.url)('node:fs');
     const link = fs.linkSync;
     fs.linkSync = (src, dest) => {
-      if (src.endsWith('/.operator-herdr-stage/.operator-herdr.json')) throw Error('publish failed');
+      if (src.replaceAll('\\\\', '/').endsWith('/.operator-herdr-stage/.operator-herdr.json')) throw Error('publish failed');
       link(src, dest);
     };
     module.syncBuiltinESMExports();
   `);
-  assert.match(run('update', true, { NODE_OPTIONS: '--import=' + pathToFileURL(fault).href }), /publish failed/);
+  assert.match(run('update', true, { NODE_OPTIONS: (fakeNodeOptions + ' --import=' + pathToFileURL(fault).href).trim() }), /publish failed/);
   assert.equal(readFileSync(panel, 'utf8'), 'previous');
   assert.equal(readFileSync(retired, 'utf8'), 'retired');
   assert.equal(readFileSync(marker, 'utf8'), JSON.stringify(installed));
@@ -182,4 +186,128 @@ test('update and pinned rollback replace only owned files and retire old modules
   assert.ok(!existsSync(retired) && existsSync(tasks));
   assert.equal(readFileSync(panel, 'utf8'), current);
   assert.equal(JSON.parse(readFileSync(marker, 'utf8')).version, RUNTIME_VERSION);
+});
+
+// The buttons: install and update place them through the shared layout helper.
+function desktop(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'operator buttons-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = join(dir, 'profile');
+  writeStock(home);
+  writeFileSync(join(home, 'shared.json'), '{"layout":"main"}');
+  writeFileSync(join(dir, 'mode'), 'closed');
+  // A stand-in for herdr-app: check passes, and the file "mode" says whether a window is open.
+  fakeHerdrApp(dir, `
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const args = process.argv.slice(2);
+const mode = readFileSync(join(process.env.HOME, 'mode'), 'utf8').trim();
+if (args[0] === 'check') process.exitCode = existsSync(join(args[1], 'mod.json')) && existsSync(join(args[1], 'main.js')) ? 0 : 1;
+else if (args[0] === '--version') console.log('herdr-app 0.1.21');
+else if (args[0] === 'status') {
+  if (mode === 'closed') { console.error('herdr-app: no Herdr window at x'); process.exitCode = 2; }
+  else if (mode === 'open') console.log('{}');
+  else { console.error('EACCES'); process.exitCode = 1; }
+} else if (args[0] === 'do') writeFileSync(join(process.env.HERDR_APP_HOME, 'shared.json'), JSON.stringify({ layout: args[3] }));
+`);
+  function run(action: string, failure = false) {
+    const env = { ...process.env, HOME: dir, HERDR_APP_HOME: home, ...pathFirst(dir) };
+    const result = spawnSync(process.execPath, [cli, 'herdr', action], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(result.status, failure ? 1 : 0, result.stderr || result.stdout);
+    return failure ? result.stderr : result.stdout;
+  }
+  const read = (name: string) => existsSync(join(home, name)) ? readFileSync(join(home, name), 'utf8') : undefined;
+  const active = () => JSON.parse(read('shared.json') ?? '{}').layout;
+  return { dir, home, run, read, active, mode: (value: string) => writeFileSync(join(dir, 'mode'), value) };
+}
+
+test('install shows Operator and Tasks buttons, a repeat keeps them, status reports them', t => {
+  const d = desktop(t);
+  assert.match(d.run('install'), /Buttons: showed the managed layout "Herdr \+ extensions" with operator/);
+  assert.equal(d.active(), 'herdr-extensions');
+  assert.match(d.read('mods/herdr-extensions-tabs/main.js') ?? '', /"open":"task-board"/);
+  assert.match(d.run('install'), /already installed[^]*Buttons: managed layout is current/);
+  assert.match(d.run('status'), /Buttons: operator in the "Herdr \+ extensions" layout, shown/);
+});
+
+test('update repairs a palette-only install from 0.25.0 and places the buttons', t => {
+  const d = desktop(t);
+  d.run('install');
+  // Back to what 0.25.0 left: its receipt and the same mods, no layout, the window on main.
+  // The receipt names an older release than this package, whatever this package's version is.
+  const path = join(d.home, '.operator-herdr.json');
+  writeFileSync(path, readFileSync(path, 'utf8').replace(/"version": "[^"]+"/, '"version": "0.0.1"'));
+  for (const name of ['layouts/herdr-extensions.json', '.herdr-extensions-layout.json']) unlinkSync(join(d.home, name));
+  rmSync(join(d.home, 'mods', 'herdr-extensions-tabs'), { recursive: true });
+  writeFileSync(join(d.home, 'shared.json'), '{"layout":"main"}');
+  assert.match(d.run('status'), /package differs[^]*Buttons: not placed/);
+  assert.match(d.run('update'), /installed [^]*Buttons: showed the managed layout/);
+  assert.equal(d.active(), 'herdr-extensions');
+});
+
+test('a layout step that fails rolls the mods back', t => {
+  const d = desktop(t);
+  mkdirSync(join(d.home, '.herdr-extensions-stage'));
+  assert.match(d.run('install', true), /in progress or was interrupted/);
+  assert.equal(existsSync(join(d.home, 'mods', 'operator-panel', 'main.js')), false);
+  assert.equal(existsSync(join(d.home, '.operator-herdr.json')), false);
+  assert.equal(d.active(), 'main');
+});
+
+test('removal takes the buttons away before the mods, keeps another extension and is refused when unsafe', t => {
+  const d = desktop(t);
+  mkdirSync(join(d.home, 'mods', 'herdr-code'), { recursive: true });
+  for (const name of ['main.js', 'mod.json']) writeFileSync(join(d.home, 'mods', 'herdr-code', name), '{}');
+  d.mode('open');
+  d.run('install');
+  assert.equal(d.active(), 'herdr-extensions');
+  d.mode('unknown');
+  d.run('remove');
+  // Code stays: its button needs no window answer to stay in place.
+  assert.doesNotMatch(d.read('mods/herdr-extensions-tabs/main.js') ?? '', /task-board/);
+  assert.match(d.read('mods/herdr-extensions-tabs/main.js') ?? '', /herdr-code/);
+  d.mode('open');
+  d.run('install');
+  rmSync(join(d.home, 'mods', 'herdr-code'), { recursive: true });
+  d.mode('unknown');
+  assert.match(d.run('remove', true), /nothing was removed/);
+  assert.ok(existsSync(join(d.home, 'mods', 'operator-panel', 'main.js')));
+  d.mode('open');
+  assert.match(d.run('remove'), /removed[^]*Buttons: removed the managed layout and showed main again/);
+  assert.equal(d.active(), 'main');
+  assert.equal(d.read('layouts/herdr-extensions.json'), undefined);
+});
+
+test('removal goes ahead without a managed layout while the window shows a layout of the person', t => {
+  const d = desktop(t);
+  mkdirSync(join(d.home, 'mods', 'herdr-code'), { recursive: true });
+  for (const name of ['main.js', 'mod.json']) writeFileSync(join(d.home, 'mods', 'herdr-code', name), '{}');
+  writeFileSync(join(d.home, 'shared.json'), '{"layout":"mine"}');
+  assert.match(d.run('install'), /installed [^]*Buttons: [^]*"mine"/);
+  // The editor files Herdr Desktop adds to a mod folder leave with the mod.
+  for (const name of ['gpui-kit.d.ts', 'jsconfig.json']) writeFileSync(join(d.home, 'mods', 'task-board', name), '');
+  assert.match(d.run('remove'), /removed[^]*Buttons: no managed layout/);
+  assert.ok(!existsSync(join(d.home, 'mods', 'task-board')) && !existsSync(join(d.home, 'mods', 'operator-panel')));
+  assert.ok(existsSync(join(d.home, 'mods', 'herdr-code', 'main.js')));
+  assert.equal(d.active(), 'mine');
+});
+
+test('a rollback that fails after a layout failure names that failure', t => {
+  const d = desktop(t);
+  mkdirSync(join(d.home, '.herdr-extensions-stage'));
+  const fault = join(d.dir, 'fault.mjs');
+  writeFileSync(fault, `
+    import * as module from 'node:module';
+    const fs = module.createRequire(import.meta.url)('node:fs');
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = path => {
+      if (String(path).replaceAll('\\\\', '/').endsWith('/mods/task-board/main.js')) throw Error('unlink failed');
+      unlink(path);
+    };
+    module.syncBuiltinESMExports();
+  `);
+  const env = { ...process.env, HOME: d.dir, HERDR_APP_HOME: d.home, ...pathFirst(d.dir), NODE_OPTIONS: (fakeNodeOptions + ' --import=' + pathToFileURL(fault).href).trim() };
+  const result = spawnSync(process.execPath, [cli, 'herdr', 'install'], { cwd: d.dir, env, encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /incomplete rollback after: [^;]*in progress or was interrupted/);
 });

@@ -6,11 +6,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OperatorError } from './errors.ts';
 import { RUNTIME_VERSION } from './version.ts';
+import { layoutStatus, MANAGED_TITLE, syncLayout, type LayoutResult } from '../herdr/layout/herdr-layout.js';
 
 const mods = ['operator-panel', 'task-board'];
+// Files Herdr Desktop writes into a mod folder for editors; they are not part of a mod.
+const EDITOR_FILES = ['gpui-kit.d.ts', 'jsconfig.json'];
 const receipt = '.operator-herdr.json';
 const lock = '.operator-herdr-stage';
-const bundle = fileURLToPath(new URL('../herdr/', import.meta.url));
+const bundle = fileURLToPath(new URL('../herdr/mods/', import.meta.url));
 const assets = [
   'operator-panel/context.js', 'operator-panel/main.js', 'operator-panel/navigation.js',
   'operator-panel/reports.js', 'operator-panel/sync.js', 'operator-panel/view.js', 'operator-panel/mod.json',
@@ -103,8 +106,18 @@ function stageMods(stage: string, wanted: Receipt): void {
 }
 
 /** Keep backups on the same filesystem and publish without replacing a late collision. */
-function apply(home: string, stage: string, state: ReturnType<typeof inspect>, wanted: Receipt, remove: boolean): void {
+function apply(home: string, stage: string, state: ReturnType<typeof inspect>, wanted: Receipt, remove: boolean): (cause: unknown) => void {
   const undo: (() => void)[] = [];
+  const rollback = (cause: unknown) => {
+    const failures: unknown[] = [];
+    for (const step of undo.reverse()) {
+      try { step(); } catch (error) { failures.push(error); }
+    }
+    if (failures.length) {
+      const why = cause instanceof Error ? cause.message : String(cause);
+      throw new OperatorError('HERDR_ROLLBACK', `incomplete rollback after: ${why}; recover backups in ${stage}`, { cause });
+    }
+  };
   function replace(name: string, previous: string | undefined, next: string | undefined) {
     if (previous === next) return;
     const dest = join(home, name);
@@ -137,16 +150,32 @@ function apply(home: string, stage: string, state: ReturnType<typeof inspect>, w
     }
     replace(receipt, state.marker, remove ? undefined : digest(join(stage, receipt)));
   } catch (cause) {
-    const failures: unknown[] = [];
-    for (const rollback of undo.reverse()) {
-      try { rollback(); } catch (error) { failures.push(error); }
-    }
-    if (failures.length) throw new OperatorError('HERDR_ROLLBACK', `incomplete rollback, recover backups in ${stage}`, { cause });
+    rollback(cause);
     throw cause;
   }
+  // The caller undoes the whole change when the layout step after it fails, naming that failure.
+  return cause => rollback(cause);
 }
 
-export function herdrExtension(action: 'install' | 'update' | 'remove' | 'status'): string {
+function describeLayout(result: LayoutResult): string {
+  const line = `Buttons: ${result.message}`;
+  return result.manual ? `${line}\n${result.manual}` : line;
+}
+
+function layoutLine(home: string): string {
+  const s = layoutStatus(home);
+  if (!s.placed) return 'Buttons: not placed (install or update places them)';
+  if (s.modified?.length) return `Buttons: the "${MANAGED_TITLE}" layout was changed by hand: ${s.modified.join(', ')}`;
+  const shown = s.shown ? 'shown' : `placed, the window shows "${s.active ?? 'unknown'}"`;
+  return `Buttons: ${s.extensions.join(' + ')} in the "${MANAGED_TITLE}" layout, ${shown}`;
+}
+
+/**
+ * Installs, updates, removes or reports the Operator + Tasks mods and the buttons that open them.
+ * Install and update place the buttons through the shared layout helper, also on a repeat run, which
+ * repairs a palette-only install. A layout step that fails undoes the mod change with it.
+ */
+export async function herdrExtension(action: 'install' | 'update' | 'remove' | 'status'): Promise<string> {
   const override = process.env.HERDR_APP_HOME;
   if (override !== undefined && !override.trim()) refuse('HERDR_APP_HOME must not be empty');
   const home = resolve(override ?? join(homedir(), '.config', 'herdr-app'));
@@ -158,7 +187,7 @@ export function herdrExtension(action: 'install' | 'update' | 'remove' | 'status
   if (directory(stage)) refuse(`extension operation in progress or interrupted, inspect ${stage}`);
   const state = inspect(home, wanted);
   if (action === 'status') {
-    if (state.installed) return `${label}: installed ${state.installed.version} (${state.current ? 'current' : 'package differs: ' + wanted.version})`;
+    if (state.installed) return `${label}: installed ${state.installed.version} (${state.current ? 'current' : 'package differs: ' + wanted.version})\n${layoutLine(home)}`;
     return `${label}: ${state.existing.size ? 'unmanaged matching files, run herdr install to adopt' : 'not installed'}`;
   }
   const remove = action === 'remove';
@@ -166,23 +195,46 @@ export function herdrExtension(action: 'install' | 'update' | 'remove' | 'status
     if (state.existing.size) refuse('cannot remove unmanaged mods');
     return `${label}: not installed`;
   }
-  if (!remove && state.current) return `${label}: already installed ${wanted.version}`;
+  // Removal takes the buttons away first, so the window never shows a layout naming missing mods.
+  // With no managed layout there are no buttons to take away, whatever layout the window shows.
+  const before: LayoutResult | undefined = !remove ? undefined : layoutStatus(home).placed
+    ? await syncLayout({ home, exclude: ['operator'] }) : { state: 'unchanged', message: 'no managed layout', extensions: [] };
+  if (before?.state === 'manual') {
+    throw new OperatorError('HERDR_LAYOUT', `nothing was removed: ${before.message}. ${before.manual ?? ''}`.trim());
+  }
+  if (!remove && state.current) {
+    return `${label}: already installed ${wanted.version}\n${describeLayout(await syncLayout({ home }))}`;
+  }
   mkdirSync(home, { recursive: true });
   mkdirSync(stage, { mode: 0o700 });
   let keep = false;
+  let layout: LayoutResult;
   try {
     if (!remove) stageMods(stage, wanted);
     const latest = inspect(home, wanted);
     if (latest.marker !== state.marker) refuse('extension ownership changed, retry');
-    apply(home, stage, latest, wanted, remove);
+    const undo = apply(home, stage, latest, wanted, remove);
+    try {
+      layout = remove ? before! : await syncLayout({ home });
+    } catch (error) {
+      undo(error);
+      throw error;
+    }
     if (remove) for (const id of mods) {
-      try { rmdirSync(join(home, 'mods', id)); } catch { /* Leave directories containing local settings. */ }
+      // Herdr writes editor files into a mod folder; with only those left, the folder goes too.
+      const folder = join(home, 'mods', id);
+      try {
+        if (readdirSync(folder).every(name => EDITOR_FILES.includes(name))) for (const name of EDITOR_FILES) rmSync(join(folder, name), { force: true });
+      } catch { /* the folder is already gone */ }
+      try { rmdirSync(folder); } catch { /* Leave directories containing local settings. */ }
     }
   } catch (error) {
     keep = error instanceof OperatorError && error.code === 'HERDR_ROLLBACK';
+    // A removal that failed restored the mods: bring their buttons back as well.
+    if (remove && !keep) await syncLayout({ home }).catch(() => undefined);
     throw error;
   } finally {
     if (!keep) rmSync(stage, { recursive: true, force: true });
   }
-  return `${label}: ${remove ? 'removed' : 'installed ' + wanted.version}`;
+  return `${label}: ${remove ? 'removed' : 'installed ' + wanted.version}\n${describeLayout(layout)}`;
 }

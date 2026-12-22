@@ -20,16 +20,17 @@ failed and stuck jobs and into hosts that need a look ([Root sessions](#root-ses
 ## Operator + Tasks for Herdr Desktop
 
 On the workstation with Herdr Desktop 0.1.21 and Node.js 24 or newer, put `herdr-app` on
-`PATH` and run the following command outside any project. Open **Operator status** or
-**Operator tasks** from the command palette. Both views ship as one optional extension.
+`PATH` and run the following command outside any project. **Operator** and **Tasks** buttons appear
+next to Files and Changes: Operator opens a side panel with every project's machines, slots, questions
+and failures, Tasks opens the task board. Both are also in the command palette.
 
 ```sh
 npx @ainova-systems/operator@latest herdr install
 ```
 
-The installer leaves your layout, project hosts and services alone.
-See the [Desktop guide](https://github.com/ainova-systems/operator-autopilot/blob/master/docs/herdr-desktop.md)
-for requirements, local settings, update, rollback and removal.
+The hosts that run the work need Operator itself ([Fast start](#fast-start)); the workstation needs
+only this extension. See the [Desktop guide](https://github.com/ainova-systems/operator-autopilot/blob/master/docs/herdr-desktop.md)
+for how the buttons are placed, read-only checks, why a board can be empty, update and removal.
 
 ## Fast start
 

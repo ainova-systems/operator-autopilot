@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `operator herdr install` and `update` now show **Operator** and **Tasks** buttons in the Herdr Desktop tab row, through a managed copy of Herdr's main layout shared with other extensions such as Herdr Code; update repairs a 0.25.0 install that has only palette entries, and removal takes the buttons away before the mods.
+- The container image now carries the project templates and the Herdr Desktop extension that the npm package ships.
+
 ## [0.25.0] - 2026-12-21
 
 - `operator herdr install` adds Operator status and Operator tasks to the Herdr Desktop palette as one optional workstation extension with update, status and removal commands.
