@@ -33,7 +33,7 @@ import { addHoldPin, endSubjectHolds, hasHoldPool, heldMember, inHoldPool, input
 import { ageMs, processAlive, processIdentity, sameProcess, readJsonFile, runPath, writeJsonAtomic, type CommandInfo, type ExitInfo, type WrapperInfo } from './runfiles.ts';
 import type { Acquired, StateBackend } from './state/types.ts';
 import { capabilityProblems, fileStateProblem, openState } from './state/open.ts';
-import { envFileProblem } from './env.ts';
+import { startEnvironment } from './env.ts';
 import { dueFirings } from './triggers.ts';
 import { WaitStore } from './waits.ts';
 
@@ -240,7 +240,7 @@ export class Daemon {
         manifest: this.manifest,
         log: this.log,
         // A stop that came first stays a stop: it exits 0, not with the restart status.
-        restart: () => { if (this.stopped) return; this.restartRequested = true; this.stop(); },
+        restart: () => { if (this.stopped) return false; this.restartRequested = true; this.stop(); return true; },
         check: (next) => this.startProblems(next),
         // Read from the state, not this daemon's last poll: a pause asked for while the update ran holds the restart.
         canRestart: async () => !this.stopped && this.held === undefined && !(await readPause(this.backend.docs, this.hostScope)),
@@ -300,6 +300,8 @@ export class Daemon {
     } finally {
       clearInterval(renewal);
       await this.releaseLeader();
+      // What the control update still writes - the record of a restart it asked for - lands before the exit.
+      await this.control?.settle();
       this.log.info('daemon stopped', { project: this.manifest.project });
     }
   }
@@ -311,25 +313,20 @@ export class Daemon {
 
   /**
    * What `operator run` would refuse at its start with `next`: an env file it cannot read, a state the
-   * manifest cannot run on, a backend missing what it needs. A changed state section opens a backend of
-   * its own; a failure to reach it is a problem too, so a restart never lands on what was not checked.
+   * manifest cannot run on, a backend it cannot open or that lacks what the manifest needs. The backend
+   * is the one a fresh start would open, from the environment it would start with - not this daemon's,
+   * which still holds what its own env file gave it - and a failure to reach it is a problem too, so a
+   * restart never lands on what was not checked.
    */
   private async startProblems(next: Manifest): Promise<string[]> {
-    const problems: string[] = [];
-    if (next.envFile) {
-      const env = envFileProblem(next.envFile, next.envKeys);
-      if (env) problems.push(env);
-    }
+    const start = startEnvironment(next.envFile, next.envKeys);
     const file = fileStateProblem(next);
-    if (file) return [...problems, file.message];
+    if (start.problem || file) return [...(start.problem ? [start.problem] : []), ...(file ? [file.message] : [])];
     try {
-      const same = JSON.stringify(next.state) === JSON.stringify(this.manifest.state);
-      const capabilities = await (same ? this.backend : openState(next)).capabilities();
-      problems.push(...capabilityProblems(next, capabilities));
+      return capabilityProblems(next, await openState(next, { env: start.env }).capabilities());
     } catch (error) {
-      problems.push(`its state could not be checked: ${errorText(error)}`);
+      return [`its state could not be checked: ${errorText(error)}`];
     }
-    return problems;
   }
 
   /** One attempt at the leader lease, serialised against other daemons on this host. */

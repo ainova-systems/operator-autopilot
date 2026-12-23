@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
-import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { scrubText } from './health.ts';
 import { errorText, type Logger } from './log.ts';
 import { ManifestError, manifestDigest, parseManifest, type Manifest } from './manifest.ts';
-import { processAlive, readJsonFile } from './runfiles.ts';
+import { processAlive, processIdentity, readJsonFile, sameProcess, writeJsonAtomic, type ProcessIdentity } from './runfiles.ts';
 
 /**
  * The status `operator run` exits with when the daemon stopped to load a changed manifest: not 0, so
@@ -17,6 +17,11 @@ const OUTPUT_TAIL = 1500;
 /** How much of the output file is read back, from the end. */
 const OUTPUT_READ = 64 * 1024;
 /**
+ * How much of the output's end is redacted, ahead of the tail that is kept: redaction is slow on some
+ * odd text, and a credential cut at this edge lies far before the tail.
+ */
+const SCRUB_WINDOW = 16 * 1024;
+/**
  * The shortest time between two restarts for a changed manifest on one host. A command that rewrites
  * the manifest on every run would otherwise restart the daemon every few seconds.
  */
@@ -26,6 +31,14 @@ const OUTPUT_FILE = 'control-update.log';
 const PID_FILE = 'control-update.pid';
 /** When this host's daemon last restarted for a changed manifest. */
 const RESTART_FILE = 'control-restart.json';
+
+/** The command an update left running, as its pid file records it. */
+interface LeftCommand { pid: number; startedAt: string; identity?: ProcessIdentity }
+
+/** A JSON state file of the updater; one that cannot be read as JSON counts as absent. */
+async function readState<T>(path: string): Promise<T | undefined> {
+  try { return await readJsonFile<T>(path); } catch { return undefined; }
+}
 
 export interface CommandOutcome { code: number | null; signal: NodeJS.Signals | null; timedOut: boolean; output: string; error?: string }
 export type RunShell = (command: string, cwd: string, timeoutMs: number, outputPath: string) => Promise<CommandOutcome>;
@@ -58,7 +71,9 @@ export const runShell: RunShell = async (command, cwd, timeoutMs, outputPath) =>
       let timedOut = false;
       const child = spawn('/bin/sh', ['-c', command], { cwd, env: process.env, stdio: ['ignore', out.fd, out.fd], detached: true });
       child.unref();
-      if (child.pid !== undefined) writeFile(pidPath, JSON.stringify({ pid: child.pid }), { mode: 0o600 }).catch(() => undefined);
+      // Its start time too, so a later daemon never takes a process that reused the id for this command.
+      const record: LeftCommand | undefined = child.pid === undefined ? undefined : { pid: child.pid, startedAt: new Date().toISOString(), ...(processIdentity(child.pid) ? { identity: processIdentity(child.pid)! } : {}) };
+      const written = record ? writeJsonAtomic(pidPath, record, 0o600).catch(() => undefined) : Promise.resolve();
       const timer = setTimeout(() => {
         timedOut = true;
         try { if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
@@ -66,7 +81,7 @@ export const runShell: RunShell = async (command, cwd, timeoutMs, outputPath) =>
       timer.unref();
       const finish = (outcome: Omit<CommandOutcome, 'output'>): void => {
         clearTimeout(timer);
-        rm(pidPath, { force: true }).catch(() => undefined);
+        void written.then(() => rm(pidPath, { force: true })).catch(() => undefined);
         readTail(outputPath).then((output) => resolve({ ...outcome, output }), () => resolve({ ...outcome, output: '' }));
       };
       child.on('error', (error) => finish({ code: null, signal: null, timedOut, error: errorText(error) }));
@@ -79,7 +94,9 @@ export const runShell: RunShell = async (command, cwd, timeoutMs, outputPath) =>
 
 /** The end of the output, redacted first: a cut made before redaction can split a credential from what marks it. */
 export function tail(text: string): string {
-  const clean = scrubText(text.trim(), Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+  const trimmed = text.trim();
+  const window = trimmed.length > SCRUB_WINDOW ? trimmed.slice(-SCRUB_WINDOW) : trimmed;
+  const clean = scrubText(window, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
   return clean.length > OUTPUT_TAIL ? `...${clean.slice(-OUTPUT_TAIL)}` : clean;
 }
 
@@ -110,7 +127,10 @@ function failureOf(outcome: CommandOutcome, timeoutMs: number): string | undefin
 export class ControlUpdater {
   private readonly manifest: Manifest;
   private readonly log: Logger;
-  private readonly restart: () => void;
+  /** Asks the daemon to restart; false when it is stopping already. */
+  private readonly restart: () => boolean;
+  /** The record of a restart being written, so the daemon's exit waits for it. */
+  private recording: Promise<void> | undefined;
   private readonly run: RunShell;
   private readonly check: (next: Manifest) => Promise<string[]>;
   private readonly canRestart: () => Promise<boolean>;
@@ -127,7 +147,7 @@ export class ControlUpdater {
   private loaded: string | undefined;
   private restarting = false;
 
-  constructor(options: { manifest: Manifest; log: Logger; restart: () => void; run?: RunShell; check?: (next: Manifest) => Promise<string[]>; canRestart?: () => Promise<boolean> }) {
+  constructor(options: { manifest: Manifest; log: Logger; restart: () => boolean; run?: RunShell; check?: (next: Manifest) => Promise<string[]>; canRestart?: () => Promise<boolean> }) {
     this.manifest = options.manifest;
     this.log = options.log;
     this.restart = options.restart;
@@ -165,16 +185,19 @@ export class ControlUpdater {
     await this.running;
   }
 
+  /** Settles once the record of a restart is written; the update a stop left running is not waited for. */
+  async settle(): Promise<void> {
+    await this.recording;
+  }
+
   private async update(now: number): Promise<void> {
     const control = this.manifest.control;
     if (!control) return;
     await mkdir(this.manifest.runtime.stateDir, { recursive: true });
-    // A daemon that stopped while its update ran leaves the command running: the next waits for it.
-    const left = await readJsonFile<{ pid: number }>(join(this.manifest.runtime.stateDir, PID_FILE));
-    if (left && left.pid !== process.pid && processAlive(left.pid)) {
-      this.log.info('an earlier control update still runs; this one waits for its next interval', { pid: left.pid });
-      return;
-    }
+    // A daemon that stopped while its update ran leaves the command running: the next waits for it, and
+    // ends it once it runs past the timeout no daemon is left to enforce.
+    if (await this.leftRunning(control.timeoutMs)) return;
+    const startedAt = Date.now();
     const outcome = await this.run(control.update, this.manifest.root, control.timeoutMs, join(this.manifest.runtime.stateDir, OUTPUT_FILE));
     const failed = failureOf(outcome, control.timeoutMs);
     if (failed !== undefined) {
@@ -211,14 +234,34 @@ export class ControlUpdater {
       return;
     }
     this.pending = digest;
-    await this.tryRestart(now);
+    // The tick's clock moved on while the command ran.
+    await this.tryRestart(now + (Date.now() - startedAt));
+  }
+
+  /** Whether the command an earlier daemon's update left is still running; it is killed past its timeout. */
+  private async leftRunning(timeoutMs: number): Promise<boolean> {
+    const path = join(this.manifest.runtime.stateDir, PID_FILE);
+    const left = await readState<LeftCommand>(path);
+    if (!left || typeof left.pid !== 'number') return false;
+    const alive = left.identity ? await sameProcess(left.pid, left.identity) : processAlive(left.pid);
+    const age = Date.now() - Date.parse(left.startedAt);
+    if (!alive || !(age >= 0)) return false;
+    if (age <= timeoutMs) {
+      this.log.info('an earlier control update still runs; this one waits for its next interval', { pid: left.pid });
+      return true;
+    }
+    // Only a process known to be that command is ended; without its start time, it is left alone.
+    if (!left.identity) return false;
+    try { process.kill(-left.pid, 'SIGKILL'); } catch { /* already gone */ }
+    this.log.warn('an earlier control update ran past its timeout after its daemon stopped; it was ended', { pid: left.pid, startedAt: left.startedAt });
+    return true;
   }
 
   private async tryRestart(now: number): Promise<void> {
     if (this.stopped || this.restarting) return;
     if (!(await this.canRestart())) return this.waiting('paused', 'the manifest changed; the daemon restarts to load it once the host is no longer paused or held off its base');
     const path = join(this.manifest.runtime.stateDir, RESTART_FILE);
-    const last = await readJsonFile<{ at: string }>(path);
+    const last = await readState<{ at: string }>(path);
     const lastAt = last ? Date.parse(last.at) : Number.NaN;
     if (Number.isFinite(lastAt) && now - lastAt < RESTART_SPACING_MS && now >= lastAt) {
       return this.waiting('spacing', `the manifest changed again within ${RESTART_SPACING_MS / 60_000}m of the last restart for a change; the daemon restarts at ${new Date(lastAt + RESTART_SPACING_MS).toISOString()} (an update must leave a manifest it did not change as it is)`);
@@ -227,12 +270,15 @@ export class ControlUpdater {
     let current: string | undefined;
     try { current = manifestDigest(await readFile(this.manifest.path, 'utf8')); } catch { current = undefined; }
     if (current !== this.pending) { this.pending = undefined; return; }
-    if (this.stopped) return;
-    await writeFile(path, JSON.stringify({ at: new Date(now).toISOString() }), { mode: 0o600 });
+    if (this.stopped || !this.restart()) return;
     this.restarting = true;
     this.pending = undefined;
     this.log.info('the manifest changed; the daemon restarts to load it, and running jobs are picked up again', { manifest: this.manifest.path });
-    this.restart();
+    // Recorded once the restart is certain; a record that cannot be written only loses the spacing.
+    this.recording = writeJsonAtomic(path, { at: new Date(now).toISOString() }, 0o600).catch((error: unknown) => {
+      this.log.warn('could not record the restart for the changed manifest; the next one is not spaced from it', { error: errorText(error) });
+    });
+    await this.recording;
   }
 
   private waiting(reason: string, message: string): void {

@@ -6,6 +6,8 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ErrorTally } from './health.ts';
 import { clearPause, requestPause } from './pause.ts';
+import { processIdentity } from './runfiles.ts';
+import { loadEnvFile } from './env.ts';
 import { createTestProject, type TestProject } from './test-support/project.ts';
 
 const projects: TestProject[] = [];
@@ -226,12 +228,21 @@ test('a credential the tail cut would split is still not logged', async () => {
   assert.doesNotMatch(line, /cr3t-value-long/);
 });
 
+/** A process group of its own that sleeps, as an update a stopped daemon left behind. */
+function leftCommand(seconds: number) {
+  return spawn('sleep', [String(seconds)], { stdio: 'ignore', detached: true });
+}
+
+async function writeLeft(p: TestProject, record: unknown): Promise<void> {
+  await mkdir(p.manifest.runtime.stateDir, { recursive: true });
+  await writeFile(join(p.manifest.runtime.stateDir, 'control-update.pid'), typeof record === 'string' ? record : JSON.stringify(record));
+}
+
 test('an update a stopped daemon left running is waited for, never run beside', async () => {
   const p = await project('echo ran >> control-runs');
-  const left = spawn('sleep', ['5'], { stdio: 'ignore' });
+  const left = leftCommand(5);
   try {
-    await mkdir(p.manifest.runtime.stateDir, { recursive: true });
-    await writeFile(join(p.manifest.runtime.stateDir, 'control-update.pid'), JSON.stringify({ pid: left.pid }));
+    await writeLeft(p, { pid: left.pid, startedAt: new Date().toISOString(), identity: processIdentity(left.pid!) });
     const daemon = p.daemon();
     await daemon.acquireLeader();
     await tickAndSettle(daemon);
@@ -239,6 +250,66 @@ test('an update a stopped daemon left running is waited for, never run beside', 
     assert.equal(linesMatching(p, /an earlier control update still runs/).length, 1);
   } finally {
     left.kill('SIGKILL');
+  }
+});
+
+test('a left update past its timeout is ended, and the next interval runs the update again', async () => {
+  const p = await project('echo ran >> control-runs', ', timeout: 1s');
+  const left = leftCommand(30);
+  const ended = new Promise<boolean>((resolve) => { left.on('exit', () => resolve(true)); setTimeout(() => resolve(false), 8_000).unref(); });
+  try {
+    await writeLeft(p, { pid: left.pid, startedAt: new Date(Date.now() - 5_000).toISOString(), identity: processIdentity(left.pid!) });
+    const daemon = p.daemon();
+    await daemon.acquireLeader();
+    await tickAndSettle(daemon);
+    assert.equal(linesMatching(p, /WARN {2}an earlier control update ran past its timeout after its daemon stopped; it was ended/).length, 1);
+    assert.equal(await ended, true);
+    await tickAndSettle(daemon, 2_000);
+    assert.equal(existsSync(join(p.root, 'control-runs')), true);
+  } finally {
+    left.kill('SIGKILL');
+  }
+});
+
+test('a pid file naming a process that only reused the id, or one that is not JSON, never holds the update', async () => {
+  const p = await project('echo ran >> control-runs');
+  // A live process whose start time is not the recorded one: the id was reused after the command ended.
+  await writeLeft(p, { pid: process.pid, startedAt: new Date().toISOString(), identity: { boot: 'another-boot', ticks: 1 } });
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await tickAndSettle(daemon);
+  assert.equal((await readFile(join(p.root, 'control-runs'), 'utf8')).trim().split('\n').length, 1);
+  await writeLeft(p, '{"pid": 12');
+  await tickAndSettle(daemon, 2_000);
+  assert.equal((await readFile(join(p.root, 'control-runs'), 'utf8')).trim().split('\n').length, 2);
+  assert.deepEqual(linesMatching(p, /ERROR/), []);
+});
+
+test('a restart record that is not JSON counts as no record', async () => {
+  const p = await project(CHANGE);
+  await mkdir(p.manifest.runtime.stateDir, { recursive: true });
+  await writeFile(join(p.manifest.runtime.stateDir, 'control-restart.json'), '{"at": "2026-');
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await tickAndSettle(daemon);
+  assert.equal(daemon.restartRequested, true);
+  assert.deepEqual(linesMatching(p, /ERROR/), []);
+});
+
+test('the start check reads the env file the new manifest names, not what the daemon\'s own env file gave it', async () => {
+  const key = 'OPERATOR_TEST_KEY_FROM_THE_OLD_FILE';
+  const p = await project(`grep -q '^envFile:' operator.yaml || printf 'envFile: missing.env\\nenvKeys: [${key}]\\n' >> operator.yaml`);
+  // The daemon started on an env file that gave it the key, as \`operator run\` loads it.
+  await writeFile(join(p.root, 'old.env'), `${key}=from-the-old-file\n`);
+  assert.deepEqual(loadEnvFile(join(p.root, 'old.env'), [key]), [key]);
+  try {
+    const daemon = p.daemon();
+    await daemon.acquireLeader();
+    await tickAndSettle(daemon);
+    assert.equal(daemon.restartRequested, false);
+    assert.match(linesMatching(p, /ERROR the manifest changed but the daemon could not start on it/)[0] ?? '', /cannot read env file .*missing\.env/);
+  } finally {
+    delete process.env[key];
   }
 });
 
