@@ -5,14 +5,17 @@ terminal a person can watch and steer (see the [README](../README.md) and its
 [fast start](../README.md#fast-start)). This optional extension puts that work in front of the person
 at the workstation running Herdr Desktop:
 
-- **Operator** opens a panel over the window with every project the workstation can reach: its machines, slots
-  and what runs in them, questions that wait for an answer, failures, queued jobs and provider delays.
+- **Operator** opens a panel in Herdr's side panel, where Files and Changes open, with every project the
+  workstation can reach: its machines, slots and what runs in them, questions that wait for an answer,
+  failures, queued jobs and provider delays.
 - **Tasks** opens the task board: every task a project publishes, in columns from backlog to done,
   with the runs, waits, slot and terminal of each. Selecting a card shows its details, links, and
   the related Herdr session when one is live.
 
-Both buttons sit at the start of the tab row, before the tabs, and both views stay in the command
-palette as **Operator status** and **Operator tasks**. They only read: they never start work or
+Both buttons sit at the right end of the tab row, in the same style as Files and Changes: right before
+Files and Changes when Herdr shows them, right before the window buttons when it does
+not. Both views stay in the command palette as **Operator status** and **Operator tasks**, which open
+them over the window. They only read: they never start work or
 change a tracker.
 
 ## Two places, two installs
@@ -20,7 +23,7 @@ change a tracker.
 | Where | What | How |
 |---|---|---|
 | **Host** - the machine where a project's work runs | Operator itself, one user service per project | the [fast start](../README.md#fast-start) |
-| **Workstation** - the computer running Herdr Desktop | this extension: three mods - the two views and the buttons | the commands below |
+| **Workstation** - the computer running Herdr Desktop | this extension: two mods for the two views, and the buttons in the tab row | the commands below |
 
 The workstation needs no project checkout, credentials or service. The views reach hosts through the
 machines Herdr Desktop already has (Settings > Machines), as the users those connections log in as.
@@ -36,29 +39,39 @@ npx @ainova-systems/operator@latest herdr install
 npx @ainova-systems/operator@latest herdr status
 ```
 
-Install copies three mods (`mods/operator-panel`, `mods/task-board`, and `mods/operator-buttons` for
-the buttons) and then docks the buttons block, a node of its own, at the start of the tab row of the
-layout your window shows:
+Install copies two mods (`mods/operator-panel` and `mods/task-board`) and then adds the buttons to
+the tab row of the layout your window shows. Herdr draws the right end of its tab row, with Files,
+Changes and the window buttons, inside its own tab row mod (`sheet-tabs`), so a separate block cannot
+sit there: the buttons are a few marked lines in a copy of that mod. The installer makes the copy,
+`mods/operator-sheet-tabs`, from the tab row your Herdr has installed, at install time, and inserts its
+lines right before the line that draws Files; no Herdr source ships with this package. It also adds a
+side panel node, `operator-panel`, beside Files and Changes, where the Operator button opens its view.
 
 - **Herdr's `main` layout** is read-only, so install makes a personal copy of it, **Herdr + Operator**
-  (`layouts/operator-main.json`), with the buttons block added, carries your Look choices for `main`
-  (pane gaps, sidebar button, ...) over to it and shows it. Nothing else in the window changes.
-- **A layout of your own** gets only the buttons block, in a row of its own around the tab row. The
-  tab row keeps its mod and content; its size moves to that row while the buttons are placed and comes
-  back on uninstall. Every other node stays exactly as it was.
+  (`layouts/operator-main.json`), whose tab row uses the copy and whose side panel has the Operator
+  node, carries your Look choices for `main` (pane gaps, sidebar button, ...) over to it and shows it.
+- **A layout of your own** that uses Herdr's tab row gets its tab row node pointed at the copy and the
+  side panel node added; uninstall points it back and takes the node out, which gives the file back
+  byte for byte.
+- **A layout of your own that uses another copy of the tab row** (one another mod made) gets only the
+  marked lines inserted into that copy, before its Files line, and the side panel node. Uninstall takes
+  out exactly those lines and that node; every other line stays byte for byte.
 
-Install changes nothing in the layout, and prints the exact step instead, when:
+Install changes nothing, and prints the exact step instead, when:
 
 - the window shows Herdr's Terminals or Herdr 98 layout, which have no tab row for the buttons: switch to
-  `main` (Settings > Look) and run install again, or add the block to your own layout (below);
-- your layout has no tab row, more than one, or a file in a form Herdr does not write, where an edit
-  could move other parts of it;
+  `main` (Settings > Look) and run install again;
+- the tab row does not have Herdr's Files line exactly once, or is not one this version knows;
+- your layout has no tab row, more than one, no side panel, or a file in a form Herdr does not write,
+  where an edit could move other parts of it;
 - the window cannot be asked which layout it shows (Herdr running but not answering): the files are
   placed, and the next install or update shows them.
 
-The buttons sit before the tabs rather than after Changes because the right end of the tab row, with
-Files, Changes and the window buttons on Windows and Linux, is drawn by Herdr's own tab row, which
-the installer never copies or edits.
+Files and Changes are optional in Herdr (picked on the "Choose your panels" page of its welcome
+dialog, kept as `workspace.panels`). The buttons
+never depend on them, and the installer never reads or changes that setting. When the window narrows,
+Operator and Tasks follow Files and Changes from labels to icons with a tooltip, and hide a step before
+them, so the tabs keep the room Herdr keeps for them.
 
 ## Check what a host reports
 
@@ -91,7 +104,8 @@ partial or conflicting report, instead of showing an empty list.
 
 ## Daily use
 
-- **Operator** toggles its panel over the window; Esc or Close shuts it. The panel follows
+- **Operator** toggles its view in the side panel, as Files and Changes do; from the command palette
+  it opens over the window instead, where Esc or Close shuts it. The panel follows
   the active terminal when it belongs to a project's run, and lists questions and failures first.
 - **Tasks** toggles the board over the window. Search filters the cards; selecting one fetches its
   details. *Related session* opens the run's terminal when it is live.
@@ -108,7 +122,12 @@ npx @ainova-systems/operator@latest herdr uninstall
 
 Update also repairs an install that has no buttons, such as one made with 0.25.0 (palette entries
 only). A repeat run with nothing to change changes nothing. `status` reads the files and says whether
-the buttons are placed and shown.
+the buttons are placed and shown, and says when Herdr was updated since: the copy of the tab row is then
+older than the installed one. Update brings the copy up to the installed tab row when it holds nothing
+but this package's lines; a copy another mod put lines into is left as it is, and the output says so.
+
+Update moves the buttons of 0.26.1, a block at the start of the tab row, to the right end and removes
+that version's `mods/operator-buttons`; uninstall after 0.26.1 takes them away the same way.
 
 Install and update also retire the layout an earlier version (0.26.0) placed - `layouts/herdr-extensions.json`,
 `mods/herdr-extensions-tabs/` and `.herdr-extensions-layout.json` - when those files are exactly as
@@ -125,17 +144,17 @@ has no buttons, so uninstall first (below) to take them away.
 npx @ainova-systems/operator@latest herdr uninstall
 ```
 
-Uninstall takes the buttons block out first, so the window never shows a layout naming a missing mod,
-then deletes the three mods and the receipts `.operator-herdr.json` and `.operator-herdr-layout.json`.
-It works with the Herdr window open or closed, and after an install by any earlier version, including
-the layout of 0.26.0. `remove`, the earlier name of this action, still works.
+Uninstall takes the buttons out first, so the window never shows a layout naming a missing mod: their
+lines, the side panel node, the tab row pointer and the tab row copy. Then it deletes the two mods, the
+data folders Herdr keeps for this package's mods, and the receipts `.operator-herdr.json` and `.operator-herdr-layout.json`. It works with the Herdr window
+open or closed, and after an install by any earlier version, including the layout of 0.26.0 and the
+block of 0.26.1. `remove`, the earlier name of this action, still works.
 
-- **Herdr + Operator**, the copy install made, is deleted and Herdr's `main` layout is shown again,
-  unless another mod's block was added to it since: then the copy stays without the buttons and the
-  output says so; a later uninstall deletes it once nothing else is left in it.
-- **A layout of your own** gets back exactly the file it had before install. If another mod's block
-  was put into the row around the tab row meanwhile, that row stays with the block in it; the next
-  install puts the buttons back into it.
+- **Herdr + Operator**, the copy install made, the panel state Herdr kept for it and the tab row copy
+  are deleted and Herdr's `main` layout is shown again, unless another mod added something to them since - a node to the layout, a
+  line to the tab row copy. Then they stay, without the buttons and still working, and the output says
+  so; the next install reuses them, and a later uninstall deletes them once nothing else is left.
+- **A layout of your own** gets back exactly the file it had before install.
 - If the window cannot be switched back safely, uninstall changes nothing and says what to do.
 
 Kept on purpose, because none of it belongs to this extension: your Herdr settings in `settings.json`
@@ -148,8 +167,10 @@ uninstall` and changes nothing.
 ### How install keeps your files safe
 
 Install and update validate each mod with `herdr-app check` in an isolated profile, then publish only
-JavaScript and `mod.json` into the three mod folders, recording their hashes in `.operator-herdr.json`.
-Where the buttons were placed is recorded in `.operator-herdr-layout.json`. A file changed by hand,
+JavaScript and `mod.json` into the two mod folders, recording their hashes in `.operator-herdr.json`.
+Every change made for the buttons - the copies, the pointer, the side panel node, the lines inserted
+into another copy of the tab row - is recorded in `.operator-herdr-layout.json`, so uninstall undoes
+exactly that. A file changed by hand,
 an unowned or incomplete copy, or a redirected path stops the operation. A complete, byte-identical
 copy of any of the mods can be adopted by install or update; uninstall never adopts files. Uninstall also
 deletes the editor files Herdr adds to a mod folder when nothing else is left in it; a folder holding
@@ -166,9 +187,7 @@ for Desktop and every invocation.
 
 ## Add the views to your own layout
 
-Install docks the buttons in your own layout by itself when it can. By hand, add a block
-`{ "id": "operator-buttons", "type": "block", "size": { "px": 190 }, "content": { "mod": "operator-buttons" } }`
-where you want the buttons. A custom layout can also dock `operator-panel` under a visible `panel`
+Install adds the buttons to your own layout by itself when it can. A custom layout can also dock `operator-panel` under a visible `panel`
 whose `panel-body` stack has a child with id `operator-panel` active; docked that way, the panel polls
 only while that child shows. To receive wait
 counts, set the view's `props.badgeTarget` to a command prefix such as `tab-status`; the receiving
