@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
@@ -120,6 +121,18 @@ export interface RootSpec {
   monitor?: { stuckAfterMs: number; timeoutMs: number };
 }
 
+export interface ControlSpec {
+  /** A shell command run in the manifest's directory. */
+  update: string;
+  everyMs: number;
+  timeoutMs: number;
+}
+
+/** The SHA-256 of a manifest's text, as `Manifest.digest` records it. */
+export function manifestDigest(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
 export const ROOT_WORKFLOW = 'root';
 export const MONITOR_OPERATION = 'monitor';
 
@@ -160,6 +173,13 @@ export interface Manifest {
   base?: string;
   /** The `root` section: the root sessions' settings. `root` itself is the manifest's directory. */
   rootSessions?: RootSpec;
+  /**
+   * The `control` section: a command every daemon runs in the manifest's directory on its own host,
+   * so the checkout it reads its manifest and scripts from stays current; a changed manifest restarts it.
+   */
+  control?: ControlSpec;
+  /** The SHA-256 of the manifest text this object was read from, so a daemon can tell the file changed. */
+  digest?: string;
   pools: Map<string, PoolSpec>;
   workflows: Map<string, WorkflowSpec>;
 }
@@ -566,7 +586,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   try { raw = parseYaml(text); } catch (error) { throw new ManifestError(path, [`not valid YAML: ${(error as Error).message}`]); }
   if (!isObject(raw)) throw new ManifestError(path, ['expected a YAML mapping at the top level']);
   const root = dirname(resolve(path));
-  reader.unknownKeys(raw, ['contract', 'project', 'envFile', 'envKeys', 'state', 'runtime', 'terminal', 'herdr', 'primary', 'base', 'root', 'pools', 'workflows'], 'manifest');
+  reader.unknownKeys(raw, ['contract', 'project', 'envFile', 'envKeys', 'state', 'runtime', 'terminal', 'herdr', 'primary', 'base', 'root', 'control', 'pools', 'workflows'], 'manifest');
   if (raw['contract'] !== CONTRACT_VERSION) reader.problem('contract', `this runtime speaks contract ${CONTRACT_VERSION}, the manifest says ${JSON.stringify(raw['contract'])}`);
   const project = reader.string(raw, 'project', 'manifest', { required: true, pattern: NAME }) ?? 'invalid';
   // OPERATOR_ENV_FILE / OPERATOR_ENV_KEYS supply the env file when the manifest names none, so a
@@ -625,6 +645,8 @@ export function parseManifest(text: string, path: string): LoadedManifest {
     }
   }
 
+  const control = readControl(reader, raw);
+
   const namespace = reader.string(stateRaw, 'namespace', 'state', { pattern: /^[a-z][a-z0-9-]{0,62}$/ }) ?? `op-${project}`;
   const manifest: Manifest = {
     contract: CONTRACT_VERSION,
@@ -659,12 +681,25 @@ export function parseManifest(text: string, path: string): LoadedManifest {
     ...(primary ? { primary } : {}),
     ...(base ? { base } : {}),
     ...(rootSpec ? { rootSessions: rootSpec } : {}),
+    ...(control ? { control } : {}),
+    digest: manifestDigest(text),
     pools,
     workflows,
   };
   // Checked last, so a bad runtime or state value is reported instead of silently defaulted.
   if (reader.problems.length > 0) throw new ManifestError(path, reader.problems);
   return { manifest, warnings: reader.warnings };
+}
+
+/** The `control` section, or undefined when the manifest has none. */
+function readControl(reader: Reader, raw: JsonObject): ControlSpec | undefined {
+  if (raw['control'] === undefined) return undefined;
+  const controlRaw = reader.object(raw, 'control', 'manifest');
+  reader.unknownKeys(controlRaw, ['update', 'every', 'timeout'], 'control');
+  const update = reader.string(controlRaw, 'update', 'control', { required: true });
+  const everyMs = reader.duration(controlRaw, 'every', 'control', 5 * 60_000);
+  const timeoutMs = reader.duration(controlRaw, 'timeout', 'control', 10 * 60_000);
+  return update === undefined ? undefined : { update, everyMs, timeoutMs };
 }
 
 export function loadManifest(path: string): LoadedManifest {
