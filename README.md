@@ -22,8 +22,9 @@ what gets merged.
 
 The runtime does these for any project:
 
-- **Several tasks in parallel.** Each slot is its own git worktree. A slot that holds unfinished work
-  of one task is not given to another task.
+- **Several tasks in parallel.** Each slot is its own working copy of the repository. With
+  `worktree: true` the runtime creates it as a git worktree and resets it for each new task. A slot
+  that holds unfinished work of one task is not given to another task.
 - **Waiting, then going on.** A run can end with a wait - for CI, for an answer - and free its process.
   A timer or a trigger starts the next step later.
 - **Retries and stuck jobs.** A run that fails in a retryable way runs again, as often as you allow. A
@@ -47,11 +48,12 @@ What Operator does not do:
 
 - The runtime never merges and never answers an agent's question for you. In the recommended workflow a
   pull request merges only after you accept it ([merge gates](docs/patterns/merge-gates.md)); the one
-  exception is a clarification pull request, which holds only your own answers and merges when CI passes.
+  exception is a clarification pull request: it changes only documents, records your answers, and
+  merges when CI passes, because your answers were its review.
 - It does not run your work in someone else's cloud. Agents run on hosts you own, with the accounts you
   signed in. Only a project on several hosts keeps its shared state in Ainoflow.
 
-![The Operator panel in seven steps: three slots on two hosts all run while three tasks wait; a slot finishes and takes the next queued task; a question waits, its slot stays reserved and the Operator button shows 1; after the answer the reserved slot runs again; another slot frees up and takes the next task; the queue is empty and every slot is busy.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/docs/readme-value/docs/images/slots.gif)
+![The Operator panel in six steps: three slots on two hosts all run while three tasks wait; a slot finishes and takes the next queued task; a question waits, its slot stays reserved and the Operator button shows 1; after the answer the reserved slot runs again; another slot frees up and takes the next task; the queue is empty and every slot is busy.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/docs/readme-value/docs/images/slots.gif)
 
 *The Operator panel: slots never sit idle while work is queued, and a question holds only its own slot.*
 
@@ -75,7 +77,8 @@ the workflow to your repository. When you say go, it installs the background ser
 [Ainoflow](https://ainoflow.io) and needs its key on each host. [Fast start](#fast-start) has the
 prompts and every detail.
 
-**On your computer, with Herdr Desktop 0.1.21.** With Node.js 24 or newer and `herdr-app` on `PATH`:
+**On your computer, with Herdr Desktop 0.1.21.** With Node.js 24 or newer and `herdr-app` on `PATH`,
+run these outside any project folder:
 
 ```sh
 npx @ainova-systems/operator@latest herdr install     # adds the Operator and Tasks buttons
@@ -266,8 +269,9 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   at a time, so a timer slot and a manual trigger cannot both take the same work.
 - **Pools.** `limit` pools are Ainoflow Guard semaphores (optionally shared across projects, or counted per host with `perHost`);
   `workspaces` pools hand out named working directories, each held by a renewable Shield lease.
-  The runtime does not create them. Make each agent slot a locked git worktree of the project's
-  main checkout (`git worktree add --lock`): the slots share its objects and remote refs, so none
+  With `worktree: true` the runtime creates each one as a detached, locked git worktree of the main
+  checkout and resets it for a new subject ([manifest](docs/manifest.md#pools)); otherwise create each
+  agent slot yourself as a locked git worktree of the project's main checkout (`git worktree add --lock`): the slots share its objects and remote refs, so none
   needs a clone of its own. The main checkout holds the integration branch, so the project's
   return-to-base step (core's `git-to-base`, for example) leaves a slot detached at the remote
   integration branch between tasks.
