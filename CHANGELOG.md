@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A manifest's new `control: { update, every, timeout }` keeps each host's checkout current: every daemon, worker hosts included, runs the command in the manifest's directory - once at start, then every `every` (default 5m), one at a time and not while paused or held - and when it succeeds and the manifest changed and validates, the daemon stops and `operator run` exits with status 75 so the service starts it again on the new manifest, running jobs adopted; a changed manifest that does not validate, or a failing command, is an ERROR on each run, so one that lasts reaches the monitor through the host's health, and the daemon keeps running on the manifest it loaded.
+
 ## [0.26.3] - 2026-12-23
 
 - The **Operator** button in Herdr Desktop shows how many questions wait for an answer, in a small accent badge after its label (a dot on its icon in a narrow row), kept current while the window shows without opening the panel; `operator herdr update` adds it to the buttons of 0.26.2 in place.

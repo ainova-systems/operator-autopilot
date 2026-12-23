@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { CLAIMS_COLLECTION, isStateKey, liveClaims, releaseClaim, renewClaim, showClaim, takeClaim, type ClaimResult } from './claims.ts';
 import { isMemberName, type JsonObject } from './contract.ts';
+import { RESTART_EXIT_CODE } from './control.ts';
 import { Daemon, HOST_ACTIVITY_COLLECTION, leaderKey } from './daemon.ts';
 import { SUBJECT_TABS_COLLECTION, type SubjectTab } from './subject-tabs.ts';
 import { parseDuration } from './duration.ts';
@@ -279,6 +280,10 @@ async function commandRun(values: Values): Promise<number> {
   process.on('SIGTERM', () => stop('SIGTERM'));
   process.on('SIGINT', () => stop('SIGINT'));
   await daemon.run();
+  if (daemon.restartRequested) {
+    log.info('the daemon stopped to load the changed manifest; its service manager starts it again, and a daemon started by hand is started again by hand', { exitCode: RESTART_EXIT_CODE });
+    return RESTART_EXIT_CODE;
+  }
   return 0;
 }
 
