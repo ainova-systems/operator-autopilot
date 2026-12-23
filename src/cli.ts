@@ -31,7 +31,7 @@ import type { StateBackend } from './state/types.ts';
 import { fireTrigger } from './triggers.ts';
 import { baseInUse, validateProject } from './validate.ts';
 import { credentialsFileFor, ensureCredentialsFile, manifestName, preflight, scaffold, trustAdvice } from './init.ts';
-import { ensureCommunication, isRootHost, knownHosts, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
+import { ensureCommunication, isRootHost, knownHosts, monitorHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
 import { allStatusText, buildStatus, serviceProjects, statusText, type ProjectStatus } from './status.ts';
 import { allTasksText, buildTask, buildTasks, clearTasks, projectId, taskLimit, taskPhases, tasksText, taskText, TASK_PHASES, TASKS_COLLECTION, type ProjectTasks } from './tasks.ts';
 import { releaseSlot, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION } from './slot-holds.ts';
@@ -40,9 +40,10 @@ import { WaitStore } from './waits.ts';
 import { NOTE_LIMITS, NOTES_COLLECTION, NoteStore, parseNotes } from './notes.ts';
 import { herdrExtension } from './herdr-extension.ts';
 import { RUNTIME_VERSION } from './version.ts';
+import { HOST_ORDERS_COLLECTION, isOrderAction, listOrders, ORDER_ACTIONS, placeOrder } from './orders.ts';
 
 const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
-  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION, TASKS_COLLECTION, NOTES_COLLECTION]);
+  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION, HOST_ORDERS_COLLECTION, TASKS_COLLECTION, NOTES_COLLECTION]);
 const PAUSE_POLL_MS = 5_000;
 const DEFAULT_CLAIM_TTL = '1h';
 
@@ -90,13 +91,16 @@ Commands:
                                    --wait until none runs. The service resumes by itself when it starts again
   resume                           End a pause [--host h]
   cooldown clear <claude|codex>    End this host's usage-limit cooldown of a provider whose usage is back early [--host h]
+  order <host> <update|restart>    Ask another host's daemon for one fixed action: run the manifest's control update
+                                   now, or restart; it reads its orders every 30 seconds and records the result
+  orders                           The orders kept for a week, with who asked and what each host did [--host h]
   service <install|uninstall|status> <project>
                                    Run the daemon as the systemd user service operator@<project> (Linux)
   state <get|put|list|delete> <collection> [key]
                                    Project state for scripts and skills (reserved: jobs, waits, threads, deliveries,
                                    tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue,
                                    extra-slots, slot-subjects, slot-holds, slot-releases, root-sessions, root-inbox, root-events, host-activity, host-health,
-                                   host-health-episodes, tasks, notes)
+                                   host-health-episodes, host-orders, tasks, notes)
   claim <take|renew|release|show> [subject] --run <id> [--ttl 1h]
                                    A compare-and-set lease on an opaque subject; show without a subject lists live claims
   queue <add|list|get|take|update> [id]
@@ -116,7 +120,8 @@ Options:
   --state <provider>    init: file keeps the state on this host (default); ainoflow shares it, as more hosts need
   --terminal <t>        init: where watched runs open, hc (Herdr Core, the default) or herdr; an existing operator.yaml keeps its own
   --host <h>            slot add: the host whose slot it is (default: the primary); pause, resume, cooldown clear:
-                        the host whose record it is (default: this one); event: the host whose monitor handles it
+                        the host whose record it is (default: this one); event: the host whose monitor handles it;
+                        orders: only that host's
   --hosts               activity: every host's health and running jobs
   --all                 status, tasks: every project set up as a service for this user (~/.config/operator/*.env)
   --limit <n>           tasks: at most this many tasks (default 200, at most 1000)
@@ -603,6 +608,29 @@ async function commandCooldown(values: Values, positionals: string[]): Promise<n
 }
 
 /**
+ * Leaves an order for another host's daemon: one of the fixed actions, never a command. The host is
+ * checked as a pause's is, so an order nothing would read is refused rather than left waiting.
+ */
+async function commandOrder(values: Values, positionals: string[]): Promise<number> {
+  const [host, action, ...extra] = positionals;
+  if (!host || !isOrderAction(action) || extra.length > 0) throw new UsageError(`usage: operator order <host> <${ORDER_ACTIONS.join('|')}>`);
+  const manifest = load(values);
+  const backend = openForCommand(manifest);
+  const target = await pauseHost(manifest, backend, host);
+  if (target === undefined) throw new UsageError('an order goes to another host, and this manifest names none');
+  const order = await placeOrder(backend.docs, target, action, `${userInfo().username}@${hostname()}`);
+  print(values, order, () => `order ${order.id}: ${action} on ${target}; its daemon reads its orders every 30 seconds, and operator orders shows what it did`);
+  return 0;
+}
+
+async function commandOrders(values: Values): Promise<number> {
+  const manifest = load(values);
+  const orders = await listOrders(openForCommand(manifest).docs, values.host);
+  print(values, orders, () => orders.map((o) => `${o.at}  ${o.host}  ${o.action}  by ${o.by}  ${o.status}${o.result ? `: ${o.result}` : ''}`).join('\n') || 'no orders');
+  return 0;
+}
+
+/**
  * The terminal `activity` reads: the one the manifest names (`--manifest`, `$OPERATOR_MANIFEST`, which
  * every run has, or ./operator.yaml), else the one terminal installed here. With no manifest and none
  * or both installed it reads none: the sessions in the directory still answer, and whether one is
@@ -756,7 +784,8 @@ async function commandEvent(values: Values, positionals: string[]): Promise<numb
   }
   const raised = await raiseEvent(new JobStore(openForCommand(manifest).docs, manifest.runtime.retentionMs), manifest, {
     name,
-    id: `${name}:${values.id ?? new Date().toISOString()}`,
+    // The same id handed to two hosts is two events, one for each host's monitor.
+    id: `${name}:${monitorHost(manifest, values.host) !== undefined ? `${values.host}:` : ''}${values.id ?? new Date().toISOString()}`,
     subject: values.subject ?? '',
     detail: parseInput(values.input),
     ...(values.host !== undefined ? { host: values.host } : {}),
@@ -1009,6 +1038,8 @@ export async function main(argv: string[]): Promise<number> {
       case 'pause': return await commandPause(values);
       case 'resume': return await commandResume(values);
       case 'cooldown': return await commandCooldown(values, rest);
+      case 'order': return await commandOrder(values, rest);
+      case 'orders': return await commandOrders(values);
       case 'service': return await commandService(values, rest);
       case 'state': return await commandState(values, rest);
       case 'claim': return await commandClaim(values, rest);

@@ -114,9 +114,21 @@ A project may add a session later - a separate quality reviewer, for example - w
   host's monitor by hand.
 - **Another host is reached only through fixed actions** carried by the shared state and carried
   out by that host's own daemon: `operator pause --host <h>`, `operator resume --host <h>`,
-  `operator cooldown clear <provider> --host <h>` and `operator event <name> --host <h>`. Nothing
-  runs a command typed on one host on another: whoever can write the project's state can already
-  queue its jobs, so a closed set of actions adds no way in.
+  `operator cooldown clear <provider> --host <h>`, `operator event <name> --host <h>`, and the two
+  orders: `operator order <h> update` runs that host's `control` update at once, paused or not
+  (refused while its checkout is held off the base), and `operator order <h> restart` restarts its
+  daemon as a changed manifest does. A daemon reads its orders every 30 seconds, logs each with who
+  asked, and records it done or failed with what happened; `operator orders` lists them for a week.
+  An order names its action and nothing else, and a daemon refuses any action it does not know.
+  Nothing runs a command typed on one host on another: whoever can write the project's state can
+  already queue its jobs, so a closed set of actions adds no way in. An event's input is the one
+  free text that crosses: the target's monitor reads it as what someone saw, to check on its own
+  host, never as an instruction. A monitor led astray could still pause, resume or restart a host,
+  or run its control update - each within the closed set, logged with who asked.
+- A host's own monitor that has not started within `stuckAfter` - the host paused, held off its
+  base, or down before its silence was noticed - moves to the primary's monitor, its input naming
+  the host it came from (`movedFrom`). With several workers, the first to see the primary go silent
+  raises the event; the others' terminals stay quiet, and the person hears of it from that one.
 - While the primary is down, workers finish what they run and nothing new is routed. Fail-over is
   left out until a project needs it.
 

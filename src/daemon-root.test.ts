@@ -315,8 +315,7 @@ test('the primary hands the monitor a host that went quiet, once per silence, wh
   assert.equal((await jobsBy(vm1, 'monitor')).length, 2, 'a new silence is a new event');
   for (const minute of [80, 85, 90, 95, 100]) await vm2.poll(at(minute));
   const fromWorker = (await jobsBy(vm2, 'monitor')).filter((job) => job.host === 'vm2');
-  assert.equal((await jobsBy(vm2, 'monitor')).length, 3, 'a worker judges only the primary');
-  assert.equal(fromWorker.length, 1);
+  assert.equal(fromWorker.length, 1, 'a worker judges only the primary');
   assert.equal(fromWorker[0]?.subject, 'host-vm1', 'the primary gone quiet, reported by the worker');
 });
 
@@ -488,18 +487,42 @@ test('a job that fails on a worker goes to that worker\'s own monitor, which run
   assert.equal(notices.length, 0, 'a question reaches the person through the inbox alone');
 });
 
-test('a worker\'s monitor result reaches the inbox and the worker\'s terminal', async () => {
-  const p = await project({ ...ROOTED_HOSTS, extraOperations: "      broken: { kind: script, command: 'exit 3', pool: worker-slot }" });
+test('a worker\'s monitor result reaches the inbox and the worker\'s terminal; the primary\'s reaches the inbox alone', async () => {
+  const p = await project({ ...ROOTED_HOSTS, extraOperations: "      broken: { kind: script, command: 'exit 3', pool: worker-slot }\n      broken-here: { kind: script, command: 'exit 3', pool: host-slot }" });
   fakeClaude(p.root, { status: 'done', message: 'cleaned the run directories' });
   const notices: string[] = [];
+  const primaryNotices: string[] = [];
+  const vm1 = p.daemon({ host: 'vm1', herdr: { ...absentHerdr, notify: async (title: string, body: string) => { primaryNotices.push(`${title}: ${body}`); } } });
   const vm2 = p.daemon({ host: 'vm2', herdr: { ...absentHerdr, notify: async (title: string, body: string) => { notices.push(`${title}: ${body}`); } } });
-  assert.equal(await p.daemon({ host: 'vm1' }).acquireLeader(), true);
+  assert.equal(await vm1.acquireLeader(), true);
   assert.equal(await vm2.acquireLeader(), true);
   await enqueue(vm2.jobs, { project: 'demo', workflow: 'demo', operation: 'broken', subject: 'task-n', input: {}, trigger: { id: 'n1', name: 'test', kind: 'manual' } });
   await pollUntil(vm2, async () => (await jobsBy(vm2, 'monitor')).some((job) => job.status === 'done'));
   const inbox = (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).map((item) => item.value.text);
   assert.ok(inbox.includes('monitor done on task-n (vm2): cleaned the run directories'), inbox.join('\n'));
   assert.deepEqual(notices, ['operator: monitor on vm2: monitor done on task-n (vm2): cleaned the run directories']);
+  await enqueue(vm1.jobs, { project: 'demo', workflow: 'demo', operation: 'broken-here', subject: 'task-p', input: {}, trigger: { id: 'p1', name: 'test', kind: 'manual' } });
+  await pollUntil(vm1, async () => (await jobsBy(vm1, 'monitor', 'task-p')).some((job) => job.status === 'done'));
+  assert.ok((await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).some((item) => item.value.text === 'monitor done on task-p: cleaned the run directories'));
+  assert.deepEqual(primaryNotices, [], 'the primary\'s monitor reports through the communication session alone');
+});
+
+test('a host\'s own monitor that does not start within stuckAfter moves to the primary\'s, saying where it came from', async () => {
+  const p = await project(ROOTED_HOSTS);
+  fakeClaude(p.root, { status: 'noop' });
+  const vm1 = p.daemon({ host: 'vm1' });
+  assert.equal(await vm1.acquireLeader(), true);
+  const raised = await raiseEvent(vm1.jobs, p.manifest, { name: 'disk-low', id: 'd1', subject: 'host-vm2', detail: { host: 'vm2' }, host: 'vm2' });
+  await vm1.poll();
+  assert.equal((await vm1.jobs.get(raised!.id))?.host, 'vm2', 'a worker\'s monitor is left to it while it may still start');
+  await vm1.poll(new Date(Date.now() + 2 * 3_600_000));
+  const moved = await vm1.jobs.get(raised!.id);
+  assert.equal(moved?.host, undefined);
+  assert.equal(moved?.input['movedFrom'], 'vm2');
+  assert.equal(moved?.input['runsOn'], 'vm1');
+  assert.ok(moved?.history.some((entry) => entry.event === 'moved to the primary'));
+  await pollUntil(vm1, async () => (await vm1.jobs.get(raised!.id))?.status === 'noop');
+  assert.equal((await vm1.jobs.get(raised!.id))?.run?.host, 'vm1');
 });
 
 test('a stuck job bound to a worker\'s slot goes to that worker\'s monitor, unless the worker went silent', async () => {

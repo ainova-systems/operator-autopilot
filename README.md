@@ -446,8 +446,9 @@ pools:
   each host records what its running jobs are doing every minute, and `operator activity --hosts`
   reads that on any host. With `primary` set and no host named, a daemon on any other host stays
   idle. Another host is reached only through fixed actions its own daemon carries out from the
-  shared state - `pause`, `resume` and `cooldown clear` with `--host h`, and `event --host h` for
-  its monitor - never a command run there.
+  shared state - `pause`, `resume` and `cooldown clear` with `--host h`, `event --host h` for
+  its monitor, and `operator order <h> update|restart` for its control update and its restart -
+  never a command run there.
 
 ## Provider usage limits
 
@@ -580,8 +581,8 @@ started by this version; upgrading the daemon does not replace code in an alread
 
 A provider whose usage comes back before its reported reset - a plan upgraded, a limit reset by the
 provider - is freed with `operator cooldown clear <claude|codex>`, for this host once the manifest
-names hosts, or with `--host h` for that one. The daemon notices the change at its next poll and decides every job waiting for a quota
-again, so a job waiting for the fallback's reset moves back too. A run replaying evidence observed
+names hosts, or with `--host h` for that one. The daemon notices the change at its next poll and
+decides every job waiting for a quota again, so a job waiting for the fallback's reset moves back too. A run replaying evidence observed
 before the clear cannot bring the cooldown back; a limit observed after it starts a new one, and one
 recorded while the clear runs stands - the command then exits 1 naming it.
 
@@ -610,6 +611,7 @@ operator queue add --title t --body-file spec.md  |  queue list|get|take|update 
 operator pause --wait [--reason text] [--timeout 2h] [--host h]   # finish running jobs, start none; before a host restart (only this host's, or --host h's, once hosts are named)
 operator resume [--host h]                      # also happens by itself when the service starts again
 operator cooldown clear <claude|codex> [--host h]   # the provider's usage is back before its reported reset
+operator order <host> update|restart  |  operator orders [--host h]   # a fixed action for another host's daemon, and what each did
 operator service install <project> --manifest operator.yaml [--env-file secrets.env] [--no-start]
 operator service status <project>  |  operator service uninstall <project>
 ```

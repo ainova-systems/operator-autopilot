@@ -114,7 +114,7 @@ export class ControlUpdater {
     const control = this.manifest.control;
     if (!control || this.restarting || this.running || now - this.lastStart < control.everyMs) return;
     this.lastStart = now;
-    this.running = this.update().catch((error: unknown) => {
+    this.running = this.update().then(() => undefined, (error: unknown) => {
       this.log.error('the control update could not be judged; it runs again at its next interval', { error: errorText(error) });
     }).finally(() => { this.running = undefined; });
   }
@@ -124,16 +124,34 @@ export class ControlUpdater {
     await this.running;
   }
 
-  private async update(): Promise<void> {
+  /**
+   * Runs the update now, whatever its interval - an order from another host - after any that runs
+   * already, and answers what it did; `ok` is false when it failed or found a manifest it cannot load.
+   */
+  async now(at: number): Promise<{ ok: boolean; result: string }> {
+    // Checked and started with no await between, so a timed run cannot start in the gap.
+    while (this.running) await this.running;
+    if (this.restarting) return { ok: true, result: 'the daemon already restarts to load a changed manifest' };
+    this.lastStart = at;
+    let outcome: { ok: boolean; result: string } = { ok: false, result: 'the control update could not be judged' };
+    this.running = this.update().then((answer) => { outcome = answer; }, (error: unknown) => {
+      this.log.error('the control update could not be judged; it runs again at its next interval', { error: errorText(error) });
+      outcome = { ok: false, result: `the control update could not be judged: ${errorText(error)}` };
+    }).finally(() => { this.running = undefined; });
+    await this.running;
+    return outcome;
+  }
+
+  private async update(): Promise<{ ok: boolean; result: string }> {
     const control = this.manifest.control;
-    if (!control) return;
+    if (!control) return { ok: false, result: 'the manifest declares no control update' };
     await mkdir(this.manifest.runtime.stateDir, { recursive: true });
     const outcome = await this.run(control.update, this.manifest.root, control.timeoutMs, join(this.manifest.runtime.stateDir, 'control-update.log'));
     const failed = failureOf(outcome, control.timeoutMs);
     if (failed !== undefined) {
       this.log.error('the control update failed; the daemon keeps running on the manifest it loaded', { command: control.update, error: failed, output: tail(outcome.output) });
       this.failing = true;
-      return;
+      return { ok: false, result: `the control update failed: ${failed}` };
     }
     if (this.failing) {
       this.log.info('the control update succeeds again', { command: control.update });
@@ -142,20 +160,21 @@ export class ControlUpdater {
     let text: string;
     try { text = await readFile(this.manifest.path, 'utf8'); } catch (error) {
       this.log.warn('could not read the manifest after the control update; the daemon keeps running on the one it loaded', { manifest: this.manifest.path, error: errorText(error) });
-      return;
+      return { ok: false, result: 'the control update ran, and the manifest could not be read after it' };
     }
     const digest = manifestDigest(text);
-    if (this.loaded === undefined) { this.loaded = digest; return; }
-    if (digest === this.loaded) return;
+    if (this.loaded === undefined) { this.loaded = digest; return { ok: true, result: 'updated; the manifest is unchanged' }; }
+    if (digest === this.loaded) return { ok: true, result: 'updated; the manifest is unchanged' };
     try {
       parseManifest(text, this.manifest.path);
     } catch (error) {
       const problems = error instanceof ManifestError ? error.problems.join('; ') : errorText(error);
       this.log.error('the manifest changed but does not validate; the daemon keeps running on the one it loaded and restarts once a valid one lands', { manifest: this.manifest.path, error: problems });
-      return;
+      return { ok: false, result: 'updated, but the changed manifest does not validate; the daemon keeps running on the one it loaded' };
     }
     this.restarting = true;
     this.log.info('the manifest changed; the daemon restarts to load it, and running jobs are picked up again', { manifest: this.manifest.path });
     this.restart();
+    return { ok: true, result: 'updated; the manifest changed, so the daemon restarts to load it' };
   }
 }

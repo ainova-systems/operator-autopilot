@@ -328,6 +328,30 @@ test('pause, resume and cooldown clear reach another host with --host, through i
   assert.match(alone.stderr, /this manifest names none/);
 });
 
+test('order leaves one fixed action for another host, refuses anything else, and orders lists what each did', async () => {
+  const p = await createTestProject({ pools: ONE_HOST });
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  assert.equal(await p.daemon({ host: 'vm2' }).acquireLeader(), true);
+  const placed = await cli(['order', 'vm2', 'update', '--manifest', manifest], { OPERATOR_HOST: 'vm1' });
+  assert.equal(placed.code, 0, placed.stderr);
+  assert.match(placed.stdout, /^order [0-9a-f-]+: update on vm2; its daemon reads its orders every 30 seconds/);
+  for (const refused of [['order', 'vm2', 'rm', '-rf'], ['order', 'vm2', 'shell'], ['order', 'vm2']]) {
+    assert.equal((await cli([...refused, '--manifest', manifest], { OPERATOR_HOST: 'vm1' })).code, 2, refused.join(' '));
+  }
+  const unknown = await cli(['order', 'vm9', 'restart', '--manifest', manifest], { OPERATOR_HOST: 'vm1' });
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /declares no host vm9/);
+  const listed = await cli(['orders', '--manifest', manifest, '--json']);
+  const orders = JSON.parse(listed.stdout) as { host: string; action: string; status: string; by: string }[];
+  assert.deepEqual(orders.map((order) => `${order.host} ${order.action} ${order.status}`), ['vm2 update pending']);
+  assert.match(orders[0]?.by ?? '', /@/);
+  assert.match((await cli(['orders', '--manifest', manifest, '--host', 'vm1'])).stdout, /^no orders\n$/);
+  const single = await createTestProject();
+  projects.push(single);
+  assert.equal((await cli(['order', 'vm2', 'update', '--manifest', join(single.root, 'operator.yaml')])).code, 2, 'one host takes no orders');
+});
+
 test('event --host names a host the manifest declares, the primary\'s event staying the primary\'s', async () => {
   const p = await createTestProject({ pools: ONE_HOST, topLevel: 'primary: vm1\nroot: { monitor: { stuckAfter: 1h } }' });
   projects.push(p);
