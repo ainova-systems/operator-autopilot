@@ -44,8 +44,8 @@ the runs, waits and live session of every card.
 - Both read every connected machine with `operator status --all --json` and
   `operator tasks --all --json` (details: `operator task --json`), about every 30 seconds while
   visible and on Refresh. They never start work or change anything on a host.
-- The count on the Operator button comes from a copy of the panel in a block of no width beside the
-  tab row, which reads the same status once a minute while the window shows and the panel is closed,
+- The count on the Operator button comes from a copy of the panel in a block beside the tab row that
+  takes no room. It reads the same status once a minute while the window shows and the panel is closed,
   and sends the number to the tab row as a command to that row's mod. Nothing goes into Herdr's
   settings, and no question text leaves the panel.
 - Agent status shows as the panel reads it: `working` jobs in their slot, `blocked` ones and open
@@ -66,7 +66,7 @@ the runs, waits and live session of every card.
   `panelButton("operator-panel", ...)`, Tasks as a button of the same style running `mod.open`
   `{ "name": "task-board" }`, both under `panelIcons`, labelled under `panelLabels`, and one marked line
   at the start of the file importing `nextCommand`, which takes the count. It adds a block
-  `operator-panel` to the layout's `panel-body` stack and a block `operator-waits` of no width right after
+  `operator-panel` to the layout's `panel-body` stack and a block `operator-waits` that takes no room right after
   the tab row, both with `props.badgeTarget` naming the tab row's mod. On Herdr's `main` it does that in a personal copy,
   *Herdr + Operator* (`layouts/operator-main.json`, `cloned_from: main`); on a personal layout it points
   the tab row node at the copy, or inserts the lines into another copy of the tab row that layout already

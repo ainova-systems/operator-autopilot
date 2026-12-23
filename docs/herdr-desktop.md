@@ -47,7 +47,7 @@ sit there: the buttons are a few marked lines in a copy of that mod. The install
 `mods/operator-sheet-tabs`, from the tab row your Herdr has installed, at install time, and inserts its
 lines right before the line that draws Files, and one line at its start that takes the question count;
 no Herdr source ships with this package. It also adds a side panel node, `operator-panel`, beside Files
-and Changes, where the Operator button opens its view, and a block of no width, `operator-waits`, right
+and Changes, where the Operator button opens its view, and a block that takes no room, `operator-waits`, right
 after the tab row: a copy of the Operator panel that draws nothing and keeps the count current.
 
 - **Herdr's `main` layout** is read-only, so install makes a personal copy of it, **Herdr + Operator**

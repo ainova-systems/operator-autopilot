@@ -541,3 +541,19 @@ test('update brings the lines of 0.26.2 to the counting form in place, beside an
     }
   }
 });
+
+test('an Operator panel node the person placed by hand stays theirs: not changed, not recorded, kept on uninstall', async t => {
+  const p = profile(t);
+  const layout = JSON.parse(main);
+  nodes(layout).find(n => n.id === 'panel-body')!.children!.push({ id: 'operator-panel', type: 'block', content: { mod: 'operator-panel' } });
+  const mine = format({ ...layout, title: 'Mine' });
+  p.put('layouts/mine.json', mine);
+  p.put('shared.json', '{"layout":"mine"}');
+  assert.equal(p.place().state, 'placed');
+  assert.deepEqual(find(p.read('layouts/mine.json')!, 'operator-panel')!.content, { mod: 'operator-panel' });
+  const receipt = JSON.parse(p.read('.operator-herdr-layout.json')!);
+  assert.deepEqual(receipt.panels, []);
+  assert.deepEqual(receipt.waits, ['mine']);
+  p.unplace();
+  assert.equal(p.read('layouts/mine.json'), mine);
+});

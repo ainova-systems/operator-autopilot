@@ -6,7 +6,7 @@
 // already uses another copy of the tab row, the lines go into that copy. Operator opens in Herdr's side
 // panel, where Files and Changes open, through a panel node of its own; Tasks opens its board over the
 // window. The Operator button shows how many questions wait for an answer: a copy of the Operator panel
-// in a block of no width counts them while the window shows and the panel does not, and sends the count
+// in a block that takes no room counts them while the window shows and the panel does not, and sends the count
 // to the tab row, whose lines take it. Every change is recorded and undone exactly on uninstall;
 // everything else stays byte for byte.
 import { execFileSync } from 'node:child_process';
@@ -23,7 +23,7 @@ export const TABS_MOD = 'operator-sheet-tabs';
 const PANEL_ID = 'operator-panel';
 const PANEL_MOD = 'operator-panel';
 const PANEL_STACK = 'panel-body';
-/** The block of no width beside the tab row where a copy of the Operator panel keeps the count current. */
+/** The block beside the tab row, taking no room, where a copy of the Operator panel keeps the count current. */
 const WAITS_ID = 'operator-waits';
 const TAB_ROW_MOD = 'sheet-tabs';
 const RECEIPT = '.operator-herdr-layout.json';
@@ -56,14 +56,14 @@ type Node = { id?: unknown; type?: unknown; size?: unknown; content?: { mod?: un
  *   goes once it is back to that. tabs: mods/operator-sheet-tabs is this package's; stock: the hash of
  *   Herdr's tab row it was copied from; fixed: the hash of the copy without the lines; lines: the lines;
  *   files: the hashes of the other files copied. pointers: tab row nodes pointed from Herdr's tab row to
- *   the copy. panels: layouts the Operator panel node was added to. lines: lines inserted into a copy of
+ *   the copy. panels: layouts the Operator panel node was added to. waits: layouts the count block was added to. lines: lines inserted into a copy of
  *   the tab row that is not this package's. head: the line that goes at the start of that tab row (an
  *   earlier version had none). layout: where the buttons were placed.
  */
 type Tabs = { stock: string; fixed: string; lines: string; head?: string; files: Record<string, string> };
 type Receipt = {
   schema: 2; copy?: { base: string }; tabs?: Tabs; pointers: { layout: string; node: string }[]; panels: string[];
-  lines?: { mod: string; text: string; head?: string }; layout?: string; show?: 'pending' | 'done';
+  lines?: { mod: string; text: string; head?: string }; waits?: string[]; layout?: string; show?: 'pending' | 'done';
 };
 type EarlierReceipt = { schema: 1; layout: string; copy: boolean; base?: string; keptCopy?: string };
 export type ButtonsState = 'placed' | 'unchanged' | 'removed' | 'manual';
@@ -195,9 +195,12 @@ const waitsNode = (row: string): Node => ({ id: WAITS_ID, type: 'block', size: {
 /**
  * Adds the Operator panel node to the layout's side panel and the counting block right after the tab
  * row, both sending the count to that row, and turns its one Herdr tab row to this package's copy. With
- * rowMod, the tab row must already use that mod instead. panel: whether a node was added or given the row.
+ * rowMod, the tab row must already use that mod instead. A panel node already there is given the row
+ * only when own says it is this package's; a person's own node stays as it is. panel and waits: whether
+ * that node was added; changed: whether anything in the file changed.
  */
-export function editLayout(text: string, rowMod?: string): { ok: true; text: string; pointer?: string; panel: boolean } | { ok: false; reason: string } {
+export function editLayout(text: string, rowMod?: string, own = false):
+  { ok: true; text: string; pointer?: string; panel: boolean; waits: boolean; changed: boolean } | { ok: false; reason: string } {
   const parsed = parse(text);
   if ('reason' in parsed) return { ok: false, reason: parsed.reason };
   const rows: Node[] = [], stacks: Node[] = [];
@@ -221,22 +224,22 @@ export function editLayout(text: string, rowMod?: string): { ok: true; text: str
     pointer = row.id;
   }
   const target = rowMod ?? TABS_MOD;
-  let changed = false;
-  if (!panel) { stacks[0]!.children!.push(panelNode(target)); changed = true; }
-  else if (JSON.stringify(panel.content) !== JSON.stringify(panelNode(target).content)) { panel.content = panelNode(target).content!; changed = true; }
+  let changed = !!pointer, addedPanel = false, addedWaits = false;
+  if (!panel) { stacks[0]!.children!.push(panelNode(target)); changed = addedPanel = true; }
+  else if (own && JSON.stringify(panel.content) !== JSON.stringify(panelNode(target).content)) { panel.content = panelNode(target).content!; changed = true; }
   if (!waits) {
     walk(parsed.root, (node, parent, index) => { if (node === row && parent) parent.children!.splice(index + 1, 0, waitsNode(target)); });
     if (!has(format(parsed.root), isWaits)) return { ok: false, reason: 'the layout\'s tab row has no place beside it for the question count' };
-    changed = true;
+    changed = addedWaits = true;
   } else if (JSON.stringify(waits) !== JSON.stringify(waitsNode(target))) { Object.assign(waits, waitsNode(target)); changed = true; }
-  return { ok: true, text: format(parsed.root), ...(pointer ? { pointer } : {}), panel: changed };
+  return { ok: true, text: format(parsed.root), ...(pointer ? { pointer } : {}), panel: addedPanel, waits: addedWaits, changed };
 }
 
-/** Takes the Operator panel node and the counting block out of a layout; undefined when the file is not in Herdr's form. */
-function dropPanel(text: string): string | undefined {
+/** Takes the nodes test picks out of a layout; undefined when the file is not in Herdr's form. */
+function dropNodes(text: string, test: (node: Node) => boolean): string | undefined {
   const parsed = parse(text);
   if ('reason' in parsed) return undefined;
-  walk(parsed.root, node => { if (Array.isArray(node.children)) node.children = node.children.filter(child => !isPanel(child) && !isWaits(child)); });
+  walk(parsed.root, node => { if (Array.isArray(node.children)) node.children = node.children.filter(child => !test(child)); });
   return format(parsed.root);
 }
 
@@ -363,6 +366,7 @@ function readAny(home: string): Receipt | EarlierReceipt | undefined {
       !data.panels.every(name => typeof name === 'string' && NAME.test(name)) ||
       !data.pointers.every(p => typeof p?.layout === 'string' && NAME.test(p.layout) && typeof p.node === 'string' && NAME.test(p.node)) ||
       (data.layout !== undefined && (typeof data.layout !== 'string' || !NAME.test(data.layout))) ||
+      (data.waits !== undefined && (!Array.isArray(data.waits) || !data.waits.every(name => typeof name === 'string' && NAME.test(name)))) ||
       (data.lines !== undefined && (typeof data.lines.mod !== 'string' || !NAME.test(data.lines.mod) || typeof data.lines.text !== 'string' ||
         (data.lines.head !== undefined && typeof data.lines.head !== 'string'))) ||
       (data.tabs !== undefined && (typeof data.tabs.lines !== 'string' || typeof data.tabs.fixed !== 'string' || typeof data.tabs.files !== 'object' ||
@@ -377,7 +381,7 @@ function readReceipt(home: string): Receipt | undefined {
   return data?.schema === 2 ? data : undefined;
 }
 function writeReceipt(home: string, receipt: Receipt): void {
-  const empty = !receipt.copy && !receipt.tabs && !receipt.pointers.length && !receipt.panels.length && !receipt.lines && receipt.layout === undefined;
+  const empty = !receipt.copy && !receipt.tabs && !receipt.pointers.length && !receipt.panels.length && !receipt.waits?.length && !receipt.lines && receipt.layout === undefined;
   if (empty) rmSync(join(home, RECEIPT), { force: true });
   else writeAtomic(join(home, RECEIPT), JSON.stringify(receipt, null, 2) + '\n');
 }
@@ -538,6 +542,12 @@ function placedIn(home: string, receipt: Receipt): boolean {
     has(text, node => node.type === 'block' && node.content?.mod === mod) && has(text, isPanel);
 }
 
+/** Records the nodes an edit added to a layout, so uninstall takes out those and no other. */
+function record(receipt: Receipt, layout: string, edited: { panel: boolean; waits: boolean }): void {
+  if (edited.panel && !receipt.panels.includes(layout)) receipt.panels.push(layout);
+  if (edited.waits && !(receipt.waits ??= []).includes(layout)) receipt.waits.push(layout);
+}
+
 /**
  * Brings a placement of an earlier version up to this one in place: its lines in the tab row, the
  * panel node's target and the counting block. A step it cannot take safely leaves that part as it was
@@ -552,18 +562,18 @@ function upgradePlacement(home: string, receipt: Receipt, notes: string[]): void
   const lines = own ? receipt.tabs!.lines : receipt.lines!.text, head = own ? receipt.tabs!.head : receipt.lines!.head;
   const next = upgradeLines(code, lines, head);
   const path = layoutPath(home, receipt.layout), text = readText(path);
-  const edited = text === undefined ? undefined : editLayout(text, own ? undefined : mod);
+  const edited = text === undefined ? undefined : editLayout(text, own ? undefined : mod, receipt.layout === COPY_LAYOUT || receipt.panels.includes(receipt.layout));
   if (!next || !edited?.ok || edited.pointer) {
     notes.push('the buttons of an earlier version stay as they were, without the question count: their lines or layout were changed by hand');
     return;
   }
-  if (next.text === code && !edited.panel) return;
+  if (next.text === code && !edited.changed) return;
   if (own) receipt.tabs = { ...receipt.tabs!, lines: next.lines, head: next.head };
   else receipt.lines = { ...receipt.lines!, text: next.lines, head: next.head };
-  if (edited.panel && !receipt.panels.includes(receipt.layout)) receipt.panels.push(receipt.layout);
+  record(receipt, receipt.layout, edited);
   writeReceipt(home, receipt);
   if (next.text !== code) writeAtomic(codePath, next.text);
-  if (edited.panel) writeAtomic(path, edited.text);
+  if (edited.changed) writeAtomic(path, edited.text);
   notes.push('added the question count to the Operator button');
 }
 
@@ -587,13 +597,16 @@ function undo(home: string, receipt: Receipt, herdrApp: string, all: boolean, no
     manual: 'Nothing was removed. Take ' + what + ' out of ' + named(where) + ' by hand, then run this again.' } });
   let removed = false;
   // In this package's own copy of main, its panel node and its tab row are its own whatever the record says.
-  for (const layout of new Set([...receipt.panels, ...(receipt.copy && all ? [COPY_LAYOUT] : [])])) {
-    const path = layoutPath(home, layout), text = textOf(path);
-    if (!has(text, isPanel)) continue;
-    const next = dropPanel(text!);
-    if (next === undefined) return manual(layout, 'the "' + PANEL_ID + '" node');
-    writes.set(path, next);
-    removed = true;
+  const own = (list: string[] | undefined) => new Set([...(list ?? []), ...(receipt.copy && all ? [COPY_LAYOUT] : [])]);
+  for (const [layouts, test, id] of [[own(receipt.panels), isPanel, PANEL_ID], [own(receipt.waits), isWaits, WAITS_ID]] as const) {
+    for (const layout of layouts) {
+      const path = layoutPath(home, layout), text = textOf(path);
+      if (!has(text, test)) continue;
+      const next = dropNodes(text!, test);
+      if (next === undefined) return manual(layout, 'the "' + id + '" node');
+      writes.set(path, next);
+      removed = true;
+    }
   }
   if (receipt.lines) {
     const path = join(home, 'mods', receipt.lines.mod, 'main.js'), text = textOf(path);
@@ -741,12 +754,12 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
       receipt.copy = { base: sha(text) };
       made = true;
     }
-    const edited = editLayout(text);
+    const edited = editLayout(text, undefined, true);
     if (!edited.ok) return done('manual', edited.reason, { manual: manualStep(edited.reason + (made ? ' (this Herdr version is not supported for automatic placement)' : ' in the "' + COPY_TITLE + '" layout')) });
     const why = ensureTabs();
     if (why) return done('manual', why, { manual: manualStep(why) });
     if (edited.pointer && !receipt.pointers.some(p => p.layout === COPY_LAYOUT && p.node === edited.pointer)) receipt.pointers.push({ layout: COPY_LAYOUT, node: edited.pointer });
-    if (edited.panel && !receipt.panels.includes(COPY_LAYOUT)) receipt.panels.push(COPY_LAYOUT);
+    record(receipt, COPY_LAYOUT, edited);
     receipt.layout = COPY_LAYOUT;
     receipt.show = active === STOCK ? 'pending' : 'done';
     // The record goes first: an interrupted run leaves files the next run knows as this package's.
@@ -769,7 +782,8 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
   const path = layoutPath(home, active);
   const text = readText(path);
   if (text === undefined) return done('manual', 'the layout your window shows has no file', { manual: manualStep('the layout your window shows has no file in layouts/') });
-  let edited = editLayout(text);
+  const ownPanel = receipt.panels.includes(active);
+  let edited = editLayout(text, undefined, ownPanel);
   let foreign: { mod: string; text: string; head: string } | undefined;
   if (!edited.ok && edited.reason.includes('exactly one Herdr tab row')) {
     // No Herdr tab row: a copy of it another mod made may stand in its place.
@@ -785,14 +799,14 @@ export function placeButtons(home: string, herdrApp = 'herdr-app'): ButtonsResul
       const code = readText(join(home, 'mods', mod, 'main.js'))!;
       const inserted = insertLines(code);
       if (!inserted.ok) return done('manual', inserted.reason, { manual: manualStep(inserted.reason + ' in the tab row the layout your window shows uses') });
-      edited = editLayout(text, mod);
+      edited = editLayout(text, mod, ownPanel);
       if (edited.ok) { foreign = { mod, text: inserted.lines, head: inserted.head }; writes.set(join(home, 'mods', mod, 'main.js'), inserted.text); }
     }
   }
   if (!edited.ok) return done('manual', edited.reason, { manual: manualStep(edited.reason + ' in the layout your window shows') });
   if (!foreign) { const why = ensureTabs(); if (why) return done('manual', why, { manual: manualStep(why) }); }
   if (edited.pointer) receipt.pointers.push({ layout: active, node: edited.pointer });
-  if (edited.panel) receipt.panels.push(active);
+  record(receipt, active, edited);
   if (foreign) receipt.lines = foreign;
   receipt.layout = active;
   receipt.show = 'done';
