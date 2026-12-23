@@ -32,8 +32,8 @@ The runtime does these for any project:
   the queue, goes to the monitor: a session that looks into it, when the project has a root session.
   An interactive session that sits idle without a result gets a reminder.
 - **Provider usage limits.** When Claude or Codex reports that its usage limit is reached, the task
-  waits for the reset and then goes on, without spending a retry. A Codex operation can fall back to
-  Claude.
+  waits for the reset and then goes on, without spending a retry. With `fallback` set, an operation
+  runs on the other engine, Claude or Codex, instead of waiting.
 - **Several hosts.** One project can use slots on several machines; they share the project's state.
 - **Questions in one place.** Every question that waits is listed by `operator status`, in the
   Operator panel, and in the root session: the Claude session where you talk to the project.
