@@ -346,8 +346,8 @@ it is. A project on one host names no host and no `primary` at all: the host it 
 - `validate` checks only this host's workspaces.
 
 Every host's daemon reads the manifest and the operations' scripts from its own checkout, so a
-change that lands on the forge reaches a worker host only when its checkout is pulled; a discovery
-that pulls runs on the primary alone. `control: { update: 'git pull --ff-only', every: 5m }` has each
+change that lands on the forge reaches a worker host only when its checkout is pulled; discovery
+runs on the primary, so a discovery that pulls updates the primary's checkout alone. `control: { update: 'git pull --ff-only', every: 5m }` has each
 daemon run that command in the manifest's directory on its own host and restart itself when the
 manifest it pulled changed and validates; a failing command, or a manifest that does not validate,
 is an ERROR on each run and the daemon keeps the manifest it runs on
