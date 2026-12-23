@@ -1,0 +1,125 @@
+import { after, test } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { existsSync } from 'node:fs';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { requestPause } from './pause.ts';
+import { createTestProject, type TestProject } from './test-support/project.ts';
+
+const projects: TestProject[] = [];
+after(async () => { for (const p of projects) await p.cleanup(); });
+
+async function project(update: string, extra = ''): Promise<TestProject> {
+  const created = await createTestProject({ topLevel: `control: { update: ${JSON.stringify(update)}, every: 1s${extra} }` });
+  projects.push(created);
+  return created;
+}
+
+function linesMatching(p: TestProject, pattern: RegExp): string[] {
+  return p.lines.filter((line) => pattern.test(line));
+}
+
+/** One tick at `offsetMs` after now, then waits for the update it started. */
+async function tickAndSettle(daemon: ReturnType<TestProject['daemon']>, offsetMs = 0): Promise<void> {
+  await daemon.tick(new Date(Date.now() + offsetMs));
+  await daemon.controlIdle();
+}
+
+test('a changed manifest that validates stops the daemon so its service manager restarts it', async () => {
+  const p = await project("printf '# pulled\\n' >> operator.yaml");
+  const daemon = p.daemon();
+  const running = daemon.run();
+  const stopped = await Promise.race([running.then(() => true), new Promise<false>((resolve) => { setTimeout(() => resolve(false), 15_000); })]);
+  assert.equal(stopped, true, p.lines.join('\n'));
+  assert.equal(daemon.restartRequested, true);
+  assert.equal(linesMatching(p, /INFO {2}the manifest changed; the daemon restarts to load it/).length, 1);
+  assert.match(await readFile(join(p.root, 'operator.yaml'), 'utf8'), /# pulled\n$/);
+});
+
+test('an update that leaves the manifest as it was keeps the daemon running', async () => {
+  const p = await project('echo ran >> control-runs');
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await tickAndSettle(daemon);
+  await tickAndSettle(daemon, 2_000);
+  assert.equal(daemon.restartRequested, false);
+  assert.equal((await readFile(join(p.root, 'control-runs'), 'utf8')).trim().split('\n').length, 2);
+  assert.deepEqual(linesMatching(p, /ERROR|WARN {2}the control/), []);
+});
+
+test('a changed manifest that does not validate is an error once, and a later valid one restarts the daemon', async () => {
+  const p = await project("if [ -e break ]; then grep -q '^bogus:' operator.yaml || printf 'bogus: 1\\n' >> operator.yaml; fi");
+  await writeFile(join(p.root, 'break'), '');
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await tickAndSettle(daemon);
+  await tickAndSettle(daemon, 2_000);
+  const errors = linesMatching(p, /ERROR the manifest changed but does not validate/);
+  assert.equal(errors.length, 1, p.lines.join('\n'));
+  assert.match(errors[0] ?? '', /manifest\.bogus: unknown field/);
+  assert.equal(daemon.restartRequested, false);
+  await rm(join(p.root, 'break'));
+  const path = join(p.root, 'operator.yaml');
+  await writeFile(path, (await readFile(path, 'utf8')).replace('bogus: 1\n', '# fixed\n'));
+  await tickAndSettle(daemon, 4_000);
+  assert.equal(daemon.restartRequested, true);
+});
+
+test('a failing update is an error once, a warning while it fails the same way, and its recovery is logged', async () => {
+  const p = await project("if [ -e fail ]; then echo \"cannot fast-forward $(date +%s%N)\" >&2; exit 3; fi");
+  await writeFile(join(p.root, 'fail'), '');
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await tickAndSettle(daemon);
+  await tickAndSettle(daemon, 2_000);
+  const errors = linesMatching(p, /ERROR the control update failed; the daemon keeps running on the manifest it loaded/);
+  assert.equal(errors.length, 1, p.lines.join('\n'));
+  assert.match(errors[0] ?? '', /error="?exit 3/);
+  assert.match(errors[0] ?? '', /cannot fast-forward/);
+  assert.equal(linesMatching(p, /WARN {2}the control update failed again the same way/).length, 1, 'other output with the same exit is the same failure');
+  await rm(join(p.root, 'fail'));
+  await tickAndSettle(daemon, 4_000);
+  assert.equal(linesMatching(p, /INFO {2}the control update succeeds again/).length, 1);
+  assert.equal(daemon.restartRequested, false);
+});
+
+test('an update that runs past its timeout is ended and reported', async () => {
+  const p = await project('sleep 30', ', timeout: 300ms');
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  const started = Date.now();
+  await tickAndSettle(daemon);
+  assert.ok(Date.now() - started < 10_000);
+  assert.match(linesMatching(p, /ERROR the control update failed/)[0] ?? '', /ran past its timeout of 300ms/);
+});
+
+test('a credential in the output of a failed update is not logged', async () => {
+  const p = await project('cat remote-error >&2; exit 128');
+  await writeFile(join(p.root, 'remote-error'), 'fatal: unable to access https://user:s3cr3t-value@forge.example/repo.git\n');
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await tickAndSettle(daemon);
+  const [line] = linesMatching(p, /ERROR the control update failed/);
+  assert.match(line ?? '', /unable to access/);
+  assert.doesNotMatch(line ?? '', /s3cr3t-value/);
+});
+
+test('one update runs at a time, none while paused, and none in a dry run', async () => {
+  const p = await project('echo ran >> control-runs; sleep 1');
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await daemon.tick(new Date());
+  await daemon.tick(new Date(Date.now() + 1_500));
+  await daemon.controlIdle();
+  assert.equal((await readFile(join(p.root, 'control-runs'), 'utf8')).trim().split('\n').length, 1);
+
+  await requestPause(daemon.backend.docs, 'tester');
+  await tickAndSettle(daemon, 5_000);
+  assert.equal((await readFile(join(p.root, 'control-runs'), 'utf8')).trim().split('\n').length, 1);
+
+  const dry = await project('echo ran >> control-runs');
+  const dryDaemon = dry.daemon({ dryRun: true });
+  await dryDaemon.acquireLeader();
+  await tickAndSettle(dryDaemon);
+  assert.equal(existsSync(join(dry.root, 'control-runs')), false);
+});
