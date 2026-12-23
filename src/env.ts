@@ -2,14 +2,14 @@ import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { OperatorError } from './errors.ts';
 
+/** The variables an env file put into this process, which a fresh start would not inherit. */
+const fromFile = new Set<string>();
+
 /**
  * Loads variables from an env file without overriding what the process already has. With `keys`,
  * only those variables are taken, so a shared project env file does not leak into every run, and a
  * missing file is fine once the environment already holds every one of them (CI, a container).
  */
-/** The variables an env file put into this process, which a fresh start would not inherit. */
-const fromFile = new Set<string>();
-
 export function loadEnvFile(path: string, keys?: readonly string[]): string[] {
   let text: string;
   try {

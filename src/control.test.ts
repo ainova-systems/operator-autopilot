@@ -2,12 +2,13 @@ import { after, test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { existsSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ErrorTally } from './health.ts';
 import { clearPause, requestPause } from './pause.ts';
 import { processIdentity } from './runfiles.ts';
 import { loadEnvFile } from './env.ts';
+import { RESTART_SPACING_MS } from './control.ts';
 import { createTestProject, type TestProject } from './test-support/project.ts';
 
 const projects: TestProject[] = [];
@@ -40,6 +41,9 @@ test('a changed manifest that validates stops the daemon so its service manager 
     assert.equal(linesMatching(p, /INFO {2}the manifest changed; the daemon restarts to load it/).length, 1);
     assert.ok(p.lines.some((line) => line.includes('daemon stopped')), 'the daemon released its lease and stopped');
     assert.match(await readFile(join(p.root, 'operator.yaml'), 'utf8'), /# pulled\n$/);
+    // The restart is recorded before the daemon returns, so the next one is spaced from it.
+    const record = JSON.parse(await readFile(join(p.manifest.runtime.stateDir, 'control-restart.json'), 'utf8')) as { at: string };
+    assert.ok(Date.now() - Date.parse(record.at) < 60_000);
   } finally {
     daemon.stop();
     await running;
@@ -137,8 +141,6 @@ test('one update runs at a time, none while paused, and none in a dry run', asyn
   assert.equal(existsSync(join(dry.root, 'control-runs')), false);
 });
 
-/** The spacing between two restarts for a changed manifest (control.ts RESTART_SPACING_MS). */
-const RESTART_SPACING_MS = 10 * 60_000;
 const CHANGE = "grep -q '^# pulled' operator.yaml || printf '# pulled\\n' >> operator.yaml";
 
 test('a changed manifest the daemon could not start on is an error, never a restart', async () => {
@@ -160,8 +162,6 @@ test('a pause asked for while the update runs holds the restart until the pause 
   await daemon.controlIdle();
   assert.equal(daemon.restartRequested, false);
   assert.equal(linesMatching(p, /restarts to load it once the host is no longer paused/).length, 1);
-  await tickAndSettle(daemon, 100);
-  assert.equal(daemon.restartRequested, false);
   await clearPause(daemon.backend.docs);
   await tickAndSettle(daemon, 200);
   assert.equal(daemon.restartRequested, true);
@@ -329,4 +329,53 @@ test('no update runs while the main checkout is off its base', async () => {
   git('switch', '--quiet', 'main');
   await tickAndSettle(daemon, 2_000);
   assert.equal(existsSync(join(p.root, 'control-runs')), true);
+});
+
+test('the running update is recorded with its start for the next daemon, and its output is the account\'s alone', async () => {
+  const p = await project('sleep 0.5; cat "$OPERATOR_TEST_STATE/control-update.pid" > seen-pid');
+  process.env['OPERATOR_TEST_STATE'] = p.manifest.runtime.stateDir;
+  try {
+    const daemon = p.daemon();
+    await daemon.acquireLeader();
+    await tickAndSettle(daemon);
+    const seen = JSON.parse(await readFile(join(p.root, 'seen-pid'), 'utf8')) as { pid: number; startedAt: string; identity?: unknown };
+    assert.ok(seen.pid > 1);
+    assert.ok(Date.now() - Date.parse(seen.startedAt) < 30_000);
+    if (process.platform === 'linux') assert.ok(seen.identity);
+    assert.equal(existsSync(join(p.manifest.runtime.stateDir, 'control-update.pid')), false);
+    assert.equal((await stat(join(p.manifest.runtime.stateDir, 'control-update.log'))).mode & 0o777, 0o600);
+  } finally {
+    delete process.env['OPERATOR_TEST_STATE'];
+  }
+});
+
+test('a left update whose start the clock now puts in the future is still waited for', async () => {
+  const p = await project('echo ran >> control-runs');
+  const left = leftCommand(5);
+  try {
+    await writeLeft(p, { pid: left.pid, startedAt: new Date(Date.now() + 3_600_000).toISOString(), identity: processIdentity(left.pid!) });
+    const daemon = p.daemon();
+    await daemon.acquireLeader();
+    await tickAndSettle(daemon);
+    assert.equal(existsSync(join(p.root, 'control-runs')), false);
+  } finally {
+    left.kill('SIGKILL');
+  }
+});
+
+test('a restart that waited is checked again: an env file gone meanwhile keeps the daemon on the manifest it runs', async () => {
+  const key = 'OPERATOR_TEST_KEY_IN_PRESENT_ENV';
+  const p = await project(`sleep 0.4; grep -q '^envFile:' operator.yaml || printf 'envFile: present.env\\nenvKeys: [${key}]\\n' >> operator.yaml`);
+  await writeFile(join(p.root, 'present.env'), `${key}=1\n`);
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await daemon.tick(new Date());
+  await requestPause(daemon.backend.docs, 'tester');
+  await daemon.controlIdle();
+  assert.equal(daemon.restartRequested, false);
+  await rm(join(p.root, 'present.env'));
+  await clearPause(daemon.backend.docs);
+  await tickAndSettle(daemon, 200);
+  assert.equal(daemon.restartRequested, false);
+  assert.match(linesMatching(p, /ERROR the manifest changed but the daemon could not start on it/)[0] ?? '', /cannot read env file .*present\.env/);
 });

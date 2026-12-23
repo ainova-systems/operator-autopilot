@@ -40,7 +40,7 @@ async function readState<T>(path: string): Promise<T | undefined> {
   try { return await readJsonFile<T>(path); } catch { return undefined; }
 }
 
-export interface CommandOutcome { code: number | null; signal: NodeJS.Signals | null; timedOut: boolean; output: string; error?: string }
+export interface CommandOutcome { code: number | null; signal: NodeJS.Signals | null; timedOut: boolean; output: string; error?: string; unguarded?: string }
 export type RunShell = (command: string, cwd: string, timeoutMs: number, outputPath: string) => Promise<CommandOutcome>;
 
 async function readTail(path: string): Promise<string> {
@@ -73,7 +73,8 @@ export const runShell: RunShell = async (command, cwd, timeoutMs, outputPath) =>
       child.unref();
       // Its start time too, so a later daemon never takes a process that reused the id for this command.
       const record: LeftCommand | undefined = child.pid === undefined ? undefined : { pid: child.pid, startedAt: new Date().toISOString(), ...(processIdentity(child.pid) ? { identity: processIdentity(child.pid)! } : {}) };
-      const written = record ? writeJsonAtomic(pidPath, record, 0o600).catch(() => undefined) : Promise.resolve();
+      let unguarded: string | undefined;
+      const written = record ? writeJsonAtomic(pidPath, record, 0o600).catch((error: unknown) => { unguarded = errorText(error); }) : Promise.resolve();
       const timer = setTimeout(() => {
         timedOut = true;
         try { if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
@@ -81,8 +82,9 @@ export const runShell: RunShell = async (command, cwd, timeoutMs, outputPath) =>
       timer.unref();
       const finish = (outcome: Omit<CommandOutcome, 'output'>): void => {
         clearTimeout(timer);
-        void written.then(() => rm(pidPath, { force: true })).catch(() => undefined);
-        readTail(outputPath).then((output) => resolve({ ...outcome, output }), () => resolve({ ...outcome, output: '' }));
+        const removed = written.then(() => rm(pidPath, { force: true })).catch(() => undefined);
+        const read = readTail(outputPath).catch(() => '');
+        void Promise.all([read, removed]).then(([output]) => resolve({ ...outcome, output, ...(unguarded ? { unguarded } : {}) }));
       };
       child.on('error', (error) => finish({ code: null, signal: null, timedOut, error: errorText(error) }));
       child.on('exit', (code, signal) => finish({ code, signal, timedOut }));
@@ -134,8 +136,8 @@ export class ControlUpdater {
   private readonly run: RunShell;
   private readonly check: (next: Manifest) => Promise<string[]>;
   private readonly canRestart: () => Promise<boolean>;
-  /** The digest of a changed manifest that passed every check and waits for the moment the daemon may restart. */
-  private pending: string | undefined;
+  /** A changed manifest that passed every check and waits for the moment the daemon may restart. */
+  private pending: { digest: string; manifest: Manifest } | undefined;
   private stopped = false;
   /** What a waiting restart last logged, so each reason to wait is logged once. */
   private waitLogged: string | undefined;
@@ -199,6 +201,7 @@ export class ControlUpdater {
     if (await this.leftRunning(control.timeoutMs)) return;
     const startedAt = Date.now();
     const outcome = await this.run(control.update, this.manifest.root, control.timeoutMs, join(this.manifest.runtime.stateDir, OUTPUT_FILE));
+    if (outcome.unguarded !== undefined) this.log.warn('could not record the running control update; a daemon started meanwhile would not wait for it', { error: outcome.unguarded });
     const failed = failureOf(outcome, control.timeoutMs);
     if (failed !== undefined) {
       this.log.error('the control update failed; the daemon keeps running on the manifest it loaded', { command: control.update, error: failed, output: tail(outcome.output) });
@@ -210,6 +213,7 @@ export class ControlUpdater {
       this.failing = false;
     }
     this.pending = undefined;
+    this.waitLogged = undefined;
     let text: string;
     try { text = await readFile(this.manifest.path, 'utf8'); } catch (error) {
       this.log.warn('could not read the manifest after the control update; the daemon keeps running on the one it loaded', { manifest: this.manifest.path, error: errorText(error) });
@@ -233,31 +237,42 @@ export class ControlUpdater {
       this.log.error('the manifest changed but the daemon could not start on it; it keeps running on the one it loaded and restarts once one it can start on lands', { manifest: this.manifest.path, error: problems.join('; ') });
       return;
     }
-    this.pending = digest;
+    this.pending = { digest, manifest: next };
     // The tick's clock moved on while the command ran.
-    await this.tryRestart(now + (Date.now() - startedAt));
+    await this.tryRestart(now + (Date.now() - startedAt), true);
   }
 
   /** Whether the command an earlier daemon's update left is still running; it is killed past its timeout. */
   private async leftRunning(timeoutMs: number): Promise<boolean> {
     const path = join(this.manifest.runtime.stateDir, PID_FILE);
     const left = await readState<LeftCommand>(path);
-    if (!left || typeof left.pid !== 'number') return false;
+    // Never 0 or 1: as a group, -1 would signal every process this account may reach.
+    if (!left || !Number.isInteger(left.pid) || left.pid <= 1) return false;
     const alive = left.identity ? await sameProcess(left.pid, left.identity) : processAlive(left.pid);
-    const age = Date.now() - Date.parse(left.startedAt);
-    if (!alive || !(age >= 0)) return false;
+    if (!alive) return false;
+    // A clock set back puts the start in the future: the command is young, not gone.
+    const started = Date.parse(left.startedAt);
+    const age = Number.isFinite(started) ? Math.max(0, Date.now() - started) : Number.POSITIVE_INFINITY;
     if (age <= timeoutMs) {
       this.log.info('an earlier control update still runs; this one waits for its next interval', { pid: left.pid });
       return true;
     }
     // Only a process known to be that command is ended; without its start time, it is left alone.
     if (!left.identity) return false;
-    try { process.kill(-left.pid, 'SIGKILL'); } catch { /* already gone */ }
+    let refused: string | undefined;
+    try { process.kill(-left.pid, 'SIGKILL'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') refused = errorText(error); }
+    await new Promise((resolve) => { setTimeout(resolve, 200).unref(); });
+    if (refused !== undefined || await sameProcess(left.pid, left.identity)) {
+      // An ERROR each interval, so a leftover that cannot be ended reaches the monitor through the host's health.
+      this.log.error('an earlier control update runs past its timeout and could not be ended; no update runs beside it', { pid: left.pid, startedAt: left.startedAt, ...(refused ? { error: refused } : {}) });
+      return true;
+    }
     this.log.warn('an earlier control update ran past its timeout after its daemon stopped; it was ended', { pid: left.pid, startedAt: left.startedAt });
     return true;
   }
 
-  private async tryRestart(now: number): Promise<void> {
+  /** `checked` when the checks just ran for this manifest, so they are not run twice in a row. */
+  private async tryRestart(now: number, checked = false): Promise<void> {
     if (this.stopped || this.restarting) return;
     if (!(await this.canRestart())) return this.waiting('paused', 'the manifest changed; the daemon restarts to load it once the host is no longer paused or held off its base');
     const path = join(this.manifest.runtime.stateDir, RESTART_FILE);
@@ -269,7 +284,15 @@ export class ControlUpdater {
     // The manifest the checks passed is the one the daemon would load; a change since is judged first.
     let current: string | undefined;
     try { current = manifestDigest(await readFile(this.manifest.path, 'utf8')); } catch { current = undefined; }
-    if (current !== this.pending) { this.pending = undefined; return; }
+    const pending = this.pending;
+    if (!pending || current !== pending.digest) { this.pending = undefined; return; }
+    // The env file and the backend may have changed while the restart waited: checked once more.
+    const problems = checked ? [] : await this.check(pending.manifest);
+    if (problems.length > 0) {
+      this.pending = undefined;
+      this.log.error('the manifest changed but the daemon could not start on it; it keeps running on the one it loaded and restarts once one it can start on lands', { manifest: this.manifest.path, error: problems.join('; ') });
+      return;
+    }
     if (this.stopped || !this.restart()) return;
     this.restarting = true;
     this.pending = undefined;
