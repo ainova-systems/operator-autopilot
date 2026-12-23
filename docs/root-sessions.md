@@ -116,8 +116,9 @@ A project may add a session later - a separate quality reviewer, for example - w
   out by that host's own daemon: `operator pause --host <h>`, `operator resume --host <h>`,
   `operator cooldown clear <provider> --host <h>`, `operator event <name> --host <h>`, and the two
   orders: `operator order <h> update` runs that host's `control` update at once, paused or not
-  (refused while its checkout is held off the base), and `operator order <h> restart` restarts its
-  daemon as a changed manifest does. A daemon reads its orders every 30 seconds, logs each with who
+  (refused while its checkout is held off the base; a manifest it changes restarts the daemon only
+  once the host may restart, as the timed update does), and `operator order <h> restart` restarts its
+  daemon as a changed manifest does, refused while the manifest on disk is one it could not start on. A daemon reads its orders every 30 seconds, logs each with who
   asked, and records it done or failed with what happened; `operator orders` lists them for a week.
   An order names its action and nothing else, and a daemon refuses any action it does not know.
   Nothing runs a command typed on one host on another: whoever can write the project's state can

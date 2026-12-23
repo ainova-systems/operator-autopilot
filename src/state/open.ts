@@ -7,6 +7,8 @@ import type { Capabilities, StateBackend } from './types.ts';
 export interface OpenOptions {
   /** Overrides the manifest provider, e.g. a dry run that must not write live state. */
   fileStateDir?: string;
+  /** Where the credentials are read; the process's environment when absent. */
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface StateProblem { code: 'FILE_STATE_SEVERAL_HOSTS'; message: string }
@@ -26,7 +28,7 @@ export function openState(manifest: Manifest, options: OpenOptions = {}): StateB
     if (problem) throw new OperatorError(problem.code, problem.message);
     return createFileBackend(manifest.state.dir ?? `${manifest.runtime.stateDir}/file-state`, manifest.state.namespace);
   }
-  const apiKey = process.env['AINOFLOW_API_KEY'];
+  const apiKey = (options.env ?? process.env)['AINOFLOW_API_KEY'];
   if (!apiKey) throw new OperatorError('AINOFLOW_KEY_MISSING', 'AINOFLOW_API_KEY is not set (environment, or the manifest envFile)');
   return createAinoflowBackend({ apiKey, namespace: manifest.state.namespace, baseUrl: manifest.state.baseUrl });
 }

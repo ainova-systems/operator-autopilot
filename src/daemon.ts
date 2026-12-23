@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, open, readdir, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { collectRun, readExit } from './collect.ts';
@@ -21,7 +21,7 @@ import { jobTitle, openHerdrTab, prepareRun, runDirFor, startHeadless, startInHe
 import { END_MS, EndingLocks, endOwnedLock, RETAKE_WITHIN_MS, retakeLock } from './locks.ts';
 import { errorText, type Logger } from './log.ts';
 import { hostname } from 'node:os';
-import { declaredHosts, isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manifest, type OperationSpec, type WorkspaceMember } from './manifest.ts';
+import { declaredHosts, isLocal, ManifestError, namesHosts, parseManifest, ROOT_WORKFLOW, thisHost, type Manifest, type OperationSpec, type WorkspaceMember } from './manifest.ts';
 import { lastAssistantMessage } from './activity.ts';
 import { droppedDetail, keyOf, NOTE_LIMITS, NOTE_PENDING_MS, noteLine, NoteStore, parseNotes, type NoteRecord } from './notes.ts';
 import { claudeSessionPath } from './claude-session.ts';
@@ -33,6 +33,8 @@ import { Pools } from './pools.ts';
 import { addHoldPin, endSubjectHolds, hasHoldPool, heldMember, inHoldPool, inputHolds, readSlotPins, recordAdoption, recordHold, SLOT_HOLDS_COLLECTION, slotHoldKey, transferHold, type SlotPins, type SubjectHold } from './slot-holds.ts';
 import { ageMs, processAlive, processIdentity, sameProcess, readJsonFile, runPath, writeJsonAtomic, type CommandInfo, type ExitInfo, type WrapperInfo } from './runfiles.ts';
 import type { Acquired, StateBackend } from './state/types.ts';
+import { capabilityProblems, fileStateProblem, openState } from './state/open.ts';
+import { startEnvironment } from './env.ts';
 import { dueFirings } from './triggers.ts';
 import { WaitStore } from './waits.ts';
 
@@ -253,7 +255,15 @@ export class Daemon {
     this.notes = new NoteStore(this.backend.docs, this.manifest.runtime.retentionMs);
     this.pools = new Pools(this.manifest, this.backend, this.log, { notify: async (title, body) => { await this.alert(stableId('l', title, body), title, body); }, stopping: () => this.stopped, host: this.host });
     this.control = this.manifest.control && !this.dryRun
-      ? new ControlUpdater({ manifest: this.manifest, log: this.log, restart: () => { this.restartRequested = true; this.stop(); } })
+      ? new ControlUpdater({
+        manifest: this.manifest,
+        log: this.log,
+        // A stop that came first stays a stop: it exits 0, not with the restart status.
+        restart: () => { if (this.stopped) return false; this.restartRequested = true; this.stop(); return true; },
+        check: (next) => this.startProblems(next),
+        // Read from the state, not this daemon's last poll: a pause asked for while the update ran holds the restart.
+        canRestart: async () => !this.stopped && this.held === undefined && !(await readPause(this.backend.docs, this.hostScope)),
+      })
       : undefined;
   }
 
@@ -314,12 +324,44 @@ export class Daemon {
     } finally {
       clearInterval(renewal);
       await this.releaseLeader();
+      // What the control update still writes - the record of a restart it asked for - lands before the exit.
+      await this.control?.settle();
       this.log.info('daemon stopped', { project: this.manifest.project });
     }
   }
 
   stop(): void {
     this.stopped = true;
+    this.control?.stop();
+  }
+
+  /** What `startProblems` finds for the manifest file as it is on disk now, a file that does not parse included. */
+  private async diskManifestProblems(): Promise<string[]> {
+    let next: Manifest;
+    try {
+      next = parseManifest(await readFile(this.manifest.path, 'utf8'), this.manifest.path).manifest;
+    } catch (error) {
+      return [error instanceof ManifestError ? error.problems.join('; ') : errorText(error)];
+    }
+    return this.startProblems(next);
+  }
+
+  /**
+   * What `operator run` would refuse at its start with `next`: an env file it cannot read, a state the
+   * manifest cannot run on, a backend it cannot open or that lacks what the manifest needs. The backend
+   * is the one a fresh start would open, from the environment it would start with - not this daemon's,
+   * which still holds what its own env file gave it - and a failure to reach it is a problem too, so a
+   * restart never lands on what was not checked.
+   */
+  private async startProblems(next: Manifest): Promise<string[]> {
+    const start = startEnvironment(next.envFile, next.envKeys);
+    const file = fileStateProblem(next);
+    if (start.problem || file) return [...(start.problem ? [start.problem] : []), ...(file ? [file.message] : [])];
+    try {
+      return capabilityProblems(next, await openState(next, { env: start.env }).capabilities());
+    } catch (error) {
+      return [`its state could not be checked: ${errorText(error)}`];
+    }
   }
 
   /** One attempt at the leader lease, serialised against other daemons on this host. */
@@ -653,6 +695,18 @@ export class Daemon {
     }
     this.log.info('carrying out an order', { order: order.id, action: order.action, by: order.by });
     if (order.action === 'restart') {
+      // The service starts again on the manifest on disk: a restart into one it cannot start on would loop.
+      const problems = await this.diskManifestProblems();
+      // A stop that came while the manifest was checked stays a stop.
+      if (this.stopped) {
+        await settleOrder(docs, order, 'failed', 'the daemon is stopping; it was not restarted');
+        return;
+      }
+      if (problems.length > 0) {
+        await settleOrder(docs, order, 'failed', `refused: the daemon could not start on the manifest on disk (${problems.join('; ')}); it keeps running on the one it loaded`);
+        this.log.warn('refused a restart order: the daemon could not start on the manifest on disk', { order: order.id, by: order.by, error: problems.join('; ') });
+        return;
+      }
       await settleOrder(docs, order, 'done', 'the daemon stopped for its service manager to start it again; running jobs are picked up again');
       this.restartRequested = true;
       this.stop();
