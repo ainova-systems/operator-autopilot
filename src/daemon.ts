@@ -51,6 +51,8 @@ export interface DaemonOptions {
 interface LeaderFile { token: string; pid: number; host: string; acquiredAt: string; lapsesAt?: string }
 
 const HEARTBEAT_STALE_MS = 30_000;
+/** How long a live session stopped for a long usage-limit wait has to exit before it is killed. */
+const LEAVE_GRACE_MS = 30_000;
 const START_GRACE_MS = 60_000;
 /**
  * How long another host's run lease may be missing before its run reads as expired: a host taking
@@ -151,6 +153,8 @@ export class Daemon {
   private leader: { token: string; renewedAt: number } | undefined;
   // Run leases this daemon ended by token, until they lapse.
   private readonly endingLeases = new EndingLocks();
+  /** Live sessions stopped so their task can move to the other engine, by job id: when the stop was sent. */
+  private readonly leaving = new Map<string, number>();
   /** Jobs of other hosts whose run lease was found missing, and when, so a brief gap is waited out. */
   private readonly missingLeases = new Map<string, number>();
   private renewing: Promise<void> | undefined;
@@ -969,7 +973,8 @@ export class Daemon {
     return workflow?.enabled ? workflow.operations.get(job.operation) : undefined;
   }
 
-  private async dispatch(job: JobRecord, now: Date): Promise<void> {
+  private async dispatch(queuedJob: JobRecord, now: Date): Promise<void> {
+    let job = queuedJob;
     if (job.notBefore && Date.parse(job.notBefore) > now.getTime()) return;
     if ((this.deferred.get(job.id) ?? 0) > now.getTime()) return;
     let op = this.operation(job);
@@ -1014,16 +1019,54 @@ export class Daemon {
         if (!alternate) { provider = op.fallback; cooldown = undefined; }
         else if (Date.parse(alternate.until) < Date.parse(cooldown.until)) cooldown = alternate;
       }
+      // A pinned task waits for its own provider only while that wait is short: once its provider's reset
+      // lies more than runtime.pinnedWait past the moment the operation's other engine is free, it moves
+      // there without the conversation it was pinned to. A task any host may run moves only when its
+      // provider is that far off on every host: another host's accounts may still continue it. A
+      // `fallback: claude` task is pinned only by a Codex run its tab still runs, and is left alone.
+      let wakeAt: number | undefined;
+      const other = pinned && op.fallback && op.fallback !== 'claude'
+        ? (pinned === op.engine ? op.fallback : pinned === op.fallback ? op.engine : undefined)
+        : undefined;
+      if (cooldown && pinned && other) {
+        const alternate = await coolingProvider(this.backend.docs, other, now.getTime(), this.hostScope);
+        const freeAt = alternate ? Date.parse(alternate.until) : now.getTime();
+        const beyond = freeAt + this.manifest.runtime.pinnedWaitMs;
+        if (Date.parse(cooldown.until) > beyond && (placement !== 'any' || await this.coolsEverywhere(pinned, beyond, now))) {
+          if (alternate) wakeAt = freeAt;
+          else {
+            const from = pinned;
+            // Its Codex thread is part of that conversation whichever way the task moves: a Codex run of a
+            // per-subject operation resumes it (codexFallback gives a per-subject tab a per-subject thread).
+            await this.backend.docs.delete('threads', this.threadKey(job));
+            const moved = await this.jobs.update(job.id, (current) => {
+              if (current.status !== 'queued' || current.attempt !== job.attempt) return undefined;
+              // Recorded, so a start that waits for its workspace or tab is not moved again on every pass.
+              current.provider = other;
+              delete current.codexThreadId;
+              delete current.claudeSessionId;
+              addHistory(current, 'provider switched', `${from} usage limit until ${cooldown!.until}; starts afresh on ${other}`);
+              return current;
+            });
+            if (!moved) return;
+            job = moved;
+            this.log.info('a started task leaves its provider for a long usage-limit wait and starts afresh on the other engine', { job: job.id, operation: job.operation, subject: job.subject, from, to: other, until: cooldown.until });
+            provider = other;
+            cooldown = undefined;
+          }
+        }
+      }
       if (cooldown && placement === 'any') {
         // Another host's accounts may be free: this host only stops trying until its own reset.
-        this.deferred.set(job.id, Date.parse(cooldown.until));
+        this.deferred.set(job.id, Math.min(wakeAt ?? Infinity, Date.parse(cooldown.until)));
         this.log.debug('job waits for this host\'s provider quota', { job: job.id, provider, until: cooldown.until });
         return;
       }
       if (cooldown) {
         await this.jobs.update(job.id, (current) => {
           if (current.status !== 'queued') return undefined;
-          current.notBefore = cooldown.until;
+          // A pinned task that may move once the other engine is free is decided again at that moment.
+          current.notBefore = wakeAt !== undefined && wakeAt < Date.parse(cooldown.until) ? new Date(wakeAt).toISOString() : cooldown.until;
           current.waitingFor = `${pinned ?? 'available provider'} usage limit until ${cooldown.until}`;
           current.quotaWait = cooldown;
           if (pinned) current.provider = pinned;
@@ -1617,6 +1660,7 @@ export class Daemon {
     const starting = now.getTime() - Date.parse(run.startedAt) < START_GRACE_MS;
     const beating = heartbeatAge === undefined ? starting : heartbeatAge < HEARTBEAT_STALE_MS;
     if (wrapper && processAlive(wrapper.pid) && beating) {
+      await this.leaveLongLiveWait(job, run, now);
       const waiting = await this.observeQuota(job, run, now);
       const observed = { ...job };
       if (waiting) observed.quotaWait = waiting; else delete observed.quotaWait;
@@ -1747,6 +1791,47 @@ export class Daemon {
       `${detail ? `it asks: ${detail}; ` : ''}its session waits in pane ${paneId}${job.member ? ` (${job.member})` : ''}; answer it there - the runtime never answers a prompt`);
   }
 
+  /** Whether `provider` cools down past `beyond` on every other host this manifest names. */
+  private async coolsEverywhere(provider: Provider, beyond: number, now: Date): Promise<boolean> {
+    for (const host of declaredHosts(this.manifest)) {
+      if (host === this.host) continue;
+      const cooling = await coolingProvider(this.backend.docs, provider, now.getTime(), host);
+      if (!cooling || Date.parse(cooling.until) <= beyond) return false;
+    }
+    return true;
+  }
+
+  /**
+   * A live session waiting for a usage-limit reset further away than runtime.pinnedWait, while its
+   * operation's other engine is free, is stopped. Its run then ends the usual way, with its quota
+   * evidence: the task is requeued without spending a retry and its next start moves it to the other
+   * engine (requeueQuota, dispatch), and only then are its workspace and tab given back. A session that
+   * ignores the stop is killed after a grace period. What it left in the workspace stays for that run.
+   */
+  private async leaveLongLiveWait(job: JobRecord, run: JobRun, now: Date): Promise<void> {
+    if (!job.quotaWait) return;
+    const op = this.operation(job);
+    const provider = job.provider ?? op?.engine;
+    const other: Provider | undefined = op?.fallback && op.fallback !== 'claude' && op.engine !== 'command'
+      ? (provider === op.engine ? op.fallback : provider === op.fallback ? op.engine : undefined)
+      : undefined;
+    if (!other || Date.parse(job.quotaWait.until) - now.getTime() <= this.manifest.runtime.pinnedWaitMs) return;
+    if (await coolingProvider(this.backend.docs, other, now.getTime(), this.hostScope)) return;
+    if (this.placementHere(job, op!) === 'any' && !(await this.coolsEverywhere(provider as Provider, now.getTime() + this.manifest.runtime.pinnedWaitMs, now))) return;
+    if (await resultWritten(runPath(run.runDir, 'result'))) return;
+    if (!(await readJsonFile<QuotaWait>(runPath(run.runDir, 'quota')))) return;
+    const command = await readJsonFile<CommandInfo>(runPath(run.runDir, 'command'));
+    if (!command || !processAlive(command.pid)) return;
+    const since = this.leaving.get(job.id);
+    if (since === undefined) {
+      this.leaving.set(job.id, now.getTime());
+      signalCommand(command, 'SIGTERM');
+      this.log.info('stopping a live session that waits for a long usage-limit reset; its task moves to the other engine', { job: job.id, operation: job.operation, subject: job.subject, from: provider, to: other, until: job.quotaWait.until });
+    } else if (now.getTime() - since >= LEAVE_GRACE_MS) {
+      signalCommand(command, 'SIGKILL');
+    }
+  }
+
   /** Keeps a quota-limited live session in place; only a safe, idle pane receives continuation. */
   private async observeQuota(job: JobRecord, run: JobRun, now: Date): Promise<QuotaWait | undefined> {
     if (await resultWritten(runPath(run.runDir, 'result'))) return undefined;
@@ -1825,6 +1910,11 @@ export class Daemon {
     const anyHost = op !== undefined && this.placementHere({ ...job, ...(run.slot?.member ? { member: run.slot.member } : {}) }, op) === 'any';
     // A `fallback: claude` task is not pinned: its next start chooses the provider from the cooldowns.
     const switchable = op?.fallback === 'claude';
+    // A wait longer than runtime.pinnedWait past the moment the operation's other engine is free is
+    // decided at the next start, which moves the task there (dispatch).
+    const other: Provider | undefined = op?.fallback && op.fallback !== 'claude' && op.engine !== 'command' ? (evidence.provider === op.engine ? op.fallback : op.engine) : undefined;
+    const alternate = other ? await coolingProvider(this.backend.docs, other, Date.now(), this.hostScope) : undefined;
+    const long = other !== undefined && Date.parse(quota.until) - (alternate ? Date.parse(alternate.until) : Date.now()) > this.manifest.runtime.pinnedWaitMs;
     await this.releaseRun(job.id, run);
     await this.jobs.update(job.id, (current) => {
       if (current.status !== 'running' || current.attempt !== job.attempt) return undefined;
@@ -1834,11 +1924,11 @@ export class Daemon {
       current.retryCount = job.retryCount ?? job.attempt - 1;
       current.attempt += 1;
       // A job any host may run waits only for this host's reset; another host's accounts may be free.
-      if (!anyHost && !switchable) current.notBefore = quota.until;
+      if (!anyHost && !switchable && !long) current.notBefore = quota.until;
       current.waitingFor = `${evidence.id.startsWith('unrunnable-') ? evidence.reason : `${evidence.provider} usage limit`} until ${quota.until}`;
       current.quotaWait = quota;
       delete current.run;
-      addHistory(current, 'quota wait', `${evidence.provider} until ${quota.until}; ${switchable ? 'the next start chooses the provider' : 'same provider resumes'}`);
+      addHistory(current, 'quota wait', `${evidence.provider} until ${quota.until}; ${switchable ? 'the next start chooses the provider' : long ? `${other} takes it afresh once free` : 'same provider resumes'}`);
       return current;
     });
     this.renewedAt.delete(job.id);
@@ -2248,6 +2338,8 @@ export class Daemon {
   /** Gives back what a run held: its pool slot, its run lease and its herdr tab. */
   /** `keepTabMs` leaves a finished run's tab open that long for a person; everything else is released now. */
   private async releaseRun(jobId: string, run: JobRun, keepTabMs = 0): Promise<void> {
+    // Whatever ended the run, a stop it was sent for a long usage-limit wait is over.
+    this.leaving.delete(jobId);
     const steps: Promise<unknown>[] = [];
     if (run.slot) steps.push(this.pools.release(jobId, run.slot));
     if (run.limitSlot) steps.push(this.pools.release(jobId, run.limitSlot));
