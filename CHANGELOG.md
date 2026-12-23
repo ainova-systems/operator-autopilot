@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The **Operator** button in Herdr Desktop shows how many questions wait for an answer, in a small accent badge after its label (a dot on its icon in a narrow row), kept current while the window shows without opening the panel; `operator herdr update` adds it to the buttons of 0.26.2 in place.
+
 ## [0.26.2] - 2026-12-23
 
 - `operator herdr install` and `update` place the **Operator** and **Tasks** buttons at the right end of the tab row, in the style of Files and Changes and right before them, or right before the window buttons when Herdr hides Files and Changes; `update` moves the buttons of 0.26.1 there from the start of the tab row.

@@ -7,7 +7,8 @@ at the workstation running Herdr Desktop:
 
 - **Operator** opens a panel in Herdr's side panel, where Files and Changes open, with every project the
   workstation can reach: its machines, slots and what runs in them, questions that wait for an answer,
-  failures, queued jobs and provider delays.
+  failures, queued jobs and provider delays. The button shows how many questions wait for an answer in
+  a small badge after its label, without the panel being opened first.
 - **Tasks** opens the task board: every task a project publishes, in columns from backlog to done,
   with the runs, waits, slot and terminal of each. Selecting a card shows its details, links, and
   the related Herdr session when one is live.
@@ -44,18 +45,20 @@ the tab row of the layout your window shows. Herdr draws the right end of its ta
 Changes and the window buttons, inside its own tab row mod (`sheet-tabs`), so a separate block cannot
 sit there: the buttons are a few marked lines in a copy of that mod. The installer makes the copy,
 `mods/operator-sheet-tabs`, from the tab row your Herdr has installed, at install time, and inserts its
-lines right before the line that draws Files; no Herdr source ships with this package. It also adds a
-side panel node, `operator-panel`, beside Files and Changes, where the Operator button opens its view.
+lines right before the line that draws Files, and one line at its start that takes the question count;
+no Herdr source ships with this package. It also adds a side panel node, `operator-panel`, beside Files
+and Changes, where the Operator button opens its view, and a block of no width, `operator-waits`, right
+after the tab row: a copy of the Operator panel that draws nothing and keeps the count current.
 
 - **Herdr's `main` layout** is read-only, so install makes a personal copy of it, **Herdr + Operator**
   (`layouts/operator-main.json`), whose tab row uses the copy and whose side panel has the Operator
   node, carries your Look choices for `main` (pane gaps, sidebar button, ...) over to it and shows it.
 - **A layout of your own** that uses Herdr's tab row gets its tab row node pointed at the copy and the
-  side panel node added; uninstall points it back and takes the node out, which gives the file back
-  byte for byte.
+  two nodes added; uninstall points it back and takes the nodes out, which gives the file back byte for
+  byte.
 - **A layout of your own that uses another copy of the tab row** (one another mod made) gets only the
-  marked lines inserted into that copy, before its Files line, and the side panel node. Uninstall takes
-  out exactly those lines and that node; every other line stays byte for byte.
+  marked lines inserted into that copy, before its Files line and at its start, and the two nodes.
+  Uninstall takes out exactly those lines and nodes; every other line stays byte for byte.
 
 Install changes nothing, and prints the exact step instead, when:
 
@@ -70,8 +73,21 @@ Install changes nothing, and prints the exact step instead, when:
 Files and Changes are optional in Herdr (picked on the "Choose your panels" page of its welcome
 dialog, kept as `workspace.panels`). The buttons
 never depend on them, and the installer never reads or changes that setting. When the window narrows,
-Operator and Tasks follow Files and Changes from labels to icons with a tooltip, and hide a step before
-them, so the tabs keep the room Herdr keeps for them.
+the question count goes first and the Operator label stays; then Operator and Tasks follow Files and
+Changes from labels to icons with a tooltip, where a dot on the Operator icon stands for the count and
+its tooltip says how many questions wait; then they hide a step before Files and Changes, so the tabs
+keep the room Herdr keeps for them.
+
+### The question count
+
+The badge shows the number the Operator panel shows for the same scope: the questions waiting for an
+answer in the project of the active terminal, or in every project when that terminal belongs to none,
+counted only from reports that are current and agree. There is no badge at 0, when a report is stale or
+conflicting, when no account answers, or while the window is hidden. The count block reads the same
+`operator status --all --json` the panel reads, once a minute and only while the window shows and the
+Operator panel does not; the open panel counts for itself, every 30 seconds, and follows its *All
+projects* choice. Nothing is written to Herdr's settings or shared state; the count reaches the tab row
+as a Herdr command to that row's own mod (`<row mod>.waits-<n>`), and no question text leaves the panel.
 
 ## Check what a host reports
 
@@ -109,7 +125,8 @@ partial or conflicting report, instead of showing an empty list.
   the active terminal when it belongs to a project's run, and lists questions and failures first.
 - **Tasks** toggles the board over the window. Search filters the cards; selecting one fetches its
   details. *Related session* opens the run's terminal when it is live.
-- Both refresh about every 30 seconds while visible, and on Refresh.
+- Both refresh about every 30 seconds while visible, and on Refresh. The count on the Operator button
+  refreshes once a minute while the window shows.
 - A task may link to GitHub, Bitbucket or Asana. Follow only links you trust.
 
 ## Update, status, rollback and uninstall
@@ -127,7 +144,9 @@ older than the installed one. Update brings the copy up to the installed tab row
 but this package's lines; a copy another mod put lines into is left as it is, and the output says so.
 
 Update moves the buttons of 0.26.1, a block at the start of the tab row, to the right end and removes
-that version's `mods/operator-buttons`; uninstall after 0.26.1 takes them away the same way.
+that version's `mods/operator-buttons`; uninstall after 0.26.1 takes them away the same way. Update
+after 0.26.2 replaces its lines in place with the ones that show the count, adds the count block, and
+leaves every line another mod put beside them as it is.
 
 Install and update also retire the layout an earlier version (0.26.0) placed - `layouts/herdr-extensions.json`,
 `mods/herdr-extensions-tabs/` and `.herdr-extensions-layout.json` - when those files are exactly as
@@ -145,7 +164,7 @@ npx @ainova-systems/operator@latest herdr uninstall
 ```
 
 Uninstall takes the buttons out first, so the window never shows a layout naming a missing mod: their
-lines, the side panel node, the tab row pointer and the tab row copy. Then it deletes the two mods, the
+lines, the side panel node, the count block, the tab row pointer and the tab row copy. Then it deletes the two mods, the
 data folders Herdr keeps for this package's mods, and the receipts `.operator-herdr.json` and `.operator-herdr-layout.json`. It works with the Herdr window
 open or closed, and after an install by any earlier version, including the layout of 0.26.0 and the
 block of 0.26.1. `remove`, the earlier name of this action, still works.
@@ -168,7 +187,7 @@ uninstall` and changes nothing.
 
 Install and update validate each mod with `herdr-app check` in an isolated profile, then publish only
 JavaScript and `mod.json` into the two mod folders, recording their hashes in `.operator-herdr.json`.
-Every change made for the buttons - the copies, the pointer, the side panel node, the lines inserted
+Every change made for the buttons - the copies, the pointer, the side panel node and count block, the lines inserted
 into another copy of the tab row - is recorded in `.operator-herdr-layout.json`, so uninstall undoes
 exactly that. A file changed by hand,
 an unowned or incomplete copy, or a redirected path stops the operation. A complete, byte-identical

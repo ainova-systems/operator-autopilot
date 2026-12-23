@@ -1,4 +1,4 @@
-import { View } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { agents, appHome, checking, closeOverlay, exec, home, layout, machines, panes, props, readTextFile, run, spaces, terminals, theme, window } from "herdr";
 import { collect, connections, questionCount } from "./reports.js";
 import { lookup, targetPane } from "./navigation.js";
@@ -19,11 +19,21 @@ function find(node, id) {
   }
 }
 
+function panelShown() {
+  const panel = find(layout(), "panel");
+  return !!panel && !panel.hidden && find(panel, "panel-body")?.active === "operator-panel";
+}
+
+// A copy with props.background draws nothing: it only keeps the tab row's question count current
+// while the window shows and the panel, which counts while it is open, does not.
+function background() {
+  return props()?.background === true;
+}
+
 function visible() {
   if (!window()?.visible) return false;
   if (props()?.overlay) return true;
-  const panel = find(layout(), "panel");
-  return panel && !panel.hidden && find(panel, "panel-body")?.active === "operator-panel";
+  return background() ? !panelShown() : panelShown();
 }
 
 export default class OperatorPanel extends View {
@@ -40,6 +50,8 @@ export default class OperatorPanel extends View {
 
   tick(cx, force = false) {
     if (!visible()) {
+      // A hidden window shows no count: an old one would read as current when it shows again.
+      if (this.open && background() && !window()?.visible) this.sendBadge(0);
       if (this.open) {
         this.open = false;
         this.generation++;
@@ -55,7 +67,7 @@ export default class OperatorPanel extends View {
     }
     this.followTab(cx);
     if (this.updated) this.updateBadge();
-    if (this.busy || (!force && this.open && Date.now() - this.updated < 30000)) return;
+    if (this.busy || (!force && this.open && Date.now() - this.updated < (background() ? 60000 : 30000))) return;
     this.open = true;
     this.busy = true;
     const generation = ++this.generation;
@@ -122,10 +134,16 @@ export default class OperatorPanel extends View {
   }
 
   updateBadge(force = false) {
-    const target = props()?.badgeTarget;
-    if (props()?.overlay || !target || !/^[a-z][a-z0-9-]*$/.test(target)) return;
-    const count = questionCount(this.scope().projects);
+    const scope = this.scope();
+    if (scope.resolving) return;
+    const count = questionCount(scope.projects);
     if (!force && this.badge === count) return;
+    this.sendBadge(count);
+  }
+
+  sendBadge(count) {
+    const target = props()?.badgeTarget;
+    if (props()?.overlay || typeof target !== "string" || !/^[A-Za-z0-9_-]+$/.test(target)) return;
     this.badge = count;
     run(target + ".waits-" + count);
   }
@@ -185,6 +203,7 @@ export default class OperatorPanel extends View {
   }
 
   render(cx) {
+    if (background()) return div();
     const scope = this.scope();
     return renderPanel(theme(), {
       dismiss: props()?.overlay ? () => closeOverlay(props().overlay) : undefined,

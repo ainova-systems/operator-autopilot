@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { ANCHOR, buttonsStatus, COPY_LAYOUT, editLayout, insertLines, MARK, placeButtons, removeLines, TABS_MOD, unplaceButtons, windowState } from './herdr-buttons.ts';
+import { ANCHOR, buttonsStatus, COPY_LAYOUT, editLayout, insertLines, MARK, ownHead, placeButtons, removeLines, TABS_MOD, takeLines, unplaceButtons, windowState } from './herdr-buttons.ts';
 import { fakeHerdrApp } from '../herdr/testing/fake-herdr-app.mjs';
 import { stockLayout, stockMain, stockTabs } from '../herdr/testing/stock-standin.mjs';
 
@@ -83,10 +83,17 @@ test('the lines go right before the Files button and come out byte for byte', ()
   if (!added.ok) return;
   assert.ok(added.text.indexOf(MARK) < added.text.indexOf(ANCHOR));
   assert.equal(added.text.slice(added.text.indexOf(added.lines) + added.lines.length).trimStart().startsWith(ANCHOR), true);
-  assert.equal(removeLines(added.text, added.lines), stockMain);
+  assert.ok(added.text.startsWith(added.head) && added.head === ownHead());
+  assert.equal(takeLines(added.text, added.lines, added.head), stockMain);
+  assert.equal(removeLines(added.text, added.lines), added.head + stockMain);
   // Operator before Tasks, both under the row's own room check, neither tied to Files or Changes.
   assert.ok(added.lines.indexOf('"Operator"') < added.lines.indexOf('"Tasks"'));
-  for (const line of added.lines.split('\n').slice(1, -1)) assert.match(line, /^\s+\.when\(panelIcons && tabRoom >= 110 \+ \(panelLabels \? panelWidths \+ \d+ : iconWidths \+ \d+\), /);
+  const [, take, ...buttons] = added.lines.split('\n').slice(0, -1);
+  assert.match(take!, /^\s+\.map\(el => \{ if \(!this\.operatorWaits && !checking\(\)\)/);
+  for (const line of buttons) assert.match(line, /^\s+\.when\(panelIcons && tabRoom >= 110 \+ \(panelLabels \? panelWidths \+ \d+ : iconWidths \+ \d+\), /);
+  // The count: accent badge after the label only with room for it, a dot as icons, nothing at 0.
+  assert.match(buttons[0]!, /waits > 0 && panelLabels && roomy, el => el\.child\(h_flex\(\)[^]*\.bg\(t\.accent\)\.text_color\(t\.accent_foreground\)/);
+  assert.match(buttons[0]!, /waits > 0 && !panelLabels, el => el\.relative\(\)\.child\(div\(\)\.absolute\(\)\.top\(5\)\.right\(5\)\.size\(6\)/);
   assert.doesNotMatch(added.lines, /enabled|workspace\.panels|files|changes/);
   // Windows line endings stay Windows line endings.
   const crlf = stockMain.replaceAll('\n', '\r\n');
@@ -392,11 +399,11 @@ test('parts taken out by hand are respected and the rest is placed again', async
   const p = profile(t);
   p.place();
   const row = p.read(TABS)!;
-  const marked = row.slice(row.indexOf(MARK) - 8);
+  const marked = row.slice(row.lastIndexOf(MARK) - 8);
   p.put(TABS, row.replace(marked.slice(0, marked.indexOf(ANCHOR) - 8), ''));
   assert.equal(buttonsStatus(p.home).placed, false);
   assert.equal(p.place().state, 'placed');
-  assert.equal(p.read(TABS)!.split(MARK).length, 2);
+  assert.equal(p.read(TABS)!.split(MARK).length, 3);
   assert.equal(p.unplace().state, 'removed');
   assert.equal(p.read(COPY), undefined);
 });
@@ -418,13 +425,13 @@ test('lines changed by hand in another mod\'s copy stay recorded until they are 
   sampleCopy(p);
   p.place();
   const path = 'mods/sample-tabs/main.js';
-  p.put(path, p.read(path)!.replace('"Operator", ', '"Operator",  '));
+  p.put(path, p.read(path)!.replace('accessibility_label("Tasks")', 'accessibility_label("Tasks" )'));
   const result = p.unplace();
   assert.equal(result.state, 'manual');
   assert.match(result.manual!, /Nothing was removed/);
   assert.ok(p.read('.operator-herdr-layout.json'));
   const text = p.read(path)!;
-  const from = text.lastIndexOf('\n', text.indexOf(MARK)) + 1, to = text.lastIndexOf('\n', text.indexOf(ANCHOR)) + 1;
+  const from = text.lastIndexOf('\n', text.lastIndexOf(MARK)) + 1, to = text.lastIndexOf('\n', text.indexOf(ANCHOR)) + 1;
   p.put(path, text.slice(0, from) + text.slice(to));
   assert.equal(p.unplace().state, 'removed');
   assert.equal(p.read('.operator-herdr-layout.json'), undefined);
@@ -454,4 +461,83 @@ test('the panel state Herdr keeps for a layout this package deletes goes with it
   assert.equal(p.unplace().state, 'removed');
   assert.equal(p.read('layouts/.state/operator-main.json'), undefined);
   assert.equal(p.read('layouts/.state/main.json'), '{"panel":{"hidden":true}}');
+});
+
+// The lines 0.26.2 inserted, kept literally: an update is tested against what that version wrote.
+const released = (indent: string) => [
+  MARK,
+  '.when(panelIcons && tabRoom >= 110 + (panelLabels ? panelWidths + 161 : iconWidths + 64), el => el.child(panelButton("operator-panel", "Operator", "mods/workspace-chrome/server.svg")))',
+  '.when(panelIcons && tabRoom >= 110 + (panelLabels ? panelWidths + 161 : iconWidths + 64), el => el.child(h_flex().id("operator-tasks").h(28).px(9).gap(6).flex_none().items_center().rounded(7).accessibility_label("Tasks").when(!panelLabels, el => el.tooltip("Tasks")).text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => run("mod.open", { name: "task-board" })).child(svg("mods/workspace-chrome/circle-check.svg").size(14)).when(panelLabels, el => el.child("Tasks"))))',
+].map(line => indent + line + '\n').join('');
+
+/** Turns a placement made now into the one 0.26.2 made: its lines, no head, no counting block, a panel node without a target. */
+function asReleased(p: ReturnType<typeof profile>, codePath: string) {
+  const receipt = JSON.parse(p.read('.operator-herdr-layout.json')!);
+  const rec = receipt.lines ?? receipt.tabs;
+  const lines: string = rec.text ?? rec.lines, head: string = rec.head;
+  const old = released(/^[ \t]*/.exec(lines)![0]);
+  p.put(codePath, p.read(codePath)!.replace(lines, old).replace(head, ''));
+  if (receipt.lines) receipt.lines.text = old; else receipt.tabs.lines = old;
+  delete rec.head;
+  p.put('.operator-herdr-layout.json', JSON.stringify(receipt, null, 2) + '\n');
+  const layoutFile = 'layouts/' + receipt.layout + '.json';
+  const layout = JSON.parse(p.read(layoutFile)!);
+  const strip = (node: Node) => {
+    if (node.children) node.children = node.children.filter(child => child.id !== 'operator-waits');
+    if (node.id === 'operator-panel') node.content = { mod: 'operator-panel' };
+    node.children?.forEach(strip);
+  };
+  strip(layout);
+  p.put(layoutFile, format(layout));
+}
+
+test('the counting block sits right after the tab row and both copies of the panel send to that row', async t => {
+  const p = profile(t);
+  p.place();
+  const copy = JSON.parse(p.read(COPY)!);
+  const work = nodes(copy).find(n => n.id === 'work')!;
+  const at = work.children!.findIndex(n => n.id === 'tabs');
+  assert.deepEqual(work.children![at + 1], { id: 'operator-waits', type: 'block', size: { px: 0 }, content: { mod: 'operator-panel', props: { background: true, badgeTarget: TABS_MOD } } });
+  assert.deepEqual(find(p.read(COPY)!, 'operator-panel')!.content, { mod: 'operator-panel', props: { badgeTarget: TABS_MOD } });
+  const q = profile(t);
+  sampleCopy(q);
+  q.place();
+  const desk = q.read('layouts/sample-desk.json')!;
+  assert.deepEqual((find(desk, 'operator-waits')!.content as { props: unknown }).props, { background: true, badgeTarget: 'sample-tabs' });
+  assert.deepEqual((find(desk, 'operator-panel')!.content as { props: unknown }).props, { badgeTarget: 'sample-tabs' });
+});
+
+test('update brings the lines of 0.26.2 to the counting form in place, beside another mod\'s lines, and uninstall gives every byte back', async t => {
+  for (const where of ['own copy', 'another mod\'s copy']) {
+    for (const order of ['buttons out first', 'other mod out first']) {
+      const p = profile(t);
+      const codePath = where === 'own copy' ? TABS : 'mods/sample-tabs/main.js';
+      const layoutPath = where === 'own copy' ? COPY : 'layouts/sample-desk.json';
+      if (where !== 'own copy') sampleCopy(p);
+      const row = p.read(codePath), desk = p.read(layoutPath);
+      p.place();
+      if (where === 'own copy') p.put(TABS, sampleInsert(p.read(TABS)!));
+      // Another mod's line at the very start too, right where the head goes.
+      p.put(codePath, '// sample-top\n' + p.read(codePath)!);
+      const current = p.read(codePath)!, currentLayout = p.read(layoutPath)!;
+      asReleased(p, codePath);
+      assert.notEqual(p.read(codePath), current);
+      const result = p.place();
+      assert.ok(result.notes.includes('added the question count to the Operator button'), result.notes.join());
+      // The same lines as a placement made now, where the earlier ones stood; the head goes at the start.
+      assert.equal(p.read(codePath), ownHead() + current.replace(ownHead(), ''));
+      assert.equal(p.read(layoutPath), currentLayout);
+      assert.equal(p.place().state, 'unchanged');
+      const others = (text: string) => text.replace(SAMPLE, '').replace('// sample-top\n', '');
+      if (order === 'other mod out first') p.put(codePath, others(p.read(codePath)!));
+      p.unplace();
+      if (where === 'own copy') {
+        if (order === 'other mod out first') assert.equal(p.read(TABS), undefined);
+        else assert.equal(p.read(TABS)!.includes(MARK), false);
+      } else {
+        assert.equal(p.read(codePath), order === 'other mod out first' ? sampleRemove(row!) : '// sample-top\n' + row);
+        assert.equal(p.read(layoutPath), desk);
+      }
+    }
+  }
 });
