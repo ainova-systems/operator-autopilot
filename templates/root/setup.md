@@ -95,7 +95,8 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
   this checkout, and a workflow change merged on the forge reaches it only when the checkout is pulled.
   `control: { update: '<command>', every: 5m }` has every daemon run that command - `git pull
   --ff-only`, or the project's own sync script - in this directory on its own host, and restart
-  itself when the manifest changed and validates. Without it, someone pulls and restarts the
+  itself when the manifest changed and it could start on it. The command must leave a manifest it
+  did not change as it is, byte for byte. Without it, someone pulls and restarts the
   service on each host by hand, and a host whose checkout nobody pulls runs the old workflow.
 - **Subjects.** A subject is one piece of work - a task, a pull request. It starts with the first run
   that names it and ends only when a result names it in `endSubjects`: that closes its per-subject

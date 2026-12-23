@@ -24,3 +24,14 @@ export function loadEnvFile(path: string, keys?: readonly string[]): string[] {
   }
   return loaded;
 }
+
+/** Why `loadEnvFile` would refuse this file, without loading anything; undefined when it would not. */
+export function envFileProblem(path: string, keys?: readonly string[]): string | undefined {
+  try {
+    readFileSync(path, 'utf8');
+    return undefined;
+  } catch {
+    if (keys && keys.length > 0 && keys.every((name) => process.env[name] !== undefined)) return undefined;
+    return `cannot read env file ${path}`;
+  }
+}

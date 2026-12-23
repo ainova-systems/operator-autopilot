@@ -1,10 +1,11 @@
 import { after, test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { existsSync } from 'node:fs';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ErrorTally } from './health.ts';
-import { requestPause } from './pause.ts';
+import { clearPause, requestPause } from './pause.ts';
 import { createTestProject, type TestProject } from './test-support/project.ts';
 
 const projects: TestProject[] = [];
@@ -132,4 +133,129 @@ test('one update runs at a time, none while paused, and none in a dry run', asyn
   await dryDaemon.acquireLeader();
   await tickAndSettle(dryDaemon);
   assert.equal(existsSync(join(dry.root, 'control-runs')), false);
+});
+
+/** The spacing between two restarts for a changed manifest (control.ts RESTART_SPACING_MS). */
+const RESTART_SPACING_MS = 10 * 60_000;
+const CHANGE = "grep -q '^# pulled' operator.yaml || printf '# pulled\\n' >> operator.yaml";
+
+test('a changed manifest the daemon could not start on is an error, never a restart', async () => {
+  const p = await project("grep -q '^envFile:' operator.yaml || printf 'envFile: missing.env\\nenvKeys: [OPERATOR_TEST_KEY_NEVER_SET]\\n' >> operator.yaml");
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await tickAndSettle(daemon);
+  assert.equal(daemon.restartRequested, false);
+  assert.match(linesMatching(p, /ERROR the manifest changed but the daemon could not start on it/)[0] ?? '', /cannot read env file .*missing\.env/);
+  assert.deepEqual(linesMatching(p, /the daemon restarts to load it/), []);
+});
+
+test('a pause asked for while the update runs holds the restart until the pause ends', async () => {
+  const p = await project(`sleep 0.4; ${CHANGE}`);
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await daemon.tick(new Date());
+  await requestPause(daemon.backend.docs, 'tester');
+  await daemon.controlIdle();
+  assert.equal(daemon.restartRequested, false);
+  assert.equal(linesMatching(p, /restarts to load it once the host is no longer paused/).length, 1);
+  await tickAndSettle(daemon, 100);
+  assert.equal(daemon.restartRequested, false);
+  await clearPause(daemon.backend.docs);
+  await tickAndSettle(daemon, 200);
+  assert.equal(daemon.restartRequested, true);
+});
+
+test('a stop that comes while the update runs stays a stop', async () => {
+  const p = await project(`sleep 0.4; ${CHANGE}`);
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await daemon.tick(new Date());
+  daemon.stop();
+  await daemon.controlIdle();
+  assert.equal(daemon.restartRequested, false);
+  assert.deepEqual(linesMatching(p, /the daemon restarts to load it/), []);
+});
+
+test('a manifest changed again soon after a restart for a change waits for the spacing, then restarts', async () => {
+  const p = await project(CHANGE);
+  await mkdir(p.manifest.runtime.stateDir, { recursive: true });
+  const last = Date.now() - 60_000;
+  await writeFile(join(p.manifest.runtime.stateDir, 'control-restart.json'), JSON.stringify({ at: new Date(last).toISOString() }));
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await tickAndSettle(daemon);
+  assert.equal(daemon.restartRequested, false);
+  assert.equal(linesMatching(p, /WARN {2}the manifest changed again within 10m of the last restart/).length, 1);
+  await tickAndSettle(daemon, 500);
+  assert.equal(daemon.restartRequested, false);
+  await tickAndSettle(daemon, last + RESTART_SPACING_MS + 1_000 - Date.now());
+  assert.equal(daemon.restartRequested, true);
+});
+
+test('a manifest that changes between its checks and the restart is judged again first', async () => {
+  const p = await project(`sleep 0.4; ${CHANGE}`);
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await daemon.tick(new Date());
+  // The update passes its checks while the host is paused, so its restart waits.
+  await requestPause(daemon.backend.docs, 'tester');
+  await daemon.controlIdle();
+  assert.equal(daemon.restartRequested, false);
+  // Meanwhile the manifest changes into one that does not validate.
+  await writeFile(join(p.root, 'operator.yaml'), `${await readFile(join(p.root, 'operator.yaml'), 'utf8')}bogus: 1\n`);
+  await clearPause(daemon.backend.docs);
+  await tickAndSettle(daemon, 100);
+  assert.equal(daemon.restartRequested, false);
+  await tickAndSettle(daemon, 2_000);
+  assert.equal(daemon.restartRequested, false);
+  assert.equal(linesMatching(p, /ERROR the manifest changed but does not validate/).length, 1);
+});
+
+test('a credential the tail cut would split is still not logged', async () => {
+  const head = 'fatal: unable to access https://user:s3cr3t-value-long@forge.example/repo.git\n';
+  const at = head.indexOf('cr3t');
+  // The last 1500 characters begin inside the credential, after the scheme that marks it.
+  const text = head + 'z'.repeat(1500 - (head.length - at));
+  const p = await project('cat remote-error >&2; exit 128');
+  await writeFile(join(p.root, 'remote-error'), text);
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await tickAndSettle(daemon);
+  const [line] = linesMatching(p, /ERROR the control update failed/);
+  assert.ok(line, p.lines.join('\n'));
+  assert.doesNotMatch(line, /cr3t-value-long/);
+});
+
+test('an update a stopped daemon left running is waited for, never run beside', async () => {
+  const p = await project('echo ran >> control-runs');
+  const left = spawn('sleep', ['5'], { stdio: 'ignore' });
+  try {
+    await mkdir(p.manifest.runtime.stateDir, { recursive: true });
+    await writeFile(join(p.manifest.runtime.stateDir, 'control-update.pid'), JSON.stringify({ pid: left.pid }));
+    const daemon = p.daemon();
+    await daemon.acquireLeader();
+    await tickAndSettle(daemon);
+    assert.equal(existsSync(join(p.root, 'control-runs')), false);
+    assert.equal(linesMatching(p, /an earlier control update still runs/).length, 1);
+  } finally {
+    left.kill('SIGKILL');
+  }
+});
+
+test('no update runs while the main checkout is off its base', async () => {
+  const p = await createTestProject({ topLevel: 'base: main\ncontrol: { update: "echo ran >> control-runs", every: 1s }' });
+  projects.push(p);
+  const git = (...args: string[]): string => execFileSync('git', ['-C', p.root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+  git('init', '--quiet', '--initial-branch=main');
+  await writeFile(join(p.root, '.git', 'info', 'exclude'), '.state/\n.runtime/\ndata/\ncontrol-runs\n');
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'start');
+  git('switch', '--quiet', '-c', 'feature-x');
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await tickAndSettle(daemon);
+  assert.equal(existsSync(join(p.root, 'control-runs')), false);
+  git('switch', '--quiet', 'main');
+  await tickAndSettle(daemon, 2_000);
+  assert.equal(existsSync(join(p.root, 'control-runs')), true);
 });
