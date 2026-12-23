@@ -336,6 +336,7 @@ function retireEarlier(home: string, herdrApp: string, notes: string[]): Buttons
       manual: 'Switch Herdr to its main layout (Settings > Look), then run this again.' };
   }
   for (const name of names) rmSync(join(home, name), { force: true });
+  if (names.includes('layouts/' + EARLIER.layout + '.json')) dropState(home, EARLIER.layout);
   unlinkSync(join(home, EARLIER.receipt));
   const folder = join(home, EARLIER.tabs);
   try {
@@ -378,6 +379,11 @@ export function retirePlacements(home: string, herdrApp = 'herdr-app'): { stop?:
   const notes: string[] = [];
   const stop = retireEarlier(home, herdrApp, notes) ?? retireLeft(home, notes);
   return stop ? { stop, notes } : { notes };
+}
+
+/** Herdr keeps the panel state of each layout in layouts/.state; a layout this package deleted takes its own with it. */
+function dropState(home: string, layout: string): void {
+  rmSync(join(home, 'layouts', '.state', layout + '.json'), { force: true });
 }
 
 /** Whether a layout this package did not point at its tab row copy uses that copy, such as a clone of its layout. */
@@ -549,7 +555,7 @@ function undo(home: string, receipt: Receipt, herdrApp: string, all: boolean, no
       if (rest.every(name => EDITOR_FILES.includes(name))) { for (const name of rest) unlinkSync(join(folder, name)); rmdirSync(folder); }
     } catch { /* already gone */ }
   }
-  if (copyGone && existsSync(copyPath)) { unlinkSync(copyPath); copySettings(home, false); removed = true; }
+  if (copyGone && existsSync(copyPath)) { unlinkSync(copyPath); dropState(home, COPY_LAYOUT); copySettings(home, false); removed = true; }
   const next: Receipt = {
     ...fresh(),
     ...(receipt.copy && (!all || copyKept) ? { copy: receipt.copy } : {}),

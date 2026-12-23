@@ -168,8 +168,8 @@ const KEPT = 'Kept: your Herdr settings in settings.json (only the entry for the
 /**
  * Deletes a folder of this package's mods that holds nothing but the editor files Herdr writes into
  * a mod folder; Herdr can write them again just after a mod went, so uninstall sweeps before and after.
- * The data folder Herdr makes for a loaded mod goes with its mod when it is empty; one that holds
- * anything stays.
+ * The data folder Herdr keeps for each of these mods, which only that mod writes, goes once its mod
+ * folder is gone.
  */
 function sweepEditorFolders(home: string, ids: string[]): void {
   for (const id of ids) {
@@ -181,7 +181,7 @@ function sweepEditorFolders(home: string, ids: string[]): void {
       rmdirSync(folder);
     } catch { /* gone, or not ours to empty */ }
     if (existsSync(folder)) continue;
-    try { rmdirSync(join(home, 'data', id)); } catch { /* gone, or not empty */ }
+    rmSync(join(home, 'data', id), { recursive: true, force: true });
   }
 }
 

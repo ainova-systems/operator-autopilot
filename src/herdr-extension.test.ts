@@ -486,7 +486,7 @@ test('uninstall straight after the release with the buttons at the start of the 
   }
 });
 
-test('uninstall and update take away the empty data folders Herdr made for this package\'s mods', t => {
+test('uninstall and update take away the data folders Herdr keeps for this package\'s mods', t => {
   const d = desktop(t);
   previousRelease(d);
   const data = (id: string) => join(d.home, 'data', id);
@@ -495,10 +495,11 @@ test('uninstall and update take away the empty data folders Herdr made for this 
   assert.equal(existsSync(data('operator-buttons')), false);
   assert.ok(existsSync(data('operator-panel')));
   for (const id of ['operator-panel', 'task-board', 'operator-sheet-tabs']) mkdirSync(data(id), { recursive: true });
-  writeFileSync(join(data('task-board'), 'kept.json'), '{}');
+  writeFileSync(join(data('task-board'), 'store.json'), '{}');
   mkdirSync(data('sample-widget'), { recursive: true });
+  writeFileSync(join(data('sample-widget'), 'store.json'), '{}');
   d.run('uninstall');
   for (const id of ['operator-panel', 'operator-sheet-tabs']) assert.equal(existsSync(data(id)), false, id);
-  assert.equal(readFileSync(join(data('task-board'), 'kept.json'), 'utf8'), '{}');
+  assert.equal(existsSync(data('task-board')), false);
   assert.ok(existsSync(data('sample-widget')));
 });

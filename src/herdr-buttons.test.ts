@@ -444,3 +444,14 @@ test('a layout the person cloned from the copy keeps a working tab row after uni
   assert.equal(existsSync(join(p.home, 'mods', TABS_MOD)), false);
   assert.equal(p.read(COPY), undefined);
 });
+
+test('the panel state Herdr keeps for a layout this package deletes goes with it', async t => {
+  const p = profile(t);
+  p.mode('open');
+  p.place();
+  p.put('layouts/.state/operator-main.json', '{"panel":{"hidden":false}}');
+  p.put('layouts/.state/main.json', '{"panel":{"hidden":true}}');
+  assert.equal(p.unplace().state, 'removed');
+  assert.equal(p.read('layouts/.state/operator-main.json'), undefined);
+  assert.equal(p.read('layouts/.state/main.json'), '{"panel":{"hidden":true}}');
+});
