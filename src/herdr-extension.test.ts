@@ -485,3 +485,20 @@ test('uninstall straight after the release with the buttons at the start of the 
     assert.match(d.run('uninstall'), /not installed, nothing to uninstall/);
   }
 });
+
+test('uninstall and update take away the empty data folders Herdr made for this package\'s mods', t => {
+  const d = desktop(t);
+  previousRelease(d);
+  const data = (id: string) => join(d.home, 'data', id);
+  for (const id of ['operator-buttons', 'operator-panel']) mkdirSync(data(id), { recursive: true });
+  d.run('update');
+  assert.equal(existsSync(data('operator-buttons')), false);
+  assert.ok(existsSync(data('operator-panel')));
+  for (const id of ['operator-panel', 'task-board', 'operator-sheet-tabs']) mkdirSync(data(id), { recursive: true });
+  writeFileSync(join(data('task-board'), 'kept.json'), '{}');
+  mkdirSync(data('sample-widget'), { recursive: true });
+  d.run('uninstall');
+  for (const id of ['operator-panel', 'operator-sheet-tabs']) assert.equal(existsSync(data(id)), false, id);
+  assert.equal(readFileSync(join(data('task-board'), 'kept.json'), 'utf8'), '{}');
+  assert.ok(existsSync(data('sample-widget')));
+});

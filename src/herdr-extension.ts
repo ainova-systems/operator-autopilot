@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OperatorError } from './errors.ts';
 import { RUNTIME_VERSION } from './version.ts';
-import { buttonsStatus, COPY_TITLE, placeButtons, retirePlacements, unplaceButtons, type ButtonsResult } from './herdr-buttons.ts';
+import { buttonsStatus, COPY_TITLE, placeButtons, retirePlacements, TABS_MOD, unplaceButtons, type ButtonsResult } from './herdr-buttons.ts';
 
 const mods = ['operator-panel', 'task-board'];
 // A mod an earlier version installed and this one no longer ships: its recorded files go on update and
@@ -168,6 +168,8 @@ const KEPT = 'Kept: your Herdr settings in settings.json (only the entry for the
 /**
  * Deletes a folder of this package's mods that holds nothing but the editor files Herdr writes into
  * a mod folder; Herdr can write them again just after a mod went, so uninstall sweeps before and after.
+ * The data folder Herdr makes for a loaded mod goes with its mod when it is empty; one that holds
+ * anything stays.
  */
 function sweepEditorFolders(home: string, ids: string[]): void {
   for (const id of ids) {
@@ -178,6 +180,8 @@ function sweepEditorFolders(home: string, ids: string[]): void {
       for (const name of rest) rmSync(join(folder, name), { force: true });
       rmdirSync(folder);
     } catch { /* gone, or not ours to empty */ }
+    if (existsSync(folder)) continue;
+    try { rmdirSync(join(home, 'data', id)); } catch { /* gone, or not empty */ }
   }
 }
 
@@ -218,7 +222,7 @@ export async function herdrExtension(action: 'install' | 'update' | 'uninstall' 
     return `${label}: ${state.existing.size ? 'unmanaged matching files, run herdr install to adopt' : 'not installed'}`;
   }
   const remove = action === 'uninstall';
-  if (remove) sweepEditorFolders(home, [...mods, ...retiredMods]);
+  if (remove) sweepEditorFolders(home, [...mods, ...retiredMods, TABS_MOD]);
   if (remove && !state.installed) {
     if (state.existing.size) refuse('cannot remove unmanaged mods');
     // Buttons or a layout an interrupted run left behind still go; nothing else is touched.
@@ -261,7 +265,7 @@ export async function herdrExtension(action: 'install' | 'update' | 'uninstall' 
     if (remove) for (const id of mods) {
       try { rmdirSync(join(home, 'mods', id)); } catch { /* Leave directories containing local settings. */ }
     }
-    sweepEditorFolders(home, remove ? [...mods, ...retiredMods] : retiredMods);
+    sweepEditorFolders(home, remove ? [...mods, ...retiredMods, TABS_MOD] : retiredMods);
   } catch (error) {
     keep = error instanceof OperatorError && error.code === 'HERDR_ROLLBACK';
     // A removal that failed restored the mods: bring their buttons back as well.

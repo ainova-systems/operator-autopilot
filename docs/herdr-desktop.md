@@ -145,8 +145,8 @@ npx @ainova-systems/operator@latest herdr uninstall
 ```
 
 Uninstall takes the buttons out first, so the window never shows a layout naming a missing mod: their
-lines, the side panel node, the tab row pointer and the tab row copy. Then it deletes the two mods and
-the receipts `.operator-herdr.json` and `.operator-herdr-layout.json`. It works with the Herdr window
+lines, the side panel node, the tab row pointer and the tab row copy. Then it deletes the two mods, the
+data folders Herdr made for them when they are empty, and the receipts `.operator-herdr.json` and `.operator-herdr-layout.json`. It works with the Herdr window
 open or closed, and after an install by any earlier version, including the layout of 0.26.0 and the
 block of 0.26.1. `remove`, the earlier name of this action, still works.
 
