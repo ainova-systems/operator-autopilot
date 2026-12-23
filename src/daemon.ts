@@ -4,6 +4,7 @@ import { mkdir, open, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { collectRun, readExit } from './collect.ts';
+import { ControlUpdater } from './control.ts';
 import type { OperationResult } from './contract.ts';
 import { codexFallback, onProvider } from './engines.ts';
 import { cooldownKey, coolingProvider, PROVIDER_COOLDOWNS, quotaFromLines, readEventTail, rememberQuota, unrunnableProvider, type Provider, type QuotaResume, type QuotaWait } from './provider-quota.ts';
@@ -145,6 +146,10 @@ export class Daemon {
   readonly pools: Pools;
   /** Number of runs this process started; tests use it to prove nothing launched twice. */
   launches = 0;
+  /** Set when the daemon stopped to load a changed manifest, so `operator run` exits for its service manager to start it again. */
+  restartRequested = false;
+  /** The manifest's `control` update, when it has one and this is no dry run. */
+  private readonly control: ControlUpdater | undefined;
   private leader: { token: string; renewedAt: number } | undefined;
   // Run leases this daemon ended by token, until they lapse.
   private readonly endingLeases = new EndingLocks();
@@ -232,6 +237,14 @@ export class Daemon {
     this.waits = new WaitStore(this.backend.docs);
     this.notes = new NoteStore(this.backend.docs, this.manifest.runtime.retentionMs);
     this.pools = new Pools(this.manifest, this.backend, this.log, { notify: async (title, body) => { await this.alert(stableId('l', title, body), title, body); }, stopping: () => this.stopped, host: this.host });
+    this.control = this.manifest.control && !this.dryRun
+      ? new ControlUpdater({ manifest: this.manifest, log: this.log, restart: () => { this.restartRequested = true; this.stop(); } })
+      : undefined;
+  }
+
+  /** Settles once no control update runs; tests wait on it. */
+  async controlIdle(): Promise<void> {
+    await this.control?.idle();
   }
 
   private get leaseTtl(): number { return this.manifest.runtime.leaseTtlMs; }
@@ -495,6 +508,8 @@ export class Daemon {
     await this.ensureLeader();
     await this.refreshPause();
     await this.refreshHold();
+    // Runs in the background, so a slow update never holds the tick; paused or held, the checkout is left as it is.
+    if (this.control && !this.paused && this.held === undefined && !this.stopped) this.control.tick(now.getTime());
     if (!this.paused && this.held === undefined) await this.fireTimers(now);
     if (now.getTime() - this.lastPoll >= this.manifest.runtime.pollMs) {
       this.lastPoll = now.getTime();
