@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { ManifestError, parseManifest } from './manifest.ts';
+import { ManifestError, manifestDigest, parseManifest } from './manifest.ts';
 
 const VALID = `
 contract: 1
@@ -89,6 +89,14 @@ test('a bad runtime value is reported, not replaced by its default', () => {
     assert.match(error.problems.join('\n'), /runtime\.leaseTtl: expected a duration/);
     return true;
   });
+});
+
+test('runtime.pinnedWait defaults to an hour, reads a duration and turns off', () => {
+  const at = (runtime: string) => parseManifest(VALID.replace('state: { provider: ainoflow }', `state: { provider: ainoflow }\nruntime: ${runtime}`), 'm.yaml').manifest.runtime.pinnedWaitMs;
+  assert.equal(parseManifest(VALID, 'm.yaml').manifest.runtime.pinnedWaitMs, 3_600_000);
+  assert.equal(at('{ pinnedWait: 3h }'), 3 * 3_600_000);
+  assert.equal(at('{ pinnedWait: off }'), Infinity);
+  assert.throws(() => at('{ pinnedWait: soon }'), /runtime\.pinnedWait: expected a duration/);
 });
 
 test('enabled must be a boolean, not a string that looks like one', () => {
@@ -402,6 +410,23 @@ test('base names a branch slots start from, and is left out by default', () => {
     assert.throws(() => parseManifest(`${VALID}base: '${bad}'\n`, '/repo/operator.yaml'), /base: .* is not a branch name/, bad);
   }
   assert.throws(() => parseManifest(`${VALID}base: 7\n`, '/repo/operator.yaml'), /manifest\.base: expected a non-empty string/);
+});
+
+test('control names the update a daemon runs on its host, with an interval and a timeout', () => {
+  assert.equal(parseManifest(VALID, '/repo/operator.yaml').manifest.control, undefined);
+  const control = parseManifest(`${VALID}control: { update: 'git pull --ff-only' }\n`, '/repo/operator.yaml').manifest.control;
+  assert.deepEqual(control, { update: 'git pull --ff-only', everyMs: 5 * 60_000, timeoutMs: 10 * 60_000 });
+  const tuned = parseManifest(`${VALID}control: { update: 'bash scripts/pull.sh', every: 2m, timeout: 90s }\n`, '/repo/operator.yaml').manifest.control;
+  assert.deepEqual(tuned, { update: 'bash scripts/pull.sh', everyMs: 120_000, timeoutMs: 90_000 });
+  assert.throws(() => parseManifest(`${VALID}control: { every: 2m }\n`, '/repo/operator.yaml'), /control\.update: is required/);
+  assert.throws(() => parseManifest(`${VALID}control: { update: x, often: 2m }\n`, '/repo/operator.yaml'), /control\.often: unknown field/);
+  assert.throws(() => parseManifest(`${VALID}control: { update: x, every: 0 }\n`, '/repo/operator.yaml'), /control\.every/);
+  assert.throws(() => parseManifest(`${VALID}control: pull\n`, '/repo/operator.yaml'), /manifest\.control: expected a mapping/);
+});
+
+test('a manifest records the digest of the text it was read from', () => {
+  assert.equal(parseManifest(VALID, '/repo/operator.yaml').manifest.digest, manifestDigest(VALID));
+  assert.notEqual(parseManifest(`${VALID}# changed\n`, '/repo/operator.yaml').manifest.digest, manifestDigest(VALID));
 });
 
 test('workflows.<name>.notes.start names an operation of its workflow', () => {

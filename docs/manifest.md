@@ -29,6 +29,7 @@ Conventions:
 | `primary` | host name | none | The host that runs the root sessions and every job no workspace pool binds, such as discovery and the monitor; a job for a workspace pool runs where its members are. Required with `root` once any member names a `host`, and then one of the declared hosts. A project on one host leaves it out, and the host it runs on is the primary; with several hosts the names are logical and each machine sets its own in `OPERATOR_HOST`, so no machine's host name is committed. With no host named, a daemon on any other host stays idle, and `operator validate` warns when `primary` is neither this machine nor `OPERATOR_HOST` ([root sessions](root-sessions.md#several-hosts)). |
 | `base` | branch name | none | The branch managed slots (`worktree: true`) start from: a new or reset slot is checked out at `origin/<base>`, fetched just before, whatever the main checkout holds. While the main checkout is on another branch or a detached HEAD, the daemon starts no job - no timer fires and no queued job starts, running jobs finish - and logs one INFO line naming the branch it found and the base; it goes on by itself, with another INFO line, once the checkout is back on the base. The hold acts like a pause - the host's health record shows it under `paused` and the stuck-job check waits - but it is no pause record: `operator pause` and `operator resume` neither see nor change it. When origin has no such branch, or the fetch fails, the job that needed the slot fails with a reason naming the base; the slot is never prepared from another revision. Left out, a slot starts from the branch the main checkout holds, as its origin has it, or from its commit when it is detached, so switching the main checkout changes what every later slot starts from. `operator init` writes the branch origin's HEAD points to, else the one the checkout is on. |
 | `root` | mapping | none | [Root sessions](#root-sessions): the person's communication session and the monitor. |
+| `control` | mapping | none | [Control](#control): the command that keeps each host's checkout, and the manifest the daemon reads from it, current. |
 | `pools` | mapping of name to pool | `{}` | [Pools](#pools). |
 | `workflows` | mapping of name to workflow | required, at least one | [Workflows](#workflows). |
 
@@ -53,6 +54,7 @@ Where the runtime keeps jobs, waits, leases and claims.
 | `runtime.poll` | duration | `10s` | How often it checks running jobs, herdr panes and finished results. |
 | `runtime.leaseTtl` | duration | `2m` | Lifetime of the leader, run and workspace leases between renewals. |
 | `runtime.idleNudge` | duration or `off` | `20m` | An interactive session idle this long without a result is asked to write it or say what it waits for; after two nudges the owner is notified once. An idle session whose result file breaks the contract is told what to fix as soon as it goes idle, then nudged once more and reported like any other; `off` turns this off too. The same interval (30m when `off`) decides when a tab still in use, which the runtime wants to close, becomes a warning and an owner notification. |
+| `runtime.pinnedWait` | duration or `off` | `1h` | In an operation with `fallback: codex`: how far a started task's own provider may reset beyond the moment the other engine is free and the task still waits for it. Past it the task moves to the other engine without its conversation, a live session waiting so long included (README > Provider usage limits); `off` always waits for the same provider. |
 | `runtime.retention` | mapping | | How long job records are kept, by final status: the four rows below. |
 | `runtime.retention.done` | duration | `14d` | How long a finished job's record is kept. A `next` request with the same key maps to the kept job instead of running again. |
 | `runtime.retention.noop` | duration | `1d` | The same for a `noop` job. |
@@ -121,6 +123,21 @@ No workflow may be named `root` once `root` is set.
 | `root.monitor` | mapping, `true` or `false` | on | `false` runs no monitor: failures, stuck jobs and hosts that need a look then reach nobody but the log. |
 | `root.monitor.stuckAfter` | duration | `2h` | A job queued this long without starting is reported to the monitor once per attempt. |
 | `root.monitor.timeout` | duration | `1h` | How long one monitor run may take. |
+
+## Control
+
+A daemon reads its manifest, and the scripts its operations run, from the checkout on its own host,
+and a change that lands on the forge reaches that checkout only when something pulls it. With
+`control`, every daemon - each host's, the primary's and the workers' alike - runs one command in the
+manifest's directory to bring it current, and restarts itself to load a manifest that changed.
+Left out, nothing pulls: a change reaches a host when a person, or one of the project's own
+operations, updates its checkout and restarts the service there.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `control.update` | shell command | required | Run by `/bin/sh -c` in the manifest's directory with the daemon's environment, for example `git pull --ff-only` or the project's own sync script. It runs once right after the daemon starts and then every `every`, never two at once, and not while the host is paused or held off its `base` or in a dry run. When it exits 0 the daemon reads the manifest file again: unchanged, nothing happens; changed and valid, the daemon logs an INFO line, stops as `systemctl --user restart` stops it - its leader lease is released, running jobs keep running and the next daemon adopts them - and `operator run` exits with status 75, so the service manager starts it again on the new manifest (a daemon started by hand ends there and is started again by hand); changed and invalid, it logs an ERROR naming the problems and keeps running on the manifest it loaded, until a valid one lands. A command that exits non-zero, is killed or runs past `timeout` logs an ERROR with the end of its output, credentials scrubbed, and an INFO line once it succeeds again; the daemon keeps running. Each such run is one ERROR in the host's health record, so a failure that passes by itself raises nothing and one that lasts raises the monitor once its errors fall in three separate five-minute periods of an hour - within about fifteen minutes at the default interval, while with `every` longer than about half an hour it stays in the log. The command's output of its last run is in `control-update.log` in `runtime.stateDir`. |
+| `control.every` | duration | `5m` | How often the command runs. |
+| `control.timeout` | duration | `10m` | How long one run may take; past it, the command's process group is killed and the run counts as a failure. |
 
 ## Pools
 
@@ -247,7 +264,7 @@ What runs, where, and how its end is proven.
 | `model` | string | the CLI's, or the Codex agent's | Passed as `--model` (Claude) or `-m` (Codex). Not passed to a fallback run on the other engine. |
 | `args` | list of strings | `[]` | Extra CLI arguments. A `claude` agent run streams `--output-format stream-json --verbose` unless `args` sets an output format. A fallback run on the other engine gets only what translates (see `fallback`). |
 | `env` | mapping of string to string | `{}` | Extra environment for the run. |
-| `fallback` | `codex` or `claude` | none | Opt-in: while the operation's own provider is in a usage-limit cooldown (or cannot run on this host, README > Provider usage limits), a task that has not started runs on the other one. `codex` only on a `claude` operation, and only when every Claude argument translates (`--permission-mode auto`, `default` or `acceptEdits`, `plan` with `access: read`, the output-format flags). `claude` only on a `codex` `agent` operation with a `schema`. Without it, the task waits for its provider. |
+| `fallback` | `codex` or `claude` | none | Opt-in: while the operation's own provider is in a usage-limit cooldown (or cannot run on this host, README > Provider usage limits), a task that has not started runs on the other one, and a started one too once its own provider is further off than `runtime.pinnedWait`. `codex` only on a `claude` operation, and only when every Claude argument translates (`--permission-mode auto`, `default` or `acceptEdits`, `plan` with `access: read`, the output-format flags). `claude` only on a `codex` `agent` operation with a `schema`. Without it, the task waits for its provider. |
 
 The default prompts:
 

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A manifest's new `control: { update, every, timeout }` keeps each host's checkout current: every daemon, worker hosts included, runs the command in the manifest's directory - once at start, then every `every` (default 5m), one at a time and not while paused or held - and when it succeeds and the manifest changed and validates, the daemon stops and `operator run` exits with status 75 so the service starts it again on the new manifest, running jobs adopted; a changed manifest that does not validate, or a failing command, is an ERROR on each run, so one that lasts reaches the monitor through the host's health, and the daemon keeps running on the manifest it loaded.
+- A started task of an operation with `fallback: codex` no longer waits days for its provider: once that provider's usage-limit reset lies more than `runtime.pinnedWait` (default `1h`, or `off`) past the moment the other engine is free, the task moves there without its conversation, and a live session waiting that long is stopped and its task requeued the same way, without spending a retry. A task any host may run moves only once no host has its provider sooner.
 - The README opens with what Operator does for a developer: one task from queue to merge on an animated task board, what the runtime and a workflow each handle, and how to install on hosts and on Herdr Desktop.
 
 ## [0.26.3] - 2026-12-23
