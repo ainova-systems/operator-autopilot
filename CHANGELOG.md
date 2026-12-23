@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.26.2] - 2026-12-23
+
 - `operator herdr install` and `update` place the **Operator** and **Tasks** buttons at the right end of the tab row, in the style of Files and Changes and right before them, or right before the window buttons when Herdr hides Files and Changes; `update` moves the buttons of 0.26.1 there from the start of the tab row.
 - **Operator** opens its view in Herdr's side panel, where Files and Changes open; **Tasks** still opens its board over the window.
 - `operator herdr uninstall` also deletes what Herdr keeps for this package's mods and layout: their data folders, which hold only the side panel each space had open, and the layout's panel state.
