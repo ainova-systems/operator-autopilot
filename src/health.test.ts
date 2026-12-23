@@ -287,3 +287,15 @@ test('the health line shows the primary\'s judgement, not the host\'s own clock'
   assert.match(silent, /\n {2}disk-low since /);
   assert.match(healthLine(record('vm1', at(0), { disk: { error: 'gone' } })), /disk unreadable \(gone\)/);
 });
+
+test('a silence-only watch - a worker watching the primary - raises the silence and nothing of the record\'s content', async () => {
+  const docs = store();
+  const watch = new HealthWatch(docs, undefined, { silenceOnly: true });
+  const bad = { disk: { freeBytes: 2, totalBytes: 100 }, errors: { lastHour: 40, spans: 6, recent: ['x'] }, starts: [at(0).toISOString(), at(1).toISOString(), at(2).toISOString(), at(3).toISOString()] };
+  const writing = await sweep(watch, 0, 30, (m) => [record('vm1', at(m), bad)], ['vm1']);
+  assert.deepEqual(writing, [], 'a primary that keeps writing is the primary\'s own to judge');
+  const quiet = await sweep(watch, 35, 60, () => [record('vm1', at(30), bad)], ['vm1']);
+  assert.deepEqual(unique(quiet), [`host-silent:vm1:${at(30).toISOString()}`]);
+  await sweep(watch, 65, 70, (m) => [record('vm1', at(m), bad)], ['vm1']);
+  assert.equal((await docs.list(HEALTH_EPISODES_COLLECTION)).length, 0, 'the silence ends once the primary writes again, and no other episode opened');
+});

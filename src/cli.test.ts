@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { JobStore, type JobRecord } from './jobs.ts';
+import { readPause } from './pause.ts';
 import { CLI_ENTRY } from './launch.ts';
 import { coolingProvider, rememberQuota } from './provider-quota.ts';
 import { createTestProject, pollUntil, type TestProject } from './test-support/project.ts';
@@ -295,6 +296,80 @@ test('cooldown clear ends this host\'s provider cooldown, once, and only for a h
   assert.match(cleared.stdout, new RegExp(`cleared: codex was cooling down until ${until}; the daemon decides the jobs waiting for a quota again at its next poll`));
   assert.equal(await coolingProvider(p.backend.docs, 'codex', Date.now(), 'vm1'), undefined);
   assert.match((await cli(['cooldown', 'clear', 'codex', '--manifest', manifest], { OPERATOR_HOST: 'vm1' })).stdout, /^codex is not cooling down\n$/);
+});
+
+const ONE_HOST = '  host-slot:\n    workspaces:\n      h: { count: 1, host: vm1, cwd: . }\n';
+
+test('pause, resume and cooldown clear reach another host with --host, through its record alone', async () => {
+  const p = await createTestProject({ pools: ONE_HOST });
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  // File state keeps the test on one machine: the other host is one a daemon leads as.
+  assert.equal(await p.daemon({ host: 'vm2' }).acquireLeader(), true);
+  const paused = await cli(['pause', '--manifest', manifest, '--host', 'vm2', '--reason', 'disk cleanup'], { OPERATOR_HOST: 'vm1' });
+  assert.equal(paused.code, 0, paused.stderr);
+  assert.match(paused.stdout, /pausing/);
+  assert.equal((await readPause(p.backend.docs, 'vm2'))?.reason, 'disk cleanup');
+  assert.equal(await readPause(p.backend.docs, 'vm1'), undefined, 'the asking host is not paused');
+  assert.match((await cli(['resume', '--manifest', manifest, '--host', 'vm2'], { OPERATOR_HOST: 'vm1' })).stdout, /resumed/);
+  assert.equal(await readPause(p.backend.docs, 'vm2'), undefined);
+  const until = new Date(Date.now() + 4 * 24 * 3_600_000).toISOString();
+  await rememberQuota(p.backend.docs, { id: 'w2', provider: 'claude', detectedAt: new Date().toISOString(), until, reason: 'claude usage limit', explicitReset: true }, 'vm2');
+  const cleared = await cli(['cooldown', 'clear', 'claude', '--manifest', manifest, '--host', 'vm2'], { OPERATOR_HOST: 'vm1' });
+  assert.equal(cleared.code, 0, cleared.stderr);
+  assert.equal(await coolingProvider(p.backend.docs, 'claude', Date.now(), 'vm2'), undefined);
+  const unknown = await cli(['pause', '--manifest', manifest, '--host', 'vm9'], { OPERATOR_HOST: 'vm1' });
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /the manifest declares no host vm9 and no daemon runs as it \(hosts: vm1\)/);
+  const single = await createTestProject();
+  projects.push(single);
+  const alone = await cli(['pause', '--manifest', join(single.root, 'operator.yaml'), '--host', 'vm2']);
+  assert.equal(alone.code, 2);
+  assert.match(alone.stderr, /this manifest names none/);
+});
+
+test('order leaves one fixed action for another host, refuses anything else, and orders lists what each did', async () => {
+  const p = await createTestProject({ pools: ONE_HOST });
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  assert.equal(await p.daemon({ host: 'vm2' }).acquireLeader(), true);
+  const placed = await cli(['order', 'vm2', 'update', '--manifest', manifest], { OPERATOR_HOST: 'vm1' });
+  assert.equal(placed.code, 0, placed.stderr);
+  assert.match(placed.stdout, /^order [0-9a-f-]+: update on vm2; its daemon reads its orders every 30 seconds/);
+  for (const refused of [['order', 'vm2', 'rm', '-rf'], ['order', 'vm2', 'shell'], ['order', 'vm2']]) {
+    assert.equal((await cli([...refused, '--manifest', manifest], { OPERATOR_HOST: 'vm1' })).code, 2, refused.join(' '));
+  }
+  const unknown = await cli(['order', 'vm9', 'restart', '--manifest', manifest], { OPERATOR_HOST: 'vm1' });
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /declares no host vm9/);
+  const listed = await cli(['orders', '--manifest', manifest, '--json']);
+  const orders = JSON.parse(listed.stdout) as { host: string; action: string; status: string; by: string }[];
+  assert.deepEqual(orders.map((order) => `${order.host} ${order.action} ${order.status}`), ['vm2 update pending']);
+  assert.match(orders[0]?.by ?? '', /@/);
+  assert.match((await cli(['orders', '--manifest', manifest, '--host', 'vm1'])).stdout, /^no orders\n$/);
+  const single = await createTestProject();
+  projects.push(single);
+  assert.equal((await cli(['order', 'vm2', 'update', '--manifest', join(single.root, 'operator.yaml')])).code, 2, 'one host takes no orders');
+});
+
+test('event --host names a host the manifest declares, the primary\'s event staying the primary\'s', async () => {
+  const p = await createTestProject({ pools: ONE_HOST, topLevel: 'primary: vm1\nroot: { monitor: { stuckAfter: 1h } }' });
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  const store = new JobStore(p.backend.docs, p.manifest.runtime.retentionMs);
+  const raised = await cli(['event', 'disk-check', '--manifest', manifest, '--host', 'vm1', '--id', 'x1']);
+  assert.equal(raised.code, 0, raised.stderr);
+  const job = await store.get(/monitor job (j[0-9a-f]+)/.exec(raised.stdout)?.[1] ?? '');
+  assert.equal(job?.host, undefined);
+  assert.equal(job?.input['runsOn'], 'vm1');
+  const unknown = await cli(['event', 'disk-check', '--manifest', manifest, '--host', 'vm9', '--id', 'x2']);
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /declares no host vm9/);
+  const noPrimary = await createTestProject({ topLevel: 'root: { monitor: { stuckAfter: 1h } }' });
+  projects.push(noPrimary);
+  const refused = await cli(['event', 'disk-check', '--manifest', join(noPrimary.root, 'operator.yaml'), '--host', 'vm1']);
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, /names no hosts with a primary/);
 });
 
 test('validate refuses file state on a manifest naming several hosts, offline too', async () => {

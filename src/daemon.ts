@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { collectRun, readExit } from './collect.ts';
 import { ControlUpdater } from './control.ts';
+import { isOrderAction, listOrders, ORDER_ACTIONS, settleOrder, type HostOrder } from './orders.ts';
 import type { OperationResult } from './contract.ts';
 import { codexFallback, onProvider } from './engines.ts';
 import { cooldownKey, coolingProvider, PROVIDER_COOLDOWNS, quotaFromLines, readEventTail, rememberQuota, unrunnableProvider, type Provider, type QuotaResume, type QuotaWait } from './provider-quota.ts';
 import { OperatorError } from './errors.ts';
-import { countingErrors, DiskReader, ErrorTally, HEALTH_RECORD_MS, HEALTH_SWEEP_MS, HEALTH_TTL_MS, HEALTH_WINDOW_MS, HealthWatch, HOST_HEALTH_COLLECTION, isHealthRecord, scrub, type HostHealth } from './health.ts';
+import { countingErrors, DiskReader, ErrorTally, HEALTH_RECORD_MS, HEALTH_SWEEP_MS, HEALTH_TTL_MS, HEALTH_WINDOW_MS, HealthWatch, HOST_HEALTH_COLLECTION, hostSilent, isHealthRecord, scrub, type HostHealth } from './health.ts';
 import { RUNTIME_VERSION } from './version.ts';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { SUBJECT_TABS_COLLECTION, subjectTabKey, TABS_COLLECTION, type SubjectTab } from './subject-tabs.ts';
@@ -24,7 +25,7 @@ import { declaredHosts, isLocal, namesHosts, ROOT_WORKFLOW, thisHost, type Manif
 import { lastAssistantMessage } from './activity.ts';
 import { droppedDetail, keyOf, NOTE_LIMITS, NOTE_PENDING_MS, noteLine, NoteStore, parseNotes, type NoteRecord } from './notes.ts';
 import { claudeSessionPath } from './claude-session.ts';
-import { deliverInbox, ensureCommunication, isRootHost, jobSummary, postInbox, raiseEvent, waitNotice } from './root.ts';
+import { deliverInbox, ensureCommunication, isRootHost, jobSummary, knownHosts, monitorHost, postInbox, raiseEvent, waitNotice } from './root.ts';
 import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot, type ExtraSlot } from './slots.ts';
 import { ensureWorktree, offBranch, removeWorktree, resetWorktree } from './worktrees.ts';
 import { clearPause, markQuiet, readPause, type PauseRecord } from './pause.ts';
@@ -125,6 +126,14 @@ export function leaderKey(hostScope: string | undefined): string {
   return hostScope === undefined ? 'leader' : `leader.${hostScope}`;
 }
 
+/** How often a daemon reads the orders other hosts left for it. */
+const ORDER_PASS_MS = 30_000;
+
+/** A host's own monitor runs beside the primary's: one at a time on each host, not across them. */
+function exclusiveScope(job: JobRecord): string {
+  return job.workflow === ROOT_WORKFLOW && job.host !== undefined ? job.host : '';
+}
+
 export class Daemon {
   readonly manifest: Manifest;
   readonly backend: StateBackend;
@@ -202,12 +211,17 @@ export class Daemon {
   private lastExtrasRead = 0;
   private lastHealthRecord = 0;
   private lastHealthSweep = 0;
+  private lastOrderPass = Number.NEGATIVE_INFINITY;
+  /** The order pass in flight: an update it carries out may take minutes, and no tick waits on it. */
+  private ordering: Promise<void> | undefined;
   private lastMaintenance = 0;
   /** The errors this daemon logged, for its health record. */
   private readonly errorTally = new ErrorTally();
   private readonly diskReader = new DiskReader();
   /** The primary's judgement of every host's health records, kept between sweeps. */
   private readonly healthWatch: HealthWatch;
+  /** A worker's watch of the primary's health record: only whether it went silent. */
+  private readonly primaryWatch: HealthWatch;
   private readonly startedAt = new Date().toISOString();
   /** This host's daemon starts of the last hour, carried from the record the previous daemon left; read at the first record. */
   private recentStarts: string[] | undefined;
@@ -228,6 +242,7 @@ export class Daemon {
     this.backend = options.backend;
     this.log = countingErrors(options.log, this.errorTally);
     this.healthWatch = new HealthWatch(options.backend.docs, this.log);
+    this.primaryWatch = new HealthWatch(options.backend.docs, this.log, { silenceOnly: true });
     this.herdr = options.herdr;
     this.dryRun = options.dryRun === true;
     this.host = options.host ?? thisHost();
@@ -240,6 +255,11 @@ export class Daemon {
     this.control = this.manifest.control && !this.dryRun
       ? new ControlUpdater({ manifest: this.manifest, log: this.log, restart: () => { this.restartRequested = true; this.stop(); } })
       : undefined;
+  }
+
+  /** Settles once no order is being carried out; tests wait on it. */
+  async ordersIdle(): Promise<void> {
+    await this.ordering;
   }
 
   /** Settles once no control update runs; tests wait on it. */
@@ -510,6 +530,14 @@ export class Daemon {
     await this.refreshHold();
     // Runs in the background, so a slow update never holds the tick; paused or held, the checkout is left as it is.
     if (this.control && !this.paused && this.held === undefined && !this.stopped) this.control.tick(now.getTime());
+    // Orders are explicit, so a pause does not hold them; they run in the background like the update.
+    // Only another host gives orders, so a project on one host reads none.
+    if (!this.dryRun && this.hostScope !== undefined && !this.stopped && this.ordering === undefined && now.getTime() - this.lastOrderPass >= ORDER_PASS_MS) {
+      this.lastOrderPass = now.getTime();
+      this.ordering = this.orderPass().catch((error: unknown) => {
+        this.log.warn('reading this host\'s orders failed; trying again later', { error: errorText(error) });
+      }).finally(() => { this.ordering = undefined; });
+    }
     if (!this.paused && this.held === undefined) await this.fireTimers(now);
     if (now.getTime() - this.lastPoll >= this.manifest.runtime.pollMs) {
       this.lastPoll = now.getTime();
@@ -582,12 +610,16 @@ export class Daemon {
     if (!monitor || this.paused || this.held !== undefined || now.getTime() - this.lastStuckSweep < STUCK_SWEEP_MS) return;
     this.lastStuckSweep = now.getTime();
     for (const job of await this.jobs.list('queued')) {
-      if (job.workflow === ROOT_WORKFLOW) continue;
+      if (job.workflow === ROOT_WORKFLOW) {
+        if (job.host !== undefined) await this.unpinStuckMonitor(job, now, monitor.stuckAfterMs);
+        continue;
+      }
       if (job.notBefore && Date.parse(job.notBefore) > now.getTime()) continue;
       if (job.stuckReported === job.attempt) continue;
       const since = Date.parse(job.history.findLast((entry) => entry.event === 'queued' || entry.event === 'interrupted' || entry.event === 'retry scheduled')?.at ?? job.createdAt);
       if (now.getTime() - since < monitor.stuckAfterMs) continue;
-      const raised = await raiseEvent(this.jobs, this.manifest, { name: 'stuck', id: `stuck:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, 'queued', job.waitingFor), queuedSince: new Date(since).toISOString() } });
+      const host = await this.stuckHost(job);
+      const raised = await raiseEvent(this.jobs, this.manifest, { name: 'stuck', id: `stuck:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, 'queued', job.waitingFor), queuedSince: new Date(since).toISOString() }, ...(host ? { host } : {}) });
       // Recorded on the job, so the attempt is reported once however long it stays queued.
       await this.jobs.update(job.id, (current) => {
         if (current.status !== 'queued' || current.attempt !== job.attempt) return undefined;
@@ -597,6 +629,78 @@ export class Daemon {
       });
       if (raised?.created) this.log.info('a job waits past root.monitor.stuckAfter; the monitor looks at it', { job: job.id, operation: job.operation, subject: job.subject, waitingFor: job.waitingFor });
     }
+  }
+
+  /**
+   * Carries out the orders another host left for this one, oldest first. Each is one of the fixed
+   * actions (orders.ts) and carries no command: an update runs the manifest's own control update, a
+   * restart stops the daemon so its service manager starts it again. Each is logged with who asked
+   * and recorded done or failed with what happened.
+   */
+  private async orderPass(): Promise<void> {
+    for (const order of (await listOrders(this.backend.docs, this.host)).filter((item) => item.status === 'pending')) {
+      if (this.stopped) return;
+      await this.carryOut(order);
+    }
+  }
+
+  private async carryOut(order: HostOrder): Promise<void> {
+    const docs = this.backend.docs;
+    if (!isOrderAction(order.action)) {
+      this.log.warn('refused an order with an unknown action', { order: order.id, action: String(order.action), by: order.by });
+      await settleOrder(docs, order, 'failed', `refused: ${JSON.stringify(order.action)} is no action; only ${ORDER_ACTIONS.join(', ')} are carried out`);
+      return;
+    }
+    this.log.info('carrying out an order', { order: order.id, action: order.action, by: order.by });
+    if (order.action === 'restart') {
+      await settleOrder(docs, order, 'done', 'the daemon stopped for its service manager to start it again; running jobs are picked up again');
+      this.restartRequested = true;
+      this.stop();
+      return;
+    }
+    if (!this.control) {
+      await settleOrder(docs, order, 'failed', 'the manifest declares no control update');
+      return;
+    }
+    if (this.held !== undefined) {
+      await settleOrder(docs, order, 'failed', `the main checkout is on ${this.held}, not the base ${this.manifest.base ?? ''}; nothing is updated until it is back`);
+      return;
+    }
+    const outcome = await this.control.now(Date.now());
+    await settleOrder(docs, order, outcome.ok ? 'done' : 'failed', outcome.result);
+    this.log.info('an order was carried out', { order: order.id, action: order.action, by: order.by, ok: outcome.ok, result: outcome.result });
+  }
+
+  /**
+   * A host's own monitor that has not started within `stuckAfter` - its host paused, held off the
+   * base, or gone before its silence was noticed - moves to the primary's monitor, so no event waits
+   * on a host that does not take it. The input says where it came from.
+   */
+  private async unpinStuckMonitor(job: JobRecord, now: Date, stuckAfterMs: number): Promise<void> {
+    if (job.notBefore && Date.parse(job.notBefore) > now.getTime()) return;
+    const since = Date.parse(job.history.findLast((entry) => entry.event === 'queued' || entry.event === 'interrupted' || entry.event === 'retry scheduled')?.at ?? job.createdAt);
+    if (now.getTime() - since < stuckAfterMs) return;
+    const from = job.host;
+    const moved = await this.jobs.update(job.id, (current) => {
+      if (current.status !== 'queued' || current.host !== from) return undefined;
+      delete current.host;
+      current.input = { ...current.input, runsOn: this.host, movedFrom: from ?? '' };
+      addHistory(current, 'moved to the primary', `the monitor of ${from ?? ''} did not start within root.monitor.stuckAfter`);
+      return current;
+    });
+    if (moved) this.log.warn('a host\'s own monitor did not start in time; the primary\'s looks at its event', { job: job.id, from, event: String(job.input['event'] ?? '') });
+  }
+
+  /**
+   * The host whose own monitor looks at a stuck job: the worker its named workspace member lives on,
+   * which alone can read why it does not start there - unless that host went silent, when the
+   * primary's monitor hears of it, since a silent host's monitor would never start.
+   */
+  private async stuckHost(job: JobRecord): Promise<string | undefined> {
+    const op = this.operation(job);
+    const member = op?.pool && job.member ? this.pools.findMember(op.pool, job.member) : undefined;
+    if (member?.host === undefined || member.host === this.manifest.primary) return undefined;
+    return (await hostSilent(this.backend.docs, member.host)) ? undefined : member.host;
   }
 
   /**
@@ -629,18 +733,40 @@ export class Daemon {
         this.log.warn('recording this host\'s health failed; retrying in a minute', { error: errorText(error) });
       }
     }
-    if (!this.manifest.rootSessions?.monitor || !isRootHost(this.manifest, this.host) || now.getTime() - this.lastHealthSweep < HEALTH_SWEEP_MS) return;
-    this.lastHealthSweep = now.getTime();
-    await this.healthSweep(now, recorded).catch((error: unknown) => this.log.warn('judging the hosts\' health failed; retrying later', { error: errorText(error) }));
+    if (!this.manifest.rootSessions?.monitor || now.getTime() - this.lastHealthSweep < HEALTH_SWEEP_MS) return;
+    if (isRootHost(this.manifest, this.host)) {
+      this.lastHealthSweep = now.getTime();
+      await this.healthSweep(now, recorded).catch((error: unknown) => this.log.warn('judging the hosts\' health failed; retrying later', { error: errorText(error) }));
+    } else if (this.manifest.primary !== undefined && monitorHost(this.manifest, this.host) === this.host) {
+      this.lastHealthSweep = now.getTime();
+      await this.primarySweep(now, this.manifest.primary).catch((error: unknown) => this.log.warn('judging the primary\'s health failed; retrying later', { error: errorText(error) }));
+    }
+  }
+
+  /**
+   * A worker's watch of the primary, which no host would otherwise report: only a silence, since the
+   * primary judges the rest of its own record. The worker's own monitor hears of it, and its result
+   * reaches the person through the inbox, delivered once the primary is back, and this host's
+   * terminal notification meanwhile.
+   */
+  private async primarySweep(now: Date, primary: string): Promise<void> {
+    const record = await this.backend.docs.get<unknown>(HOST_HEALTH_COLLECTION, primary);
+    for (const event of await this.primaryWatch.judge(record ? [{ key: primary, value: record.value }] : [], [primary], now)) {
+      const raised = await raiseEvent(this.jobs, this.manifest, { ...event, host: this.host });
+      if (raised?.created) this.log.warn('the primary has gone quiet; this host\'s monitor looks at it', { primary, event: event.name });
+    }
   }
 
   /** Hands the monitor what the hosts' health records show: a host gone quiet, a disk running full or unreadable, recurring errors, a restart loop. */
   private async healthSweep(now: Date, recorded: boolean): Promise<void> {
-    const hosts = namesHosts(this.manifest) ? [...new Set([...declaredHosts(this.manifest), ...(this.manifest.primary ? [this.manifest.primary] : [])])] : [this.host];
+    const hosts = namesHosts(this.manifest) ? knownHosts(this.manifest) : [this.host];
     const records = await this.backend.docs.list<unknown>(HOST_HEALTH_COLLECTION);
     // Its own record, just written, needs no second sight: a primary that keeps restarting is judged at once.
     for (const event of await this.healthWatch.judge(records, hosts, now, recorded ? this.host : undefined)) {
-      const raised = await raiseEvent(this.jobs, this.manifest, event);
+      // A host's disk, errors and restarts are read best on that host: its own monitor looks at them.
+      // A silent host's monitor would never start, so the primary's looks at a silence.
+      const about = typeof event.detail['host'] === 'string' ? event.detail['host'] : undefined;
+      const raised = await raiseEvent(this.jobs, this.manifest, { ...event, ...(event.name !== 'host-silent' && about ? { host: about } : {}) });
       if (raised?.created) this.log.warn('a host needs a look; the monitor looks at it', { event: event.name, subject: event.subject });
     }
   }
@@ -685,12 +811,20 @@ export class Daemon {
     if (!this.manifest.rootSessions) return;
     const own = job.workflow === ROOT_WORKFLOW;
     if (status === 'failed' && !own) {
-      const raised = await raiseEvent(this.jobs, this.manifest, { name: 'failed', id: `failed:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, status, message) } });
+      // The host that recorded the failure looks at it: the one the run ran on, or the daemon that found
+      // a lapsed run of a host gone quiet.
+      const raised = await raiseEvent(this.jobs, this.manifest, { name: 'failed', id: `failed:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, status, message) }, host: this.host });
       // Without a monitor to look at it first, the failure goes to the person directly.
       if (!raised) await postInbox(this.backend.docs, `f:${job.id}:${job.attempt}`, `${jobTitle(job)} failed: ${message ?? 'see the job'} (operator job ${job.id} shows its history)`);
     }
     if (status === 'needs-input') await postInbox(this.backend.docs, `q:${job.id}:${job.attempt}`, waitNotice(jobTitle(job), message ?? 'see the job'));
-    else if (own && status !== 'noop') await postInbox(this.backend.docs, `m:${job.id}:${job.attempt}`, `monitor ${status}${job.subject ? ` on ${job.subject}` : ''}: ${message ?? 'see the job'}`);
+    else if (own && status !== 'noop') {
+      const text = `monitor ${status}${job.subject ? ` on ${job.subject}` : ''}${job.host ? ` (${job.host})` : ''}: ${message ?? 'see the job'}`;
+      await postInbox(this.backend.docs, `m:${job.id}:${job.attempt}`, text);
+      // A worker's monitor may report the primary itself gone quiet: the inbox waits for the primary,
+      // so this host's terminal says it meanwhile.
+      if (!isRootHost(this.manifest, this.host)) await this.herdr.notify(`operator: monitor on ${this.host}`, text).catch(() => undefined);
+    }
   }
 
   private async readExtraSlots(): Promise<void> {
@@ -1080,7 +1214,7 @@ export class Daemon {
     }
 
     if (op.exclusive) {
-      const busy = (await this.jobs.list('running')).some((other) => other.workflow === job.workflow && other.operation === job.operation);
+      const busy = (await this.jobs.list('running')).some((other) => other.workflow === job.workflow && other.operation === job.operation && exclusiveScope(other) === exclusiveScope(job));
       if (busy) {
         this.deferred.set(job.id, now.getTime() + this.manifest.runtime.pollMs);
         this.log.debug('exclusive operation already running; waiting', { job: job.id, operation: job.operation });
@@ -1168,7 +1302,8 @@ export class Daemon {
     let exclusiveHold: SlotHold | undefined;
     if (op.exclusive && this.hostScope !== undefined) {
       // Every host reads the same queue, so one shared slot keeps the operation to one run at a time.
-      const key = `exclusive.${job.workflow}.${job.operation}`;
+      const scope = exclusiveScope(job) ? `.${exclusiveScope(job)}` : '';
+      const key = `exclusive.${job.workflow}.${job.operation}${scope}`;
       const giveBack = (): Promise<void> => this.releaseRun(job.id, { attempt: job.attempt, host: this.host, runDir: '', startedAt: '', placement: { kind: 'headless' }, lease: { key: leaseKey, token: lease.token }, ...(hold ? { slot: hold } : {}), ...(limitHold ? { limitSlot: limitHold } : {}) });
       const grant = await this.backend.slots.acquire(key, 1, Math.min(DAY_MS, op.timeoutMs + this.leaseTtl), { global: false }).catch(async (error: unknown) => {
         await giveBack();
@@ -1179,7 +1314,7 @@ export class Daemon {
         this.deferred.set(job.id, now.getTime() + Math.max(this.manifest.runtime.pollMs, grant.retryAfterMs));
         return;
       }
-      exclusiveHold = { pool: `exclusive:${job.workflow}/${job.operation}`, kind: 'limit', key, token: grant.token, global: false };
+      exclusiveHold = { pool: `exclusive:${job.workflow}/${job.operation}${scope}`, kind: 'limit', key, token: grant.token, global: false };
       this.pools.adopt(job.id, exclusiveHold);
     }
     const pending: JobRun = { ...(op.engine !== 'command' ? { provider: op.engine } : {}), ...(op.contractResult ? { codexContract: true } : {}), attempt: job.attempt, host: this.host, runDir: '', startedAt: now.toISOString(), placement: { kind: 'headless' }, lease: { key: leaseKey, token: lease.token }, ...(hold ? { slot: hold } : {}), ...(limitHold ? { limitSlot: limitHold } : {}), ...(exclusiveHold ? { exclusiveSlot: exclusiveHold } : {}) };
@@ -1280,6 +1415,8 @@ export class Daemon {
    */
   private placementHere(job: JobRecord, op: OperationSpec): 'here' | 'elsewhere' | 'any' {
     if (this.hostScope === undefined) return 'here';
+    // A host's own monitor handles that host's event there and nowhere else.
+    if (job.workflow === ROOT_WORKFLOW && job.host !== undefined) return job.host === this.host ? 'here' : 'elsewhere';
     const pool = op.pool ? this.manifest.pools.get(op.pool) : undefined;
     // A primary takes every job no workspace pool binds: discovery, the root's monitor and the like.
     if (pool?.kind !== 'workspaces') return this.manifest.primary ? (this.manifest.primary === this.host ? 'here' : 'elsewhere') : 'any';
@@ -2019,7 +2156,7 @@ export class Daemon {
     }
     if (result.wait) {
       const member = result.wait.member ?? stay(result.wait.resume);
-      await this.waits.open(this.manifest.project, job.workflow, job.id, job.attempt, { ...result.wait, ...(member ? { member } : {}) });
+      await this.waits.open(this.manifest.project, job.workflow, job.id, job.attempt, { ...result.wait, ...(member ? { member } : {}) }, job.workflow === ROOT_WORKFLOW ? job.host : undefined);
       // The answer resumes this operation in this workspace under the question's subject: the
       // session that asked moves there with it. Without the move the answer starts a new session.
       if (run.placement.retained && result.wait.subject !== job.subject && result.wait.resume === job.operation && member === run.slot?.member) {
