@@ -19,7 +19,8 @@ const TABS = 'mods/' + TABS_MOD + '/main.js';
 
 function profile(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'operator buttons-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Windows can hold a file of the stand-in a moment after it exits; retry rather than fail the test.
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const home = join(dir, 'profile');
   // A stand-in for herdr-app. The file "mode" says what it answers: open, closed, stuck
   // (open, but a switch has no effect) or anything else (an answer that cannot be read).
