@@ -22,7 +22,8 @@ failed and stuck jobs and into hosts that need a look ([Root sessions](#root-ses
 On the workstation with Herdr Desktop 0.1.21 and Node.js 24 or newer, put `herdr-app` on
 `PATH` and run the following command outside any project. **Operator** and **Tasks** buttons appear
 at the right end of the tab row, beside Files and Changes: Operator opens a side panel with every
-project's machines, slots, questions and failures, Tasks opens the task board. Both are also in the
+project's machines, slots, questions and failures and shows how many questions wait, Tasks opens the
+task board. Both are also in the
 command palette. The installer adds only its own mods and its own buttons, and leaves everything else
 in the window as it is.
 
