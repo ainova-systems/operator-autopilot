@@ -177,7 +177,7 @@ export class ControlUpdater {
       return;
     }
     this.lastStart = now;
-    this.running = this.update(now).catch((error: unknown) => {
+    this.running = this.update(now).then(() => undefined, (error: unknown) => {
       this.log.error('the control update could not be judged; it runs again at its next interval', { error: errorText(error) });
     }).finally(() => { this.running = undefined; });
   }
@@ -192,13 +192,32 @@ export class ControlUpdater {
     await this.recording;
   }
 
-  private async update(now: number): Promise<void> {
+  /**
+   * Runs the update now, whatever its interval - an order from another host - after any that runs
+   * already, and answers what it did; `ok` is false when it failed or found a manifest it cannot load.
+   */
+  async now(at: number): Promise<{ ok: boolean; result: string }> {
+    // Checked and started with no await between, so a timed run cannot start in the gap.
+    while (this.running) await this.running;
+    if (this.stopped) return { ok: false, result: 'the daemon is stopping; nothing was updated' };
+    if (this.restarting) return { ok: true, result: 'the daemon already restarts to load a changed manifest' };
+    this.lastStart = at;
+    let outcome: { ok: boolean; result: string } = { ok: false, result: 'the control update could not be judged' };
+    this.running = this.update(at).then((answer) => { outcome = answer; }, (error: unknown) => {
+      this.log.error('the control update could not be judged; it runs again at its next interval', { error: errorText(error) });
+      outcome = { ok: false, result: `the control update could not be judged: ${errorText(error)}` };
+    }).finally(() => { this.running = undefined; });
+    await this.running;
+    return outcome;
+  }
+
+  private async update(now: number): Promise<{ ok: boolean; result: string }> {
     const control = this.manifest.control;
-    if (!control) return;
+    if (!control) return { ok: false, result: 'the manifest declares no control update' };
     await mkdir(this.manifest.runtime.stateDir, { recursive: true });
     // A daemon that stopped while its update ran leaves the command running: the next waits for it, and
     // ends it once it runs past the timeout no daemon is left to enforce.
-    if (await this.leftRunning(control.timeoutMs)) return;
+    if (await this.leftRunning(control.timeoutMs)) return { ok: false, result: 'an earlier control update still runs; this one did not start' };
     const startedAt = Date.now();
     const outcome = await this.run(control.update, this.manifest.root, control.timeoutMs, join(this.manifest.runtime.stateDir, OUTPUT_FILE));
     if (outcome.unguarded !== undefined) this.log.warn('could not record the running control update; a daemon started meanwhile would not wait for it', { error: outcome.unguarded });
@@ -206,7 +225,7 @@ export class ControlUpdater {
     if (failed !== undefined) {
       this.log.error('the control update failed; the daemon keeps running on the manifest it loaded', { command: control.update, error: failed, output: tail(outcome.output) });
       this.failing = true;
-      return;
+      return { ok: false, result: `the control update failed: ${failed}` };
     }
     if (this.failing) {
       this.log.info('the control update succeeds again', { command: control.update });
@@ -217,29 +236,32 @@ export class ControlUpdater {
     let text: string;
     try { text = await readFile(this.manifest.path, 'utf8'); } catch (error) {
       this.log.warn('could not read the manifest after the control update; the daemon keeps running on the one it loaded', { manifest: this.manifest.path, error: errorText(error) });
-      return;
+      return { ok: false, result: 'the control update ran, and the manifest could not be read after it' };
     }
     const digest = manifestDigest(text);
-    if (this.loaded === undefined) { this.loaded = digest; return; }
-    if (digest === this.loaded) return;
+    if (this.loaded === undefined) { this.loaded = digest; return { ok: true, result: 'updated; the manifest is unchanged' }; }
+    if (digest === this.loaded) return { ok: true, result: 'updated; the manifest is unchanged' };
     let next: Manifest;
     try {
       next = parseManifest(text, this.manifest.path).manifest;
     } catch (error) {
       const problems = error instanceof ManifestError ? error.problems.join('; ') : errorText(error);
       this.log.error('the manifest changed but does not validate; the daemon keeps running on the one it loaded and restarts once a valid one lands', { manifest: this.manifest.path, error: problems });
-      return;
+      return { ok: false, result: 'updated, but the changed manifest does not validate; the daemon keeps running on the one it loaded' };
     }
     // A manifest that parses can still fail the start: a restart into it would loop, and a looping
     // daemon runs no update that could bring the fix.
     const problems = await this.check(next);
     if (problems.length > 0) {
       this.log.error('the manifest changed but the daemon could not start on it; it keeps running on the one it loaded and restarts once one it can start on lands', { manifest: this.manifest.path, error: problems.join('; ') });
-      return;
+      return { ok: false, result: `updated, but the daemon could not start on the changed manifest (${problems.join('; ')}); it keeps running on the one it loaded` };
     }
     this.pending = { digest, manifest: next };
     // The tick's clock moved on while the command ran.
     await this.tryRestart(now + (Date.now() - startedAt), true);
+    if (this.restarting) return { ok: true, result: 'updated; the manifest changed, so the daemon restarts to load it' };
+    if (this.pending) return { ok: true, result: 'updated; the manifest changed, and the daemon restarts to load it once it may - the host is paused, held off its base, or restarted for a change less than ten minutes ago' };
+    return { ok: true, result: 'updated; the manifest changed again meanwhile and is judged at the next update' };
   }
 
   /** Whether the command an earlier daemon's update left is still running; it is killed past its timeout. */

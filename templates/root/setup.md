@@ -50,7 +50,7 @@ Read this before choosing any setting: the settings below only make sense agains
 The kinds and every key are in the Operator repository's docs/manifest.md > Operations; in short:
 
 - **Root sessions and slots.** You and the monitor are the root sessions, on the project's main
-  checkout. Slots are worktrees of it where the runtime places runs, one task at a time.
+  checkout; with several hosts, each host's own monitor handles what happens there. Slots are worktrees of it where the runtime places runs, one task at a time.
 - **Kinds.** `script` runs a shell command. `agent` runs an agent CLI that answers once and exits
   (`claude -p`, `codex exec`): nobody can talk to it, so it suits unattended runs such as
   background checks. `interactive` is a normal Claude session in a tab that the person can question

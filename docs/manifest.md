@@ -131,7 +131,10 @@ and a change that lands on the forge reaches that checkout only when something p
 `control`, every daemon - each host's, the primary's and the workers' alike - runs one command in the
 manifest's directory to bring it current, and restarts itself to load a manifest that changed.
 Left out, nothing pulls: a change reaches a host when a person, or one of the project's own
-operations, updates its checkout and restarts the service there.
+operations, updates its checkout and restarts the service there. `operator order <host> update`
+runs the command on that host at once, paused or not - the restart a changed manifest needs still waits
+as above - and `operator order <host> restart` restarts its daemon unless the manifest on disk is one
+it could not start on (docs/root-sessions.md > Several hosts).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

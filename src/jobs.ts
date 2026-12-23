@@ -78,6 +78,8 @@ export interface JobRecord {
   stuckReported?: number;
   /** The workspace member the job runs in, when its request named one. */
   member?: string;
+  /** A root monitor run pinned to the host whose event it handles: it starts there and nowhere else. */
+  host?: string;
   run?: JobRun;
   outcome?: JobOutcome;
   history: { at: string; event: string; detail?: string }[];
@@ -161,6 +163,8 @@ export interface EnqueueRequest {
   trigger: { id: string; name: string; kind: TriggerKind };
   notBefore?: string;
   member?: string;
+  /** Pins a root monitor run to a host (JobRecord.host). */
+  host?: string;
 }
 
 /** Creates the job unless one with the same dedupe key exists; answers which happened. */
@@ -182,6 +186,7 @@ export async function enqueue(store: JobStore, request: EnqueueRequest): Promise
     history: [{ at: now, event: 'queued', detail: `${request.trigger.kind} ${request.trigger.name}` }],
     ...(request.notBefore ? { notBefore: request.notBefore } : {}),
     ...(request.member ? { member: request.member } : {}),
+    ...(request.host ? { host: request.host } : {}),
   };
   return { id, created: (await store.create(job)) === 'created' };
 }
