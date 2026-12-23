@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import type { Daemon } from './daemon.ts';
 import { enqueue } from './jobs.ts';
 import { requestPause } from './pause.ts';
-import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
+import { raiseEvent, ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
+import { fireTrigger } from './triggers.ts';
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, extraSlotKey, listExtraSlots, updateExtraSlot, type ExtraSlot } from './slots.ts';
-import { createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
+import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 
 const projects: TestProject[] = [];
 after(async () => { for (const p of projects) await p.cleanup(); });
@@ -305,6 +306,7 @@ test('the primary hands the monitor a host that went quiet, once per silence, wh
   assert.equal(silent?.input['event'], 'host-silent');
   assert.equal(silent?.input['host'], 'vm2');
   assert.equal(silent?.subject, 'host-vm2');
+  assert.equal(silent?.host, undefined, 'a silent worker\'s monitor would never start: the primary\'s looks at it');
   await run(30, 40);
   assert.equal((await jobsBy(vm1, 'monitor')).length, 1, 'one silence is reported once');
   await run(45, 55, [45, 50, 55]);
@@ -312,7 +314,10 @@ test('the primary hands the monitor a host that went quiet, once per silence, wh
   await run(60, 75);
   assert.equal((await jobsBy(vm1, 'monitor')).length, 2, 'a new silence is a new event');
   for (const minute of [80, 85, 90, 95, 100]) await vm2.poll(at(minute));
-  assert.equal((await jobsBy(vm2, 'monitor')).length, 2, 'a worker judges no host');
+  const fromWorker = (await jobsBy(vm2, 'monitor')).filter((job) => job.host === 'vm2');
+  assert.equal((await jobsBy(vm2, 'monitor')).length, 3, 'a worker judges only the primary');
+  assert.equal(fromWorker.length, 1);
+  assert.equal(fromWorker[0]?.subject, 'host-vm1', 'the primary gone quiet, reported by the worker');
 });
 
 test('errors a daemon logs in three five-minute spans of an hour reach the monitor once, a single burst does not', async () => {
@@ -453,4 +458,147 @@ test('a daemon whose ticks fail while its health record is due names that in its
   }
   const record = await get<{ writeFailedAt?: string; errors: { lastHour: number } }>('host-health', daemon.host);
   assert.ok((record?.value.errors.lastHour ?? 0) >= 1, 'the failed ticks are counted, and the record says why they are not the host\'s');
+});
+
+const ROOTED_HOSTS = { topLevel: `${ROOT}\nprimary: vm1`, pools: TWO_HOSTS };
+
+test('a job that fails on a worker goes to that worker\'s own monitor, which runs there and keeps the host for its answer', async () => {
+  const p = await project({ ...ROOTED_HOSTS, extraOperations: "      broken: { kind: script, command: 'exit 3', pool: worker-slot }" });
+  const wait = { on: 'answer', subject: 'task-w', resume: 'monitor', key: 'k1', input: { event: 'answered' } };
+  fakeClaude(p.root, { status: 'needs-input', message: 'restart the service there?', wait });
+  const notices: string[] = [];
+  const vm1 = p.daemon({ host: 'vm1' });
+  const vm2 = p.daemon({ host: 'vm2', herdr: { ...absentHerdr, notify: async (title: string, body: string) => { notices.push(`${title}: ${body}`); } } });
+  assert.equal(await vm1.acquireLeader(), true);
+  assert.equal(await vm2.acquireLeader(), true);
+  await enqueue(vm2.jobs, { project: 'demo', workflow: 'demo', operation: 'broken', subject: 'task-w', input: {}, trigger: { id: 'w1', name: 'test', kind: 'manual' } });
+  await pollUntil(vm2, async () => (await jobsBy(vm2, 'monitor')).length > 0);
+  const [monitor] = await jobsBy(vm2, 'monitor');
+  assert.equal(monitor?.host, 'vm2');
+  assert.equal(monitor?.input['runsOn'], 'vm2');
+  for (let i = 0; i < 3; i += 1) await vm1.poll();
+  assert.notEqual((await vm1.jobs.get(monitor!.id))?.run?.host, 'vm1', 'the primary leaves a worker\'s monitor to it');
+  await pollUntil(vm2, async () => (await vm2.jobs.get(monitor!.id))?.status === 'needs-input');
+  assert.equal((await vm2.jobs.get(monitor!.id))?.run?.host, 'vm2');
+  const notice = (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).find((item) => item.key.startsWith('q:'));
+  assert.match(notice?.value.text ?? '', /restart the service there\?/);
+  const resumed = await fireTrigger(p.manifest, vm1.jobs, vm1.waits, { workflow: 'root', name: 'answer', subject: 'task-w', key: 'k1', input: { answer: 'yes' } });
+  assert.equal(resumed.resumed.length, 1);
+  assert.equal((await vm1.jobs.get(resumed.resumed[0]!.jobId))?.host, 'vm2', 'the answer resumes the monitor on the host that asked');
+  assert.equal(notices.length, 0, 'a question reaches the person through the inbox alone');
+});
+
+test('a worker\'s monitor result reaches the inbox and the worker\'s terminal', async () => {
+  const p = await project({ ...ROOTED_HOSTS, extraOperations: "      broken: { kind: script, command: 'exit 3', pool: worker-slot }" });
+  fakeClaude(p.root, { status: 'done', message: 'cleaned the run directories' });
+  const notices: string[] = [];
+  const vm2 = p.daemon({ host: 'vm2', herdr: { ...absentHerdr, notify: async (title: string, body: string) => { notices.push(`${title}: ${body}`); } } });
+  assert.equal(await p.daemon({ host: 'vm1' }).acquireLeader(), true);
+  assert.equal(await vm2.acquireLeader(), true);
+  await enqueue(vm2.jobs, { project: 'demo', workflow: 'demo', operation: 'broken', subject: 'task-n', input: {}, trigger: { id: 'n1', name: 'test', kind: 'manual' } });
+  await pollUntil(vm2, async () => (await jobsBy(vm2, 'monitor')).some((job) => job.status === 'done'));
+  const inbox = (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).map((item) => item.value.text);
+  assert.ok(inbox.includes('monitor done on task-n (vm2): cleaned the run directories'), inbox.join('\n'));
+  assert.deepEqual(notices, ['operator: monitor on vm2: monitor done on task-n (vm2): cleaned the run directories']);
+});
+
+test('a stuck job bound to a worker\'s slot goes to that worker\'s monitor, unless the worker went silent', async () => {
+  const p = await project({ ...ROOTED_HOSTS, extraOperations: "      remote: { kind: script, command: 'true', pool: worker-slot }" });
+  fakeClaude(p.root, { status: 'noop' });
+  const vm1 = p.daemon({ host: 'vm1' });
+  assert.equal(await vm1.acquireLeader(), true);
+  await enqueue(vm1.jobs, { project: 'demo', workflow: 'demo', operation: 'remote', subject: 'bound', input: {}, member: 'r1', trigger: { id: 'r1', name: 'test', kind: 'manual' } });
+  await enqueue(vm1.jobs, { project: 'demo', workflow: 'demo', operation: 'remote', subject: 'unbound', input: {}, trigger: { id: 'r2', name: 'test', kind: 'manual' } });
+  await vm1.poll(new Date(Date.now() + 2 * 3_600_000));
+  const bySubject = new Map((await jobsBy(vm1, 'monitor')).map((job) => [job.subject, job]));
+  assert.equal(bySubject.get('bound')?.host, 'vm2');
+  assert.equal(bySubject.get('bound')?.input['runsOn'], 'vm2');
+  assert.equal(bySubject.get('unbound')?.host, undefined, 'a job no member binds is the primary\'s to look at');
+  assert.equal(bySubject.get('unbound')?.input['runsOn'], 'vm1');
+  await p.backend.docs.create('host-health-episodes', 'host-silent.vm2', { host: 'vm2', name: 'host-silent', since: new Date().toISOString() });
+  await enqueue(vm1.jobs, { project: 'demo', workflow: 'demo', operation: 'remote', subject: 'silent', input: {}, member: 'r1', trigger: { id: 'r3', name: 'test', kind: 'manual' } });
+  await vm1.poll(new Date(Date.now() + 5 * 3_600_000));
+  const silent = (await jobsBy(vm1, 'monitor')).find((job) => job.subject === 'silent');
+  assert.equal(silent?.host, undefined, 'a silent worker\'s monitor would never start');
+});
+
+test('a worker\'s errors go to its own monitor, its silence to the primary\'s', async () => {
+  const p = await project(ROOTED_HOSTS);
+  fakeClaude(p.root, { status: 'noop' });
+  const vm1 = p.daemon({ host: 'vm1' });
+  const vm2 = p.daemon({ host: 'vm2' });
+  assert.equal(await vm1.acquireLeader(), true);
+  assert.equal(await vm2.acquireLeader(), true);
+  const start = Date.now();
+  const at = (minutes: number): Date => new Date(start + minutes * 60_000);
+  const tally = vm2['errorTally'];
+  for (const minute of [0, 5, 10, 15, 20]) {
+    if (minute > 0) tally.record('observing a running job failed', at(minute - 3).getTime());
+    await vm2.poll(at(minute));
+    await vm1.poll(at(minute));
+  }
+  const errors = (await jobsBy(vm1, 'monitor')).find((job) => job.input['event'] === 'errors');
+  assert.equal(errors?.input['host'], 'vm2');
+  assert.equal(errors?.host, 'vm2');
+  assert.equal(errors?.input['runsOn'], 'vm2');
+  for (const minute of [25, 30, 35, 40, 45]) await vm1.poll(at(minute));
+  const silent = (await jobsBy(vm1, 'monitor')).find((job) => job.input['event'] === 'host-silent');
+  assert.equal(silent?.input['host'], 'vm2');
+  assert.equal(silent?.host, undefined);
+  assert.equal(silent?.input['runsOn'], 'vm1');
+});
+
+test('a worker reports the primary gone quiet to its own monitor, once per silence, and judges nothing else of it', async () => {
+  const p = await project(ROOTED_HOSTS);
+  fakeClaude(p.root, { status: 'noop' });
+  const vm1 = p.daemon({ host: 'vm1' });
+  const vm2 = p.daemon({ host: 'vm2' });
+  assert.equal(await vm1.acquireLeader(), true);
+  assert.equal(await vm2.acquireLeader(), true);
+  const start = Date.now();
+  const at = (minutes: number): Date => new Date(start + minutes * 60_000);
+  // The primary logs errors in three spans: its own judgement of its record is its own affair.
+  const tally = vm1['errorTally'];
+  for (const minute of [0, 5, 10]) {
+    tally.record('observing a running job failed', at(minute + 1).getTime());
+    await vm1.poll(at(minute));
+    await vm2.poll(at(minute));
+  }
+  const workerEvents = async () => (await jobsBy(vm2, 'monitor')).filter((job) => job.host === 'vm2');
+  assert.equal((await workerEvents()).length, 0, 'a primary that keeps writing is fine');
+  for (const minute of [15, 20, 25, 30]) await vm2.poll(at(minute));
+  const [silent, ...others] = await workerEvents();
+  assert.equal(others.length, 0);
+  assert.equal(silent?.input['event'], 'host-silent');
+  assert.equal(silent?.input['host'], 'vm1');
+  assert.equal(silent?.subject, 'host-vm1');
+  assert.equal(silent?.input['runsOn'], 'vm2');
+  for (const minute of [35, 40]) await vm2.poll(at(minute));
+  assert.equal((await workerEvents()).length, 1, 'one silence is reported once');
+  for (const minute of [45, 50]) { await vm1.poll(at(minute)); await vm2.poll(at(minute)); }
+  assert.equal(await p.backend.docs.get('host-health-episodes', 'host-silent.vm1'), undefined, 'the silence ended once the primary wrote again');
+  for (const minute of [55, 60, 65, 70]) await vm2.poll(at(minute));
+  assert.equal((await workerEvents()).length, 2, 'a new silence is a new event');
+});
+
+test('a worker\'s monitor runs beside the primary\'s, and one at a time on that worker', async () => {
+  const p = await project(ROOTED_HOSTS);
+  const bin = join(p.root, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nsleep 2\nprintf '%s' '${JSON.stringify({ contract: 1, status: 'noop' })}' > "$OPERATOR_RESULT"\n`);
+  chmodSync(join(bin, 'claude'), 0o755);
+  process.env['PATH'] = `${bin}:${process.env['PATH'] ?? ''}`;
+  const vm1 = p.daemon({ host: 'vm1' });
+  const vm2 = p.daemon({ host: 'vm2' });
+  assert.equal(await vm1.acquireLeader(), true);
+  assert.equal(await vm2.acquireLeader(), true);
+  const primary = await raiseEvent(vm1.jobs, p.manifest, { name: 'check', id: 'p1', subject: 'a', detail: {} });
+  const first = await raiseEvent(vm1.jobs, p.manifest, { name: 'check', id: 'w1', subject: 'b', detail: {}, host: 'vm2' });
+  const second = await raiseEvent(vm1.jobs, p.manifest, { name: 'check', id: 'w2', subject: 'c', detail: {}, host: 'vm2' });
+  for (let i = 0; i < 5; i += 1) { await vm1.poll(); await vm2.poll(); }
+  const status = async (id: string | undefined) => (await vm1.jobs.get(id ?? ''))?.status;
+  assert.equal(await status(primary?.id), 'running');
+  const running = [await status(first?.id), await status(second?.id)];
+  assert.deepEqual(running.sort(), ['queued', 'running'], 'one monitor at a time on the worker');
+  await pollUntil(vm2, async () => (await status(first?.id)) === 'noop' && (await status(second?.id)) === 'noop');
 });

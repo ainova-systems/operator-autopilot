@@ -234,6 +234,11 @@ interface Seen {
 
 const episodeKey = (name: HealthEventName, host: string): string => `${name}.${host}`;
 
+/** Whether a host is in an open silence: its record stopped changing and it has not written since. */
+export async function hostSilent(docs: DocStore, host: string): Promise<boolean> {
+  return (await docs.get<HealthEpisode>(HEALTH_EPISODES_COLLECTION, episodeKey('host-silent', host))) !== undefined;
+}
+
 /**
  * The primary's judgement of the hosts' health records. Every age is measured on the primary's own
  * clock - since it saw a host's record change - so a host whose clock runs off is never taken for
@@ -257,10 +262,13 @@ export class HealthWatch {
   private lastJudged: number | undefined;
   private readonly docs: DocStore;
   private readonly log: Logger | undefined;
+  /** Judges only whether a host went silent: a worker's watch of the primary, which judges its own record's content. */
+  private readonly silenceOnly: boolean;
 
-  constructor(docs: DocStore, log?: Logger) {
+  constructor(docs: DocStore, log?: Logger, options: { silenceOnly?: boolean } = {}) {
     this.docs = docs;
     this.log = log;
+    this.silenceOnly = options.silenceOnly === true;
   }
 
   /** `own` names the caller's host when it just wrote that record itself: it needs no second sight to be judged. */
@@ -314,6 +322,7 @@ export class HealthWatch {
     }
     if (!seen.written) return;
     await this.close(episodes, 'host-silent', host);
+    if (this.silenceOnly) return;
     const { disk, errors } = record;
     const share = 'freeBytes' in disk ? (disk.totalBytes > 0 ? disk.freeBytes / disk.totalBytes : undefined) : undefined;
     const backendFailing = record.writeFailedAt !== undefined && Date.parse(record.at) - Date.parse(record.writeFailedAt) < HOUR_MS;

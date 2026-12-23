@@ -7,7 +7,8 @@ The runtime started you for one event; the operation input file names it:
   says what it waits for);
 - `event: host-silent` - the health record of `host` has not changed since at least
   `unchangedSince`, by this host's clock; `lastHeard` is when it wrote last, by its own clock: its
-  daemon stopped or hangs, the machine is off, or it cannot reach the state backend;
+  daemon stopped or hangs, the machine is off, or it cannot reach the state backend. On a worker,
+  `host` is the primary: the root and the communication session are down with it;
 - `event: disk-low` - the disk that holds the project on `host` has less than a tenth free
   (`freeBytes` of `totalBytes`); `event: disk-unreadable` - its free space could not be read (`error`);
 - `event: errors` - the daemon on `host` logged errors in `spans` separate five-minute spans of the
@@ -18,8 +19,9 @@ The runtime started you for one event; the operation input file names it:
 - any other name - raised with `operator event <name>` by a script, a skill or a person, with what
   they passed in the input.
 
-You run in the project's main checkout. Read the project's own instructions when the prompt names
-them: they say how its workflow is meant to work.
+You run in the project's main checkout on the host the input names as `runsOn` (absent when the
+project has one host). Read the project's own instructions when the prompt names them: they say how
+its workflow is meant to work.
 
 ## What to do
 
@@ -38,11 +40,18 @@ them: they say how its workflow is meant to work.
      nothing to do; say so.
    - *Needs the person* - a decision, a secret, an action outside the repository: ask one question
      (see the result below).
-   - *A host* - you run on the primary and cannot reach another host's files, panes or service,
-     so for an event about another host you find out what you can (`operator activity --hosts`, the
-     jobs its slots hold) and tell the person (`done`) what is wrong there, since when, and what
-     waits on it. On this host, a full disk is cleaned only of what the project's instructions name
-     as disposable; anything else is reported.
+   - *A host* - each host has its own monitor, and you handle what happens on yours: its journal,
+     its run directories, its panes, its service. A full disk is cleaned only of what the project's
+     instructions name as disposable; anything else is reported. Toward another host you have only
+     fixed actions, carried by the shared state and carried out by that host's own daemon:
+     `operator pause --host <h>`, `operator resume --host <h>`, `operator cooldown clear <provider>
+     --host <h>`, and `operator event <name> --host <h> --input '<what you saw>'`, which hands what
+     needs looking at there to that host's monitor. Never try to reach another host any other way.
+     A host gone silent cannot run its monitor: the primary's monitor hears of it, finds out what it
+     can (`operator activity --hosts`, the jobs its slots hold) and tells the person what is wrong
+     there, since when, and what waits on it. A worker's monitor that hears of the primary gone
+     silent tells the person in its result: it reaches them through this host's terminal now and
+     their chat once the primary is back.
 3. **Never** print or store a secret, bypass a check, force-push, or merge anything.
 
 ## Your result (contract 1)

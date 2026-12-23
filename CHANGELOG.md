@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- With several hosts each host runs its own monitor, for what happens there: a failed job on the host that recorded it, a stuck job on the host of the member it is bound to, a host's disk, errors and restarts on that host, one monitor at a time on each; a silent worker still goes to the primary's monitor, and each worker now watches the primary's record, so a primary gone silent reaches the worker's monitor and its terminal. The monitor's input names the host it runs on (`runsOn`).
+- Another host is reached only through fixed actions its daemon carries out from the shared state: `operator pause`, `operator resume` and `operator cooldown clear` take `--host h`, and `operator event <name> --host h` hands an event to that host's monitor.
+
 ## [0.26.3] - 2026-12-23
 
 - The **Operator** button in Herdr Desktop shows how many questions wait for an answer, in a small accent badge after its label (a dot on its icon in a narrow row), kept current while the window shows without opening the panel; `operator herdr update` adds it to the buttons of 0.26.2 in place.

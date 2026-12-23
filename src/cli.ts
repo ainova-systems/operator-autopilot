@@ -30,7 +30,7 @@ import type { StateBackend } from './state/types.ts';
 import { fireTrigger } from './triggers.ts';
 import { baseInUse, validateProject } from './validate.ts';
 import { credentialsFileFor, ensureCredentialsFile, manifestName, preflight, scaffold, trustAdvice } from './init.ts';
-import { ensureCommunication, isRootHost, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
+import { ensureCommunication, isRootHost, knownHosts, raiseEvent, ROOT_EVENTS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText } from './root.ts';
 import { allStatusText, buildStatus, serviceProjects, statusText, type ProjectStatus } from './status.ts';
 import { allTasksText, buildTask, buildTasks, clearTasks, projectId, taskLimit, taskPhases, tasksText, taskText, TASK_PHASES, TASKS_COLLECTION, type ProjectTasks } from './tasks.ts';
 import { releaseSlot, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION } from './slot-holds.ts';
@@ -84,10 +84,11 @@ Commands:
   slot release <pool> <member>     Free a member a subject still holds: its hold ends, and the waits, queued
                                    jobs and tabs recorded before now no longer keep other subjects out
   event <name>                     Hand an event to the root's monitor [--subject s] [--input json] [--id id]
-  pause                            Start no new job while running ones finish; --wait until none runs.
-                                   The service resumes by itself when it starts again
-  resume                           End a pause
-  cooldown clear <claude|codex>    End this host's usage-limit cooldown of a provider whose usage is back early
+                                   [--host h: that host's own monitor]
+  pause                            Start no new job on this host (--host h: on that one) while running ones finish;
+                                   --wait until none runs. The service resumes by itself when it starts again
+  resume                           End a pause [--host h]
+  cooldown clear <claude|codex>    End this host's usage-limit cooldown of a provider whose usage is back early [--host h]
   service <install|uninstall|status> <project>
                                    Run the daemon as the systemd user service operator@<project> (Linux)
   state <get|put|list|delete> <collection> [key]
@@ -113,7 +114,8 @@ Options:
   --project <name>      init: the project name (default: the checkout's directory name)
   --state <provider>    init: file keeps the state on this host (default); ainoflow shares it, as more hosts need
   --terminal <t>        init: where watched runs open, hc (Herdr Core, the default) or herdr; an existing operator.yaml keeps its own
-  --host <h>            slot add: the host whose slot it is (default: the primary)
+  --host <h>            slot add: the host whose slot it is (default: the primary); pause, resume, cooldown clear:
+                        the host whose record it is (default: this one); event: the host whose monitor handles it
   --hosts               activity: every host's health and running jobs
   --all                 status, tasks: every project set up as a service for this user (~/.config/operator/*.env)
   --limit <n>           tasks: at most this many tasks (default 200, at most 1000)
@@ -526,16 +528,23 @@ async function commandTabs(values: Values): Promise<number> {
 }
 
 /**
- * The host a pause or resume is for: none when the manifest names no host, else this one. A host no
- * workspace names and no daemon leads as is refused: no daemon reads its pause, so a shell without
- * the service's `OPERATOR_HOST` would report a pause nothing obeys.
+ * The host a pause, a resume or a cooldown clear is for: none when the manifest names no host, else
+ * `--host` or this one. Its daemon reads the record by itself, so another host is reached through the
+ * shared state, with no command run there. A host the manifest does not declare and no daemon leads
+ * as is refused: no daemon reads its record, so a shell without the service's `OPERATOR_HOST` would
+ * report a pause nothing obeys.
  */
-async function pauseHost(manifest: Manifest, backend: StateBackend): Promise<string | undefined> {
-  if (!namesHosts(manifest)) return undefined;
-  const host = thisHost();
-  const hosts = declaredHosts(manifest);
+async function pauseHost(manifest: Manifest, backend: StateBackend, requested?: string): Promise<string | undefined> {
+  if (!namesHosts(manifest)) {
+    if (requested !== undefined) throw new UsageError('--host names a host, and this manifest names none: the record is the one host\'s');
+    return undefined;
+  }
+  const host = requested ?? thisHost();
+  const hosts = knownHosts(manifest);
   if (hosts.includes(host) || (await backend.locks.exists(leaderKey(host)))) return host;
-  throw new UsageError(`no workspace names host ${host} and no daemon runs as it (hosts: ${hosts.join(', ')}); set OPERATOR_HOST to the daemon's host`);
+  throw new UsageError(requested !== undefined
+    ? `the manifest declares no host ${host} and no daemon runs as it (hosts: ${hosts.join(', ')})`
+    : `no workspace names host ${host} and no daemon runs as it (hosts: ${hosts.join(', ')}); set OPERATOR_HOST to the daemon's host`);
 }
 
 /** Pauses the project; with --wait returns once no job runs (0), or after --timeout (3). */
@@ -545,7 +554,7 @@ async function commandPause(values: Values): Promise<number> {
   const docs = backend.docs;
   const store = new JobStore(docs, manifest.runtime.retentionMs);
   const timeoutMs = values.timeout === undefined ? undefined : parseDuration(values.timeout, '--timeout');
-  const host = await pauseHost(manifest, backend);
+  const host = await pauseHost(manifest, backend, values.host);
   const { pause, created } = await requestPause(docs, `${userInfo().username}@${hostname()}`, values.reason, new Date(), host);
   const running = async (): Promise<number> => (await store.list('running')).filter((job) => host === undefined || job.run?.host === host).length;
   const count = await running();
@@ -563,7 +572,7 @@ async function commandPause(values: Values): Promise<number> {
 async function commandResume(values: Values): Promise<number> {
   const manifest = load(values);
   const backend = openForCommand(manifest);
-  const ended = await clearPause(backend.docs, await pauseHost(manifest, backend));
+  const ended = await clearPause(backend.docs, await pauseHost(manifest, backend, values.host));
   print(values, { resumed: ended }, () => (ended ? 'resumed: queued jobs start on the next poll' : 'not paused'));
   return 0;
 }
@@ -574,10 +583,10 @@ async function commandResume(values: Values): Promise<number> {
  */
 async function commandCooldown(values: Values, positionals: string[]): Promise<number> {
   const [action, provider, ...extra] = positionals;
-  if (action !== 'clear' || (provider !== 'claude' && provider !== 'codex') || extra.length > 0) throw new UsageError('usage: operator cooldown clear <claude|codex>');
+  if (action !== 'clear' || (provider !== 'claude' && provider !== 'codex') || extra.length > 0) throw new UsageError('usage: operator cooldown clear <claude|codex> [--host h]');
   const manifest = load(values);
   const backend = openForCommand(manifest);
-  const { ended, standing } = await clearCooldown(backend.docs, provider, `${userInfo().username}@${hostname()}`, Date.now(), await pauseHost(manifest, backend));
+  const { ended, standing } = await clearCooldown(backend.docs, provider, `${userInfo().username}@${hostname()}`, Date.now(), await pauseHost(manifest, backend, values.host));
   if (standing) {
     process.stderr.write(`${provider} hit its usage limit again at ${standing.detectedAt}, after the clear began; it cools down until ${standing.until}\n`);
     return 1;
@@ -734,13 +743,18 @@ async function commandSlot(values: Values, positionals: string[]): Promise<numbe
 /** Hands an event to the root's monitor: one monitor run per event id. */
 async function commandEvent(values: Values, positionals: string[]): Promise<number> {
   const [name] = positionals;
-  if (!name || !/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new UsageError('usage: operator event <name> [--subject s] [--input json] [--id id]; a name is lower-case letters, digits and dashes');
+  if (!name || !/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new UsageError('usage: operator event <name> [--subject s] [--input json] [--id id] [--host h]; a name is lower-case letters, digits and dashes');
   const manifest = load(values);
+  if (values.host !== undefined) {
+    if (!namesHosts(manifest) || manifest.primary === undefined) throw new UsageError('--host hands the event to that host\'s own monitor, and this manifest names no hosts with a primary');
+    if (!knownHosts(manifest).includes(values.host)) throw new UsageError(`the manifest declares no host ${values.host} (hosts: ${knownHosts(manifest).join(', ')})`);
+  }
   const raised = await raiseEvent(new JobStore(openForCommand(manifest).docs, manifest.runtime.retentionMs), manifest, {
     name,
     id: `${name}:${values.id ?? new Date().toISOString()}`,
     subject: values.subject ?? '',
     detail: parseInput(values.input),
+    ...(values.host !== undefined ? { host: values.host } : {}),
   });
   if (!raised) throw new OperatorError('NO_MONITOR', 'this project runs no monitor (root.monitor)');
   print(values, raised, () => `${raised.created ? 'queued' : 'duplicate, dropped:'} monitor job ${raised.id}`);

@@ -382,7 +382,12 @@ pools:
   `operator event <name>` raises one by hand or from a script. Each run is a fresh Claude session in
   the root that finds out what happened, re-runs what was passing, fixes the project's workflow in a
   detached worktree, or asks the person (`needs-input`, answered with `operator trigger root answer`).
-  Its runs are ordinary jobs, so `operator jobs` shows them.
+  Its runs are ordinary jobs, so `operator jobs` shows them. With several hosts each host runs its
+  own monitor, one run at a time, for what happens there: a failure on the host that recorded it, a
+  stuck job on the host of the member it is bound to, a host's disk, errors and restarts on that host;
+  a silent host's on the primary, and the primary's silence - which each worker watches for - on the
+  worker that saw it (docs/root-sessions.md > Several hosts). The input names the host it runs on
+  (`runsOn`), and `operator event <name> --host h` picks one by hand.
 - **Host health.** Every daemon records its host's health every five minutes, in the collection
   `host-health`: the runtime's version, the host's daemon starts of the last hour (each daemon carries
   its predecessors'), the free space of the disk that holds the root, the errors it logged in the last
@@ -429,9 +434,12 @@ pools:
   keyed by subject: `{"hold": true}` and `{"priority": 10}` are what the starter discovery honours; a
   project's own discovery may honour more.
 - **Several hosts.** With hosts named, `primary` is required and runs the root, discovery and the
-  monitor, while a job for a workspace pool runs where its members are; each host records what its
-  running jobs are doing every minute, and `operator activity --hosts` reads that on any host. With
-  `primary` set and no host named, a daemon on any other host stays idle.
+  monitor of what is not another host's, while a job for a workspace pool runs where its members are;
+  each host records what its running jobs are doing every minute, and `operator activity --hosts`
+  reads that on any host. With `primary` set and no host named, a daemon on any other host stays
+  idle. Another host is reached only through fixed actions its own daemon carries out from the
+  shared state - `pause`, `resume` and `cooldown clear` with `--host h`, and `event --host h` for
+  its monitor - never a command run there.
 
 ## Provider usage limits
 
@@ -564,7 +572,7 @@ started by this version; upgrading the daemon does not replace code in an alread
 
 A provider whose usage comes back before its reported reset - a plan upgraded, a limit reset by the
 provider - is freed with `operator cooldown clear <claude|codex>`, for this host once the manifest
-names hosts. The daemon notices the change at its next poll and decides every job waiting for a quota
+names hosts, or with `--host h` for that one. The daemon notices the change at its next poll and decides every job waiting for a quota
 again, so a job waiting for the fallback's reset moves back too. A run replaying evidence observed
 before the clear cannot bring the cooldown back; a limit observed after it starts a new one, and one
 recorded while the clear runs stands - the command then exits 1 naming it.
@@ -580,7 +588,7 @@ operator run --allow-root                       # start even as root (not recomm
 operator init [--project name]                  # check, write a starter, start the root's communication session
 operator slot add <pool> --subject s [--host h]  |  operator slot list  |  operator slot remove <name>
 operator slot release <pool> <member>             # free a slot a subject still holds
-operator event <name> [--subject s] [--input json] [--id id]   # one monitor run per event id
+operator event <name> [--subject s] [--input json] [--id id] [--host h]   # one monitor run per event id; --host: that host's own monitor
 operator activity --hosts                       # every host's running jobs, as each last recorded them
 operator trigger <workflow> <name> --subject pr-7 --key q-1 --input '{"answer":"yes"}'
 operator jobs [--status queued]  |  operator job <id>  |  operator waits  |  operator tabs [--json]
@@ -591,9 +599,9 @@ operator activity [dir] [--json]                 # what works in a directory on 
 operator state get|put|list|delete <collection> [key]   # project state for scripts and skills
 operator claim take|renew|release <subject> --run <id> [--ttl 1h]  |  operator claim show [subject]
 operator queue add --title t --body-file spec.md  |  queue list|get|take|update   # private work queue
-operator pause --wait [--reason text] [--timeout 2h]   # finish running jobs, start none; before a host restart (only this host's, once hosts are named)
-operator resume                                 # also happens by itself when the service starts again
-operator cooldown clear <claude|codex>          # the provider's usage is back before its reported reset
+operator pause --wait [--reason text] [--timeout 2h] [--host h]   # finish running jobs, start none; before a host restart (only this host's, or --host h's, once hosts are named)
+operator resume [--host h]                      # also happens by itself when the service starts again
+operator cooldown clear <claude|codex> [--host h]   # the provider's usage is back before its reported reset
 operator service install <project> --manifest operator.yaml [--env-file secrets.env] [--no-start]
 operator service status <project>  |  operator service uninstall <project>
 ```
