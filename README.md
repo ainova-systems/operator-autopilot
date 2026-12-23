@@ -33,7 +33,7 @@ The runtime does these for any project:
   An interactive session that sits idle without a result gets a reminder.
 - **Provider usage limits.** When Claude or Codex reports that its usage limit is reached, the task
   waits for the reset and then goes on, without spending a retry. With `fallback` set, an operation
-  runs on the other engine, Claude or Codex, instead of waiting.
+  can run a task on the other engine, Claude or Codex, instead of waiting for the reset.
 - **Several hosts.** One project can use slots on several machines; they share the project's state.
 - **Questions in one place.** Every question that waits is listed by `operator status`, in the
   Operator panel, and in the root session: the Claude session where you talk to the project.
