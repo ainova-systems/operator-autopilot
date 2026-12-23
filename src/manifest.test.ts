@@ -91,6 +91,14 @@ test('a bad runtime value is reported, not replaced by its default', () => {
   });
 });
 
+test('runtime.pinnedWait defaults to an hour, reads a duration and turns off', () => {
+  const at = (runtime: string) => parseManifest(VALID.replace('state: { provider: ainoflow }', `state: { provider: ainoflow }\nruntime: ${runtime}`), 'm.yaml').manifest.runtime.pinnedWaitMs;
+  assert.equal(parseManifest(VALID, 'm.yaml').manifest.runtime.pinnedWaitMs, 3_600_000);
+  assert.equal(at('{ pinnedWait: 3h }'), 3 * 3_600_000);
+  assert.equal(at('{ pinnedWait: off }'), Infinity);
+  assert.throws(() => at('{ pinnedWait: soon }'), /runtime\.pinnedWait: expected a duration/);
+});
+
 test('enabled must be a boolean, not a string that looks like one', () => {
   assert.throws(() => parseManifest(VALID.replace('    enabled: false', '    enabled: "false"'), 'm.yaml'), /workflows\.staging\.enabled: expected true or false/);
 });
