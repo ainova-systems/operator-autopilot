@@ -1,6 +1,6 @@
 # Operator - Project Status & Task Board
 
-Two buttons in Herdr's tab row, beside Files and Changes. **Operator** opens a side panel with every
+Two buttons at the right end of Herdr's tab row, beside Files and Changes. **Operator** opens a side panel with every
 project [Operator](https://github.com/ainova-systems/operator-autopilot) runs on the machines this
 window connects to: their machines, slots, running jobs, questions waiting for an answer, failures and
 provider delays. **Tasks** opens a board of each project's published tasks, from backlog to done, with
@@ -14,15 +14,17 @@ the runs, waits and live session of every card.
 > https://github.com/ainova-systems/operator-autopilot/tree/master/herdr. Read its RECIPE.md first. Use
 > the installer it names (`npx @ainova-systems/operator@latest herdr install`, with `herdr-app` on
 > PATH), not a hand copy. Then run `herdr-app status` and `herdr-app shot`, look at the picture,
-> and confirm the **Operator** and **Tasks** buttons are visible in the tab row and open the panel
-> and the board. If the installer printed a manual step instead, show it to me.
+> and confirm the **Operator** and **Tasks** buttons are visible at the right end of the tab row and open the
+> side panel and the board. If the installer printed a manual step instead, show it to me.
 
 ## What you see
 
-- **Tab row:** `Operator` (server icon) and `Tasks` (check-circle icon) after `Changes`, in the same
-  28px, 12.5px-text buttons as Files and Changes; with Herdr Code installed, `Code` sits before
-  Files. On a narrow window the labels fold to icons as Files and Changes do.
-- **Operator panel:** the side panel Files uses (368px, resizable 280-900px). A header with the title,
+- **Tab row:** `Operator` (server icon) and `Tasks` (check-circle icon) at the right end, in this order,
+  in the same 28px, 12.5px-text buttons as Files and Changes: right before Files and Changes when they
+  are shown, right before the window buttons when they are not. A narrower row shows icons with a
+  tooltip, and they hide a step before Files and Changes, so the tabs keep their room.
+- **Operator panel:** in Herdr's side panel, where Files and Changes open (an overlay of 490px x 88% when
+  opened from the palette). A header with the title,
   the time of the last update, Refresh and Close; then one block per project: machines with their
   state and memory, slots and the job in each, questions waiting for an answer, failures of the last
   day, queued jobs and provider cooldowns.
@@ -33,8 +35,8 @@ the runs, waits and live session of every card.
 
 ## How it behaves
 
-- **Operator** toggles the side panel like Files; picking Files or Changes takes its place.
-  **Tasks** toggles the board; Esc or Close shuts it. Both are also in the command palette as
+- **Operator** toggles its side panel, as Files and Changes do, also when Herdr shows neither of them;
+  **Tasks** toggles the board over the window, and Esc or Close shuts it. Both are also in the command palette as
   *Operator status* and *Operator tasks*.
 - Both read every connected machine with `operator status --all --json` and
   `operator tasks --all --json` (details: `operator task --json`), about every 30 seconds while
@@ -50,29 +52,46 @@ the runs, waits and live session of every card.
   a `palette` entry running `mod.open`; `main.js` a gpui-kit `View`. They use `exec` (on each machine
   from `machines()`), `spaces()`, `panes()`, `terminals()`, `agents()`, `layout()`, `run`,
   `closeOverlay` and `theme()`.
-- The buttons: Herdr's tab row (`sheet-tabs`) draws only Files and Changes and is read-only, so the
-  installer composes a managed layout, *Herdr + extensions* (`layouts/herdr-extensions.json`), from the
-  locally installed `main` layout, with a managed copy of the tab row (`mods/herdr-extensions-tabs/`)
-  that adds the buttons. The side panel stack `panel-body` gets a child `operator-panel`; Tasks runs
-  `mod.open {name: "task-board"}`. `layout/herdr-layout.js` does this; it is shared with Herdr Code.
-- No `layouts/` folder ships: the layout is made on your machine from your Herdr's own files.
+- The buttons: Herdr draws the right end of the tab row inside its tab row mod (`sheet-tabs`), so they
+  are lines in a copy of it. At install time the installer copies your installed `sheet-tabs` to
+  `mods/operator-sheet-tabs`, points the copy's hidden-tabs popup at the copy, and inserts its marked
+  lines right before `.when(panelIcons && enabled.includes("files")`: Operator through the row's own
+  `panelButton("operator-panel", ...)`, Tasks as a button of the same style running `mod.open`
+  `{ "name": "task-board" }`, both under `panelIcons`, labelled under `panelLabels`. It adds a block
+  `operator-panel` to the layout's `panel-body` stack. On Herdr's `main` it does that in a personal copy,
+  *Herdr + Operator* (`layouts/operator-main.json`, `cloned_from: main`); on a personal layout it points
+  the tab row node at the copy, or inserts the lines into another copy of the tab row that layout already
+  uses. Every change is recorded, and uninstall undoes exactly that.
+- No Herdr source and no `layouts/` folder ship: both copies are made on your machine from your Herdr.
+
+## Uninstall
+
+`npx @ainova-systems/operator@latest herdr uninstall` takes the buttons, the side panel node and the tab row
+copy out, deletes the two mods and the receipts, and shows `main` again when *Herdr + Operator* holds
+nothing but its copy of `main` (otherwise it stays, working, without the buttons until a later uninstall). Herdr settings, your own
+layouts and every mod it did not install stay. A repeat changes nothing.
 
 ## Watch out
 
 - Each machine needs `operator` on its PATH and its projects registered as Operator user services
   (Operator 0.19+ for the panel, 0.23+ for the board). A board is empty until a project publishes its
   tasks.
-- The managed layout is a copy: after updating Herdr, run `npx @ainova-systems/operator@latest herdr
-  update` to rebuild it from the new `main`.
-- On your own layout the installer changes nothing and prints how to add the views: dock
-  `operator-panel` as a `panel-body` child with id `operator-panel`, and bind `mod.open`
-  `{name: "task-board"}`.
-- The panel polls only while its stack child shows, so that child's id must be `operator-panel`.
+- *Herdr + Operator* and the tab row copy are copies: Herdr's later changes to `main` do not reach the
+  layout. `herdr status` says when the installed tab row is newer than the copy; `herdr update` brings
+  the copy up to it. To start from a new `main`, uninstall and install again.
+- The installer never changes Herdr's own files or the Files and Changes setting (`workspace.panels`),
+  and does not depend on either.
+- A layout file is edited only when it is in the two-space JSON form Herdr writes, with exactly one tab
+  row and a side panel, and a tab row only when its Files line is there exactly once; otherwise the
+  installer prints a manual step and changes nothing.
+- Docked by hand as a `panel-body` child, the panel polls only while that child shows, so its id
+  must be `operator-panel`.
 
 ## Done when
 
-- `herdr-app status` lists `"layout": "herdr-extensions"` and no errors.
-- A `herdr-app shot` shows Operator and Tasks after Changes; clicking Operator opens the panel and
-  Tasks opens the board.
+- `herdr-app status` lists `"layout": "operator-main"` and no errors.
+- A `herdr-app shot` shows Operator and Tasks at the right end of the tab row, right before Files and
+  Changes; clicking Operator opens its side panel and Tasks opens the board.
 - `npx @ainova-systems/operator@latest herdr status` reports the buttons as shown.
-- `npx @ainova-systems/operator@latest herdr remove` takes the buttons away and shows `main` again.
+- `npx @ainova-systems/operator@latest herdr uninstall` takes the buttons away and shows `main` again;
+  a second run prints `not installed, nothing to uninstall`.

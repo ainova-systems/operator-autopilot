@@ -1,5 +1,5 @@
 // Small stand-ins for Herdr's main layout and sheet-tabs mod, written for the tests. They carry
-// only the anchors the layout helper edits; Herdr's own sources are not copied.
+// only the anchors the tests need; Herdr's own sources are not copied.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -8,7 +8,7 @@ export const stockLayout = JSON.stringify({
   children: [
     { id: 'sidebar', type: 'column', children: [] },
     { id: 'work', type: 'column', children: [
-      { id: 'tabs', type: 'block', content: { mod: 'sheet-tabs' } },
+      { id: 'tabs', type: 'block', size: { px: 46 }, window_drag: true, content: { mod: 'sheet-tabs' } },
       { id: 'sheet', type: 'row', children: [
         { id: 'main', type: 'block', content: { tab: 'active' } },
         { id: 'panel', type: 'column', hidden: true, children: [
@@ -24,17 +24,24 @@ export const stockLayout = JSON.stringify({
 export const stockMain = [
   'import { View, svg } from "gpui-kit";',
   'import { h_flex } from "gpui-base";',
-  'import { run, shared, openOverlay } from "herdr";',
+  'import { run, shared, openOverlay, theme } from "herdr";',
   'import { helper } from "./sidebar.js";',
   'export default class Tabs extends View {',
   '  render() {',
+  '    const t = theme();',
   '    const enabled = shared("workspace.panels") ?? ["files", "changes"];',
+  '    const tabRoom = 900;',
   '    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);',
   '    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;',
+  '    const panelLabels = helper > 0, panelIcons = true;',
+  '    const stop = (_e, cx) => cx.stop_propagation();',
+  '    const panelButton = (id, label, icon) => h_flex().id("panel-" + id).child(svg(icon)).when(panelLabels, el => el.child(label))',
+  '      .on_click(() => run("layout.select", { stack: "panel-body", child: id }));',
   '    const more = () => openOverlay({ mod: "sheet-tabs", kind: "popup", width: 220 });',
-  '    return h_flex()',
+  '    return h_flex().on_mouse_down("left", stop)',
+  '      .child(h_flex()',
   '        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))',
-  '        .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")));',
+  '        .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg"))));',
   '  }',
   '}',
   '',

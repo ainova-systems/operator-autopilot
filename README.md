@@ -21,16 +21,28 @@ failed and stuck jobs and into hosts that need a look ([Root sessions](#root-ses
 
 On the workstation with Herdr Desktop 0.1.21 and Node.js 24 or newer, put `herdr-app` on
 `PATH` and run the following command outside any project. **Operator** and **Tasks** buttons appear
-next to Files and Changes: Operator opens a side panel with every project's machines, slots, questions
-and failures, Tasks opens the task board. Both are also in the command palette.
+at the right end of the tab row, beside Files and Changes: Operator opens a side panel with every
+project's machines, slots, questions and failures, Tasks opens the task board. Both are also in the
+command palette. The installer adds only its own mods and its own buttons, and leaves everything else
+in the window as it is.
 
 ```sh
 npx @ainova-systems/operator@latest herdr install
 ```
 
+### Uninstall
+
+```sh
+npx @ainova-systems/operator@latest herdr uninstall
+```
+
+Uninstall takes away the buttons, the two mods and their receipts, and shows Herdr's `main` layout
+again when the layout it made holds nothing else. Your Herdr settings in `settings.json` (only the
+entry for its own layout goes), your own layouts and every mod it did not install stay. Running it again changes nothing.
+
 The hosts that run the work need Operator itself ([Fast start](#fast-start)); the workstation needs
 only this extension. See the [Desktop guide](https://github.com/ainova-systems/operator-autopilot/blob/master/docs/herdr-desktop.md)
-for how the buttons are placed, read-only checks, why a board can be empty, update and removal.
+for how the buttons are placed, read-only checks, why a board can be empty, update and uninstall.
 
 ## Fast start
 

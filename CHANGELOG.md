@@ -2,9 +2,22 @@
 
 ## [Unreleased]
 
+## [0.26.2] - 2026-12-23
+
+- `operator herdr install` and `update` place the **Operator** and **Tasks** buttons at the right end of the tab row, in the style of Files and Changes and right before them, or right before the window buttons when Herdr hides Files and Changes; `update` moves the buttons of 0.26.1 there from the start of the tab row.
+- **Operator** opens its view in Herdr's side panel, where Files and Changes open; **Tasks** still opens its board over the window.
+- `operator herdr uninstall` also deletes what Herdr keeps for this package's mods and layout: their data folders, which hold only the side panel each space had open, and the layout's panel state.
+- `operator herdr status` says when Herdr's installed tab row is newer than the copy carrying the buttons, and `update` brings that copy up to it.
+
+## [0.26.1] - 2026-12-22
+
+- `operator herdr install` and `update` place the **Operator** and **Tasks** buttons as one block of this package's own at the start of the tab row - in a personal copy of Herdr's `main` layout, or added to the person's own layout - and keep everything else in the window untouched; the layout of 0.26.0 is retired on update when it is unchanged.
+- `operator herdr uninstall` removes the mods, the buttons and the receipts, shows `main` again when the copy holds nothing else, and keeps Herdr settings and everything it did not install; `remove` stays as its earlier name.
+- **Operator** opens its panel over the window, as **Tasks** does.
+
 ## [0.26.0] - 2026-12-22
 
-- `operator herdr install` and `update` now show **Operator** and **Tasks** buttons in the Herdr Desktop tab row, through a managed copy of Herdr's main layout shared with other extensions such as Herdr Code; update repairs a 0.25.0 install that has only palette entries, and removal takes the buttons away before the mods.
+- `operator herdr install` and `update` now show **Operator** and **Tasks** buttons in the Herdr Desktop tab row, through a managed copy of Herdr's main layout; update repairs a 0.25.0 install that has only palette entries, and removal takes the buttons away before the mods.
 - The container image now carries the project templates and the Herdr Desktop extension that the npm package ships.
 
 ## [0.25.0] - 2026-12-21

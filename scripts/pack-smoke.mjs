@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fakeHerdrApp, pathFirst } from '../herdr/layout/fake-herdr-app.mjs';
+import { fakeHerdrApp, pathFirst } from '../herdr/testing/fake-herdr-app.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const work = mkdtempSync(join(tmpdir(), 'operator-pack-'));
@@ -21,7 +21,7 @@ try {
   const files = packed[0].files.map((file) => file.path);
   const extension = ['operator-panel', 'task-board'].flatMap(id =>
     readdirSync(join(root, 'herdr', 'mods', id)).filter(name => name === 'mod.json' || name.endsWith('.js'))
-      .map(name => 'herdr/mods/' + id + '/' + name)).concat('herdr/layout/herdr-layout.js');
+      .map(name => 'herdr/mods/' + id + '/' + name));
   assert.deepEqual(files.filter(path => path.startsWith('herdr/')).sort(), extension.sort());
   const unexpected = files.filter((path) => (!extension.includes(path) && !/^(dist\/|templates\/|README\.md$|LICENSE$|package\.json$)/.test(path)) || path.includes('.test.') || path.includes('test-support'));
   if (unexpected.length > 0) throw new Error(`the tarball carries files it should not: ${unexpected.join(', ')}`);
@@ -41,7 +41,8 @@ try {
   assert.match(desktop('update'), /already installed/);
   assert.match(desktop('status'), /current/);
   assert.deepEqual(readdirSync(join(profile, 'mods')).sort(), ['operator-panel', 'task-board']);
-  assert.match(desktop('remove'), /removed/);
+  assert.match(desktop('uninstall'), /uninstalled/);
+  assert.match(desktop('remove'), /nothing to uninstall/);
   assert.deepEqual(readdirSync(join(profile, 'mods')), []);
   const validated = run(bin, ['validate', '--offline', '--manifest', join(root, 'fixtures', 'demo', 'operator.yaml')], app);
   for (const template of ['templates/root/communication.md', 'templates/root/monitor.md', 'templates/root/setup.md', 'templates/init/operator.yaml', 'templates/init/discover.mjs', 'templates/init/root.md']) {
