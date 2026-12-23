@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { existsSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { ErrorTally } from './health.ts';
 import { requestPause } from './pause.ts';
 import { createTestProject, type TestProject } from './test-support/project.ts';
 
@@ -29,11 +30,17 @@ test('a changed manifest that validates stops the daemon so its service manager 
   const p = await project("printf '# pulled\\n' >> operator.yaml");
   const daemon = p.daemon();
   const running = daemon.run();
-  const stopped = await Promise.race([running.then(() => true), new Promise<false>((resolve) => { setTimeout(() => resolve(false), 15_000); })]);
-  assert.equal(stopped, true, p.lines.join('\n'));
-  assert.equal(daemon.restartRequested, true);
-  assert.equal(linesMatching(p, /INFO {2}the manifest changed; the daemon restarts to load it/).length, 1);
-  assert.match(await readFile(join(p.root, 'operator.yaml'), 'utf8'), /# pulled\n$/);
+  try {
+    const stopped = await Promise.race([running.then(() => true), new Promise<false>((resolve) => { setTimeout(() => resolve(false), 15_000).unref(); })]);
+    assert.equal(stopped, true, p.lines.join('\n'));
+    assert.equal(daemon.restartRequested, true);
+    assert.equal(linesMatching(p, /INFO {2}the manifest changed; the daemon restarts to load it/).length, 1);
+    assert.ok(p.lines.some((line) => line.includes('daemon stopped')), 'the daemon released its lease and stopped');
+    assert.match(await readFile(join(p.root, 'operator.yaml'), 'utf8'), /# pulled\n$/);
+  } finally {
+    daemon.stop();
+    await running;
+  }
 });
 
 test('an update that leaves the manifest as it was keeps the daemon running', async () => {
@@ -47,7 +54,7 @@ test('an update that leaves the manifest as it was keeps the daemon running', as
   assert.deepEqual(linesMatching(p, /ERROR|WARN {2}the control/), []);
 });
 
-test('a changed manifest that does not validate is an error once, and a later valid one restarts the daemon', async () => {
+test('a changed manifest that does not validate is an error on every run while it stays, and a later valid one restarts the daemon', async () => {
   const p = await project("if [ -e break ]; then grep -q '^bogus:' operator.yaml || printf 'bogus: 1\\n' >> operator.yaml; fi");
   await writeFile(join(p.root, 'break'), '');
   const daemon = p.daemon();
@@ -55,7 +62,7 @@ test('a changed manifest that does not validate is an error once, and a later va
   await tickAndSettle(daemon);
   await tickAndSettle(daemon, 2_000);
   const errors = linesMatching(p, /ERROR the manifest changed but does not validate/);
-  assert.equal(errors.length, 1, p.lines.join('\n'));
+  assert.equal(errors.length, 2, p.lines.join('\n'));
   assert.match(errors[0] ?? '', /manifest\.bogus: unknown field/);
   assert.equal(daemon.restartRequested, false);
   await rm(join(p.root, 'break'));
@@ -65,7 +72,7 @@ test('a changed manifest that does not validate is an error once, and a later va
   assert.equal(daemon.restartRequested, true);
 });
 
-test('a failing update is an error once, a warning while it fails the same way, and its recovery is logged', async () => {
+test('a failing update is an error on every run, never a crash, and its recovery is logged', async () => {
   const p = await project("if [ -e fail ]; then echo \"cannot fast-forward $(date +%s%N)\" >&2; exit 3; fi");
   await writeFile(join(p.root, 'fail'), '');
   const daemon = p.daemon();
@@ -73,13 +80,16 @@ test('a failing update is an error once, a warning while it fails the same way, 
   await tickAndSettle(daemon);
   await tickAndSettle(daemon, 2_000);
   const errors = linesMatching(p, /ERROR the control update failed; the daemon keeps running on the manifest it loaded/);
-  assert.equal(errors.length, 1, p.lines.join('\n'));
+  assert.equal(errors.length, 2, p.lines.join('\n'));
   assert.match(errors[0] ?? '', /error="?exit 3/);
   assert.match(errors[0] ?? '', /cannot fast-forward/);
-  assert.equal(linesMatching(p, /WARN {2}the control update failed again the same way/).length, 1, 'other output with the same exit is the same failure');
   await rm(join(p.root, 'fail'));
   await tickAndSettle(daemon, 4_000);
+  await tickAndSettle(daemon, 6_000);
   assert.equal(linesMatching(p, /INFO {2}the control update succeeds again/).length, 1);
+  assert.equal(linesMatching(p, /ERROR the control update failed/).length, 2);
+  const tally = (daemon as unknown as { errorTally: ErrorTally }).errorTally;
+  assert.equal(tally.lastHour(Date.now()).lastHour, 2, 'each failed run counts in the host health record');
   assert.equal(daemon.restartRequested, false);
 });
 

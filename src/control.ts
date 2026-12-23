@@ -70,7 +70,7 @@ function formatMs(ms: number): string {
   return ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
 }
 
-/** What went wrong, the same text for the same failure whatever the command printed; undefined when it succeeded. */
+/** What went wrong; undefined when the command succeeded. */
 function failureOf(outcome: CommandOutcome, timeoutMs: number): string | undefined {
   if (outcome.error !== undefined) return `could not start: ${outcome.error}`;
   if (outcome.timedOut) return `ran past its timeout of ${formatMs(timeoutMs)}`;
@@ -82,7 +82,11 @@ function failureOf(outcome: CommandOutcome, timeoutMs: number): string | undefin
 /**
  * The manifest's `control` update: runs it in the manifest's directory every `every`, one at a time,
  * and when it succeeds compares the manifest on disk with the one the daemon loaded. A changed manifest
- * that validates asks the daemon to restart; one that does not is reported once and kept out.
+ * that validates asks the daemon to restart; one that does not is never loaded.
+ *
+ * A failed run, and a run that finds an invalid manifest, is an ERROR each time: host health raises
+ * the monitor only for errors spread over several five-minute spans of an hour, so one that passes
+ * by itself never does, and one that lasts does.
  */
 export class ControlUpdater {
   private readonly manifest: Manifest;
@@ -91,10 +95,8 @@ export class ControlUpdater {
   private readonly run: RunShell;
   private running: Promise<void> | undefined;
   private lastStart = Number.NEGATIVE_INFINITY;
-  /** The failure last reported as an error, so the same one repeated is a warning. */
-  private failure: string | undefined;
-  /** The digest of a changed manifest that did not validate: it is not reported or loaded again. */
-  private rejected: string | undefined;
+  /** Whether the last run failed, so the first one to succeed again says so. */
+  private failing = false;
   /** The digest of the manifest the daemon runs on, read from the file when the object carries none. */
   private loaded: string | undefined;
   private restarting = false;
@@ -129,15 +131,13 @@ export class ControlUpdater {
     const outcome = await this.run(control.update, this.manifest.root, control.timeoutMs, join(this.manifest.runtime.stateDir, 'control-update.log'));
     const failed = failureOf(outcome, control.timeoutMs);
     if (failed !== undefined) {
-      const fields = { command: control.update, error: failed, output: tail(outcome.output) };
-      if (failed !== this.failure) this.log.error('the control update failed; the daemon keeps running on the manifest it loaded', fields);
-      else this.log.warn('the control update failed again the same way', fields);
-      this.failure = failed;
+      this.log.error('the control update failed; the daemon keeps running on the manifest it loaded', { command: control.update, error: failed, output: tail(outcome.output) });
+      this.failing = true;
       return;
     }
-    if (this.failure !== undefined) {
+    if (this.failing) {
       this.log.info('the control update succeeds again', { command: control.update });
-      this.failure = undefined;
+      this.failing = false;
     }
     let text: string;
     try { text = await readFile(this.manifest.path, 'utf8'); } catch (error) {
@@ -146,13 +146,12 @@ export class ControlUpdater {
     }
     const digest = manifestDigest(text);
     if (this.loaded === undefined) { this.loaded = digest; return; }
-    if (digest === this.loaded || digest === this.rejected) return;
+    if (digest === this.loaded) return;
     try {
       parseManifest(text, this.manifest.path);
     } catch (error) {
       const problems = error instanceof ManifestError ? error.problems.join('; ') : errorText(error);
       this.log.error('the manifest changed but does not validate; the daemon keeps running on the one it loaded and restarts once a valid one lands', { manifest: this.manifest.path, error: problems });
-      this.rejected = digest;
       return;
     }
     this.restarting = true;

@@ -349,8 +349,9 @@ Every host's daemon reads the manifest and the operations' scripts from its own 
 change that lands on the forge reaches a worker host only when its checkout is pulled; a discovery
 that pulls runs on the primary alone. `control: { update: 'git pull --ff-only', every: 5m }` has each
 daemon run that command in the manifest's directory on its own host and restart itself when the
-manifest it pulled changed and validates; one that does not validate is an ERROR, and the daemon
-keeps the manifest it runs on ([docs/manifest.md > Control](docs/manifest.md#control)).
+manifest it pulled changed and validates; a failing command, or a manifest that does not validate,
+is an ERROR on each run and the daemon keeps the manifest it runs on
+([docs/manifest.md > Control](docs/manifest.md#control)).
 
 A daemon of the manifest before it named hosts placed every job anywhere: hosted daemons wait while
 one still holds the project's leader lease, so stop it, then start the hosted ones.
