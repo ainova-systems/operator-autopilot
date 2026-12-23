@@ -335,13 +335,6 @@ export class Daemon {
     this.control?.stop();
   }
 
-  /**
-   * What `operator run` would refuse at its start with `next`: an env file it cannot read, a state the
-   * manifest cannot run on, a backend it cannot open or that lacks what the manifest needs. The backend
-   * is the one a fresh start would open, from the environment it would start with - not this daemon's,
-   * which still holds what its own env file gave it - and a failure to reach it is a problem too, so a
-   * restart never lands on what was not checked.
-   */
   /** What `startProblems` finds for the manifest file as it is on disk now, a file that does not parse included. */
   private async diskManifestProblems(): Promise<string[]> {
     let next: Manifest;
@@ -353,6 +346,13 @@ export class Daemon {
     return this.startProblems(next);
   }
 
+  /**
+   * What `operator run` would refuse at its start with `next`: an env file it cannot read, a state the
+   * manifest cannot run on, a backend it cannot open or that lacks what the manifest needs. The backend
+   * is the one a fresh start would open, from the environment it would start with - not this daemon's,
+   * which still holds what its own env file gave it - and a failure to reach it is a problem too, so a
+   * restart never lands on what was not checked.
+   */
   private async startProblems(next: Manifest): Promise<string[]> {
     const start = startEnvironment(next.envFile, next.envKeys);
     const file = fileStateProblem(next);
@@ -697,6 +697,11 @@ export class Daemon {
     if (order.action === 'restart') {
       // The service starts again on the manifest on disk: a restart into one it cannot start on would loop.
       const problems = await this.diskManifestProblems();
+      // A stop that came while the manifest was checked stays a stop.
+      if (this.stopped) {
+        await settleOrder(docs, order, 'failed', 'the daemon is stopping; it was not restarted');
+        return;
+      }
       if (problems.length > 0) {
         await settleOrder(docs, order, 'failed', `refused: the daemon could not start on the manifest on disk (${problems.join('; ')}); it keeps running on the one it loaded`);
         this.log.warn('refused a restart order: the daemon could not start on the manifest on disk', { order: order.id, by: order.by, error: problems.join('; ') });

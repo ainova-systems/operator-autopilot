@@ -8,7 +8,7 @@ import type { ErrorTally } from './health.ts';
 import { clearPause, requestPause } from './pause.ts';
 import { processIdentity } from './runfiles.ts';
 import { loadEnvFile } from './env.ts';
-import { RESTART_SPACING_MS } from './control.ts';
+import { ControlUpdater, RESTART_SPACING_MS } from './control.ts';
 import { createTestProject, type TestProject } from './test-support/project.ts';
 
 const projects: TestProject[] = [];
@@ -378,4 +378,52 @@ test('a restart that waited is checked again: an env file gone meanwhile keeps t
   await tickAndSettle(daemon, 200);
   assert.equal(daemon.restartRequested, false);
   assert.match(linesMatching(p, /ERROR the manifest changed but the daemon could not start on it/)[0] ?? '', /cannot read env file .*present\.env/);
+});
+
+/** An updater on the project's manifest, as the daemon builds it, with a restart that is counted. */
+function updater(p: TestProject, options: { canRestart?: () => Promise<boolean> } = {}) {
+  const restarts: number[] = [];
+  const control = new ControlUpdater({ manifest: p.manifest, log: p.log, restart: () => { restarts.push(Date.now()); return true; }, ...options });
+  return { control, restarts };
+}
+
+test('an update run at once answers what it did: unchanged, failed, waiting out the spacing, restarting, or stopping', async () => {
+  const unchanged = updater(await project('true'));
+  assert.deepEqual(await unchanged.control.now(Date.now()), { ok: true, result: 'updated; the manifest is unchanged' });
+  const failing = updater(await project('exit 3'));
+  const failed = await failing.control.now(Date.now());
+  assert.equal(failed.ok, false);
+  assert.match(failed.result, /^the control update failed: /);
+  const spaced = await project(CHANGE);
+  await mkdir(spaced.manifest.runtime.stateDir, { recursive: true });
+  await writeFile(join(spaced.manifest.runtime.stateDir, 'control-restart.json'), JSON.stringify({ at: new Date().toISOString() }));
+  const waits = updater(spaced);
+  const waited = await waits.control.now(Date.now());
+  assert.equal(waited.ok, true);
+  assert.match(waited.result, /^updated; the manifest changed again within 10m of the last restart for a change; the daemon restarts at /);
+  assert.deepEqual(waits.restarts, []);
+  const restarting = updater(await project(CHANGE));
+  assert.deepEqual(await restarting.control.now(Date.now()), { ok: true, result: 'updated; the manifest changed, so the daemon restarts to load it' });
+  assert.equal(restarting.restarts.length, 1);
+  assert.deepEqual(await restarting.control.now(Date.now()), { ok: true, result: 'the daemon already restarts to load a changed manifest' });
+  const stopping = updater(await project('true'));
+  stopping.control.stop();
+  assert.deepEqual(await stopping.control.now(Date.now()), { ok: false, result: 'the daemon is stopping; nothing was updated' });
+});
+
+test('an update run at once while a restart waits is run after it, and a stop that came meanwhile is reported', async () => {
+  const p = await project(CHANGE);
+  let allow = false;
+  const { control, restarts } = updater(p, { canRestart: async () => allow });
+  const first = await control.now(Date.now());
+  assert.match(first.result, /once the host is no longer paused/);
+  // The waiting restart is retried on a tick; an order meanwhile runs after it, never beside.
+  control.tick(Date.now());
+  allow = true;
+  const second = control.now(Date.now());
+  control.stop();
+  const answer = await second;
+  assert.equal(answer.ok, false);
+  assert.match(answer.result, /^the daemon is stopping/);
+  assert.deepEqual(restarts, []);
 });

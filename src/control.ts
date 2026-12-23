@@ -129,6 +129,8 @@ function failureOf(outcome: CommandOutcome, timeoutMs: number): string | undefin
 export class ControlUpdater {
   private readonly manifest: Manifest;
   private readonly log: Logger;
+  /** Why the last restart that was tried waits, for the result of an order. */
+  private waitMessage: string | undefined;
   /** Asks the daemon to restart; false when it is stopping already. */
   private readonly restart: () => boolean;
   /** The record of a restart being written, so the daemon's exit waits for it. */
@@ -260,7 +262,8 @@ export class ControlUpdater {
     // The tick's clock moved on while the command ran.
     await this.tryRestart(now + (Date.now() - startedAt), true);
     if (this.restarting) return { ok: true, result: 'updated; the manifest changed, so the daemon restarts to load it' };
-    if (this.pending) return { ok: true, result: 'updated; the manifest changed, and the daemon restarts to load it once it may - the host is paused, held off its base, or restarted for a change less than ten minutes ago' };
+    if (this.stopped) return { ok: false, result: 'updated; the daemon is stopping, and loads the changed manifest at its next start' };
+    if (this.pending) return { ok: true, result: `updated; ${this.waitMessage ?? 'the manifest changed; the daemon restarts to load it once it may'}` };
     return { ok: true, result: 'updated; the manifest changed again meanwhile and is judged at the next update' };
   }
 
@@ -296,13 +299,16 @@ export class ControlUpdater {
   /** `checked` when the checks just ran for this manifest, so they are not run twice in a row. */
   private async tryRestart(now: number, checked = false): Promise<void> {
     if (this.stopped || this.restarting) return;
-    if (!(await this.canRestart())) return this.waiting('paused', 'the manifest changed; the daemon restarts to load it once the host is no longer paused or held off its base');
+    this.waitMessage = undefined;
+    // The spacing is a local file and read first, so a restart waiting out its ten minutes does not
+    // read the pause from the state on every tick.
     const path = join(this.manifest.runtime.stateDir, RESTART_FILE);
     const last = await readState<{ at: string }>(path);
     const lastAt = last ? Date.parse(last.at) : Number.NaN;
     if (Number.isFinite(lastAt) && now - lastAt < RESTART_SPACING_MS && now >= lastAt) {
       return this.waiting('spacing', `the manifest changed again within ${RESTART_SPACING_MS / 60_000}m of the last restart for a change; the daemon restarts at ${new Date(lastAt + RESTART_SPACING_MS).toISOString()} (an update must leave a manifest it did not change as it is)`);
     }
+    if (!(await this.canRestart())) return this.waiting('paused', 'the manifest changed; the daemon restarts to load it once the host is no longer paused or held off its base');
     // The manifest the checks passed is the one the daemon would load; a change since is judged first.
     let current: string | undefined;
     try { current = manifestDigest(await readFile(this.manifest.path, 'utf8')); } catch { current = undefined; }
@@ -327,6 +333,7 @@ export class ControlUpdater {
   }
 
   private waiting(reason: string, message: string): void {
+    this.waitMessage = message;
     if (this.waitLogged === reason) return;
     this.waitLogged = reason;
     if (reason === 'spacing') this.log.warn(message, { manifest: this.manifest.path });

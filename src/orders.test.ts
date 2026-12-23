@@ -71,6 +71,18 @@ test('a restart order is refused while the manifest on disk is one the daemon co
   assert.match(refused?.result ?? '', /^refused: the daemon could not start on the manifest on disk \(cannot read env file .*gone\.env\)/);
 });
 
+test('a restart order on a manifest whose env file holds what it needs restarts the daemon', async () => {
+  const p = await project();
+  await writeFile(join(p.root, 'present.env'), 'OPERATOR_TEST_ORDER_PRESENT=1\n');
+  await writeFile(p.manifest.path, `${await readFile(p.manifest.path, 'utf8')}envFile: present.env\nenvKeys: [OPERATOR_TEST_ORDER_PRESENT]\n`);
+  const daemon = p.daemon({ host: 'vm1' });
+  assert.equal(await daemon.acquireLeader(), true);
+  await placeOrder(p.backend.docs, daemon.host, 'restart', 'tester@laptop');
+  await settle(daemon);
+  assert.equal(daemon.restartRequested, true);
+  assert.equal((await listOrders(p.backend.docs))[0]?.status, 'done');
+});
+
 test('an order with an unknown action, or an update the manifest does not declare, is refused and recorded; another host\'s is left to it', async () => {
   const p = await project();
   const daemon = p.daemon({ host: 'vm1' });
@@ -111,7 +123,7 @@ test('an update order that brings a changed manifest restarts the daemon once th
   await placeOrder(changed.backend.docs, 'vm1', 'update', 'tester@laptop');
   await settle(first);
   // A start ends a pause, so the restart waits for it rather than ending it unasked.
-  assert.match((await listOrders(changed.backend.docs))[0]?.result ?? '', /^updated; the manifest changed, and the daemon restarts to load it once it may/);
+  assert.match((await listOrders(changed.backend.docs))[0]?.result ?? '', /^updated; the manifest changed; the daemon restarts to load it once the host is no longer paused/);
   assert.equal(first.restartRequested, false);
   await clearPause(changed.backend.docs, 'vm1');
   await settle(first);
