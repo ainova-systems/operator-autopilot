@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- On macOS the daemon tells a run's own process from a reused process id, so a run another daemon took over, or one superseded across a restart, is stopped there as on Linux. CI runs the whole suite and the packed install on macOS.
+
 ## [0.26.2] - 2026-12-23
 
 - `operator herdr install` and `update` place the **Operator** and **Tasks** buttons at the right end of the tab row, in the style of Files and Changes and right before them, or right before the window buttons when Herdr hides Files and Changes; `update` moves the buttons of 0.26.1 there from the start of the tab row.

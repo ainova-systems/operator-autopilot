@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile, rename, stat, writeFile } from 'node:fs/promises';
@@ -97,14 +98,19 @@ export function processAlive(pid: number): boolean {
   }
 }
 
-/** A process as the kernel knows it: this boot's id and its start time in clock ticks, which a reused pid does not share. */
+/**
+ * A process as the kernel knows it: this boot's id and its start time, which a reused pid does not share.
+ * On Linux the start time is in clock ticks since boot; on macOS it is in seconds since the epoch.
+ */
 export interface ProcessIdentity { boot: string; ticks: number }
 
 /**
- * The identity of a live process, or undefined where /proc does not answer. Synchronous on purpose:
- * read in the same tick as `spawn`, the child cannot have been reaped, so its pid is still its own.
+ * The identity of a live process, or undefined where the system does not answer: /proc on Linux, the
+ * kernel's boot time and `ps` on macOS. Synchronous on purpose: read in the same tick as `spawn`, the
+ * child cannot have been reaped, so its pid is still its own.
  */
 export function processIdentity(pid: number): ProcessIdentity | undefined {
+  if (process.platform === 'darwin') return darwinIdentity(pid);
   let boot: string;
   let stat: string;
   try {
@@ -117,6 +123,27 @@ export function processIdentity(pid: number): ProcessIdentity | undefined {
   // Field 22, the start time, counted after the parenthesised command name.
   const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
   return Number.isInteger(ticks) ? { boot, ticks } : undefined;
+}
+
+let darwinBoot: string | undefined;
+
+/** macOS has no /proc: the boot time from sysctl stands for the boot id, and `ps` gives the start time. */
+function darwinIdentity(pid: number): ProcessIdentity | undefined {
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  try {
+    if (darwinBoot === undefined) {
+      // "{ sec = 1766480000, usec = 123456 } Tue Dec 23 ..."
+      const match = /sec = (\d+), usec = (\d+)/.exec(execFileSync('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8', timeout: 5_000 }));
+      if (!match) return undefined;
+      darwinBoot = `${match[1]}.${match[2]}`;
+    }
+    // "Tue Dec 23 10:00:00 2026", in the C locale and UTC so the reading does not depend on the host's settings.
+    const started = execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5_000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }).trim();
+    const seconds = Date.parse(`${started} GMT`) / 1000;
+    return Number.isInteger(seconds) ? { boot: darwinBoot, ticks: seconds } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Whether `pid` is still the process recorded with `identity`; false when either cannot be read. */

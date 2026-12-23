@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -14,7 +14,8 @@ const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
 const mods = ['operator-panel', 'task-board'];
 
 function profile(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'operator desktop-'));
+  // The real path: the fake Herdr compares its working directory, which macOS reports past the /var symlink.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'operator desktop-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, 'profile');
   const log = join(dir, 'checks');
@@ -191,7 +192,7 @@ test('update and pinned rollback replace only owned files and retire old modules
 
 // The buttons: install and update place them, uninstall takes them away.
 function desktop(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'operator buttons-'));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'operator buttons-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, 'profile');
   writeStock(home);
@@ -234,7 +235,7 @@ test('install shows Operator and Tasks buttons in its own copy, a repeat keeps t
   writeFileSync(row, readFileSync(row, 'utf8') + '// a newer Herdr\n');
   assert.match(d.run('status'), /the Operator tab row copy is older than the tab row of the installed Herdr; run herdr update/);
   assert.match(d.run('update'), /Layout: brought the Operator tab row copy up to the installed Herdr/);
-  assert.doesNotMatch(d.run('status'), /older/);
+  assert.doesNotMatch(d.run('status'), /is older than/);
 });
 
 // What the previous published release left on a workstation: its two mods, their receipt, and a
