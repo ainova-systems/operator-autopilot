@@ -53,6 +53,7 @@ Where the runtime keeps jobs, waits, leases and claims.
 | `runtime.poll` | duration | `10s` | How often it checks running jobs, herdr panes and finished results. |
 | `runtime.leaseTtl` | duration | `2m` | Lifetime of the leader, run and workspace leases between renewals. |
 | `runtime.idleNudge` | duration or `off` | `20m` | An interactive session idle this long without a result is asked to write it or say what it waits for; after two nudges the owner is notified once. An idle session whose result file breaks the contract is told what to fix as soon as it goes idle, then nudged once more and reported like any other; `off` turns this off too. The same interval (30m when `off`) decides when a tab still in use, which the runtime wants to close, becomes a warning and an owner notification. |
+| `runtime.pinnedWait` | duration or `off` | `1h` | In an operation with `fallback: codex`: how far a started task's own provider may reset beyond the moment the other engine is free and the task still waits for it. Past it the task moves to the other engine without its conversation, a live session waiting so long included (README > Provider usage limits); `off` always waits for the same provider. |
 | `runtime.retention` | mapping | | How long job records are kept, by final status: the four rows below. |
 | `runtime.retention.done` | duration | `14d` | How long a finished job's record is kept. A `next` request with the same key maps to the kept job instead of running again. |
 | `runtime.retention.noop` | duration | `1d` | The same for a `noop` job. |
@@ -247,7 +248,7 @@ What runs, where, and how its end is proven.
 | `model` | string | the CLI's, or the Codex agent's | Passed as `--model` (Claude) or `-m` (Codex). Not passed to a fallback run on the other engine. |
 | `args` | list of strings | `[]` | Extra CLI arguments. A `claude` agent run streams `--output-format stream-json --verbose` unless `args` sets an output format. A fallback run on the other engine gets only what translates (see `fallback`). |
 | `env` | mapping of string to string | `{}` | Extra environment for the run. |
-| `fallback` | `codex` or `claude` | none | Opt-in: while the operation's own provider is in a usage-limit cooldown (or cannot run on this host, README > Provider usage limits), a task that has not started runs on the other one. `codex` only on a `claude` operation, and only when every Claude argument translates (`--permission-mode auto`, `default` or `acceptEdits`, `plan` with `access: read`, the output-format flags). `claude` only on a `codex` `agent` operation with a `schema`. Without it, the task waits for its provider. |
+| `fallback` | `codex` or `claude` | none | Opt-in: while the operation's own provider is in a usage-limit cooldown (or cannot run on this host, README > Provider usage limits), a task that has not started runs on the other one, and a started one too once its own provider is further off than `runtime.pinnedWait`. `codex` only on a `claude` operation, and only when every Claude argument translates (`--permission-mode auto`, `default` or `acceptEdits`, `plan` with `access: read`, the output-format flags). `claude` only on a `codex` `agent` operation with a `schema`. Without it, the task waits for its provider. |
 
 The default prompts:
 

@@ -449,8 +449,8 @@ A provider whose binary the host's processor cannot execute - its run dies of `S
 for a newer instruction set does on an older virtual CPU - is unavailable on that host in the same
 way: the run starts the default four-hour cooldown without spending a retry, so a Codex operation
 with `fallback: claude` runs on Claude at its next start, and the provider is tried again once the
-cooldown ends. Like a usage-limit wait, a task that cannot switch - no fallback, or a started Claude
-task - waits for the cooldown to end.
+cooldown ends. Like a usage-limit wait, a task that cannot switch - no fallback, or a started task
+whose provider is back within `runtime.pinnedWait` (below) - waits for the cooldown to end.
 
 An attended Claude task keeps its **same process, conversation and workspace** while waiting.
 Its active execution timeout pauses, and idle nudges stop. At reset the daemon continues an idle
@@ -472,8 +472,9 @@ capacity. If that cap ends a quota-limited run, the same job queues until reset 
 saved Claude session or Codex thread. This does not spend ordinary retries. `attempt` counts
 physical launches; `retryCount` counts ordinary failed retries. Every launch keeps its own run
 files. An automatically assigned workspace stays pinned through quota recovery and ordinary retries.
-An already-started queued task, a retry, and a new round in a retained conversation never switch provider,
-except in an operation with `fallback: claude` (below).
+An already-started queued task, a retry, and a new round in a retained conversation switch provider
+only when their own provider is further off than `runtime.pinnedWait`, or in an operation with
+`fallback: claude` (both below).
 
 Fallback is **opt-in per compatible operation**, in either direction: a Claude operation may
 declare `fallback: codex`, and a Codex agent operation with a `schema` may declare
@@ -507,8 +508,18 @@ Only a **new task that has not started** can choose the fallback provider when i
 cooldown is already known. The task that first discovers the limit has already started and stays
 with its provider. A retained
 conversation for the same subject and operation also counts as started. Its provider is pinned
-until the subject ends. If both providers are cooling down, new tasks stay queued until the first
-usable reset; existing tasks wait for their own provider. A waiting live task keeps its workspace
+until the subject ends - **while the wait is short**. In an operation with `fallback: codex`, once
+the pinned provider's reset lies more than `runtime.pinnedWait` (default one hour) past the moment
+the operation's other engine is free, the task moves to that engine without the conversation it was
+pinned to: neither the Claude session nor the subject's Codex thread is resumed. A queued task moves
+at its next start, or at the other engine's reset when that one cools down too. A task any host may
+run moves only once its provider is that far off on every host, since another host's account may
+still continue it. A live attended session waiting that long is stopped, and its task is requeued
+the same way once the session has exited, so it never holds its workspace through a reset days away.
+What the stopped session left in the workspace stays for the run that continues, and no retry is
+spent. `pinnedWait: off` keeps every started task with its provider. If both providers are cooling
+down, new tasks stay queued until the first usable reset, and existing tasks wait for their own
+provider while it resets sooner. A waiting live task keeps its workspace
 lease, so fallback cannot borrow that workspace. An operation with `fallback: claude` is the
 exception, described below. When the daemon starts, every queued job waiting for a provider reset
 is decided again against the current manifest and cooldowns; a job still pinned to a cooling

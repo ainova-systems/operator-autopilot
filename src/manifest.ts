@@ -145,6 +145,11 @@ export interface Manifest {
     leaseTtlMs: number;
     /** An interactive session idle this long without a result is nudged; 0 (`idleNudge: off`) turns it off. */
     idleNudgeMs: number;
+    /**
+     * How long a started task waits for its own provider's usage-limit reset before it starts afresh on
+     * its operation's other engine, when that one is free; Infinity (`pinnedWait: off`) always waits.
+     */
+    pinnedWaitMs: number;
     retentionMs: { done: number; noop: number; failed: number; waiting: number };
   };
   /** Where runs a person can watch are placed: Herdr Core, `hc` (the default), or herdr. */
@@ -588,7 +593,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   }
 
   const runtimeRaw = reader.object(raw, 'runtime', 'manifest');
-  reader.unknownKeys(runtimeRaw, ['stateDir', 'tick', 'poll', 'leaseTtl', 'idleNudge', 'retention'], 'runtime');
+  reader.unknownKeys(runtimeRaw, ['stateDir', 'tick', 'poll', 'leaseTtl', 'idleNudge', 'pinnedWait', 'retention'], 'runtime');
   const retentionRaw = reader.object(runtimeRaw, 'retention', 'runtime');
   reader.unknownKeys(retentionRaw, ['done', 'noop', 'failed', 'waiting'], 'runtime.retention');
   const stateDir = reader.string(runtimeRaw, 'stateDir', 'runtime');
@@ -647,6 +652,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
       pollMs: reader.duration(runtimeRaw, 'poll', 'runtime', 10_000),
       leaseTtlMs: reader.duration(runtimeRaw, 'leaseTtl', 'runtime', 120_000),
       idleNudgeMs: runtimeRaw['idleNudge'] === 'off' ? 0 : reader.duration(runtimeRaw, 'idleNudge', 'runtime', 20 * 60_000),
+      pinnedWaitMs: runtimeRaw['pinnedWait'] === 'off' ? Infinity : reader.duration(runtimeRaw, 'pinnedWait', 'runtime', 60 * 60_000),
       retentionMs: {
         done: reader.duration(retentionRaw, 'done', 'runtime.retention', 14 * DAY),
         noop: reader.duration(retentionRaw, 'noop', 'runtime.retention', DAY),

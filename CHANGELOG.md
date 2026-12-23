@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A started task of an operation with `fallback: codex` no longer waits days for its provider: once that provider's usage-limit reset lies more than `runtime.pinnedWait` (default `1h`, or `off`) past the moment the other engine is free, the task moves there without its conversation, and a live session waiting that long is stopped and its task requeued the same way, without spending a retry. A task any host may run moves only once no host has its provider sooner.
+
 ## [0.26.3] - 2026-12-23
 
 - The **Operator** button in Herdr Desktop shows how many questions wait for an answer, in a small accent badge after its label (a dot on its icon in a narrow row), kept current while the window shows without opening the panel; `operator herdr update` adds it to the buttons of 0.26.2 in place.
