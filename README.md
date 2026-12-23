@@ -51,7 +51,8 @@ What Operator does not do:
   exception is a clarification pull request: it changes only documents, records your answers, and
   merges when CI passes, because your answers were its review.
 - It does not run your work in someone else's cloud. Agents run on hosts you own, with the accounts you
-  signed in. Only a project on several hosts keeps its shared state in Ainoflow.
+  signed in. A project's state stays in a folder on the host, or in Ainoflow when you choose it, which a
+  project on several hosts needs.
 
 ![The Operator panel in six steps: three slots on two hosts all run while three tasks wait; a slot finishes and takes the next queued task; a question waits, its slot stays reserved and the Operator button shows 1; after the answer the reserved slot runs again; another slot frees up and takes the next task; the queue is empty and every slot is busy.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/docs/readme-value/docs/images/slots.gif)
 
