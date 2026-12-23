@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.26.3] - 2026-12-23
+
 - The **Operator** button in Herdr Desktop shows how many questions wait for an answer, in a small accent badge after its label (a dot on its icon in a narrow row), kept current while the window shows without opening the panel; `operator herdr update` adds it to the buttons of 0.26.2 in place.
 
 ## [0.26.2] - 2026-12-23
