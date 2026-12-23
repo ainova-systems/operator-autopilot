@@ -6,7 +6,11 @@ import { parseEnv } from 'node:util';
 import { OperatorError } from './errors.ts';
 
 /**
- * One systemd user template serves every project: `operator@<project>.service` reads
+ * `operator service` installs the daemon under the host's own user service manager: systemd on Linux,
+ * launchd on macOS. Both read the same files, so everything else - `status --all`, the credentials
+ * split - is the same on either.
+ *
+ * Linux: one systemd user template serves every project: `operator@<project>.service` reads
  * ~/.config/operator/<project>.env, which names the manifest and the PATH jobs start with. That file
  * holds settings only, so any tool may rewrite it; the project's secrets are in
  * ~/.config/operator/<project>.credentials, which only the user and the runtime touch.
@@ -34,6 +38,51 @@ TimeoutStopSec=30
 WantedBy=default.target
 `;
 
+/** The launchd label of a project's agent, the counterpart of the systemd instance name. */
+export function launchdLabel(project: string): string {
+  return `operator.${project}`;
+}
+
+/**
+ * macOS: one LaunchAgent per project, ~/Library/LaunchAgents/operator.<project>.plist. launchd has no
+ * environment file, so the agent sources ~/.config/operator/<project>.env in /bin/sh before it starts
+ * `operator run`: a tool may rewrite that file and a restart picks it up, as with systemd. KeepAlive and
+ * ThrottleInterval restart it like Restart=always and RestartSec=5; AbandonProcessGroup leaves running
+ * jobs alone on a stop, like KillMode=process; ExitTimeOut is TimeoutStopSec.
+ */
+export function launchdPlist(project: string, envPath: string, logPath: string): string {
+  const xml = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const args = ['/bin/sh', '-c', 'set -a; . "$0"; set +a; exec operator run', envPath];
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Installed by \`operator service install\`. It reads ~/.config/operator/${xml(project)}.env. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${xml(launchdLabel(project))}</string>
+  <key>ProgramArguments</key>
+  <array>
+${args.map((arg) => `    <string>${xml(arg)}</string>`).join('\n')}
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>ExitTimeOut</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>${xml(logPath)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xml(logPath)}</string>
+</dict>
+</plist>
+`;
+}
+
 export interface CommandResult { code: number; stdout: string; stderr: string }
 export type RunCommand = (command: string, args: string[]) => CommandResult;
 
@@ -42,6 +91,8 @@ export interface ServiceHost {
   home: string;
   path: string | undefined;
   user: string;
+  /** The user's id: launchd addresses a user's agents as gui/<uid>. */
+  uid: number;
   run: RunCommand;
 }
 
@@ -51,6 +102,7 @@ export function systemHost(): ServiceHost {
     home: homedir(),
     path: process.env['PATH'],
     user: process.env['USER'] ?? '',
+    uid: process.getuid?.() ?? -1,
     run: (command, args) => {
       const result = spawnSync(command, args, { encoding: 'utf8' });
       if (result.error) return { code: 127, stdout: '', stderr: result.error.message };
@@ -59,9 +111,21 @@ export function systemHost(): ServiceHost {
   };
 }
 
-export interface ServicePaths { unit: string; env: string; credentials: string; instance: string }
+export type ServiceManager = 'systemd' | 'launchd';
 
-export function servicePaths(home: string, project: string): ServicePaths {
+/** The unit is the systemd template, or on macOS the project's own plist; the instance is the name its manager knows it by. */
+export interface ServicePaths { unit: string; env: string; credentials: string; instance: string; log?: string }
+
+export function servicePaths(home: string, project: string, manager: ServiceManager = 'systemd'): ServicePaths {
+  if (manager === 'launchd') {
+    return {
+      unit: join(home, 'Library', 'LaunchAgents', `${launchdLabel(project)}.plist`),
+      env: join(home, '.config', 'operator', `${project}.env`),
+      credentials: credentialsPath(home, project),
+      instance: launchdLabel(project),
+      log: join(home, 'Library', 'Logs', 'operator', `${project}.log`),
+    };
+  }
   return {
     unit: join(home, '.config', 'systemd', 'user', 'operator@.service'),
     env: join(home, '.config', 'operator', `${project}.env`),
@@ -99,15 +163,44 @@ function checkProject(project: string): void {
   }
 }
 
-/** Fails before anything is written when the host has no systemd user manager to install into. */
-function requireSystemd(host: ServiceHost): void {
+/** Fails before anything is written when the host has no user service manager to install into. */
+function requireManager(host: ServiceHost): ServiceManager {
+  if (host.platform === 'darwin') {
+    const probe = host.run('launchctl', ['print', `gui/${host.uid}`]);
+    if (probe.code !== 0) {
+      throw new OperatorError('SERVICE_UNSUPPORTED', `no launchd session of this user is reachable (launchctl print gui/${host.uid}: ${(probe.stderr || probe.stdout).trim().split('\n')[0] || `exit ${probe.code}`}); a LaunchAgent runs in the user's login session, so log in to this Mac's desktop once, or turn on automatic login, and run this again`);
+    }
+    return 'launchd';
+  }
   if (host.platform !== 'linux') {
-    throw new OperatorError('SERVICE_UNSUPPORTED', `operator service needs systemd, which ${host.platform} does not have; run \`operator run\` under the host's own service manager`);
+    throw new OperatorError('SERVICE_UNSUPPORTED', `operator service installs into systemd on Linux and launchd on macOS, and this is ${host.platform}; run \`operator run\` under the host's own service manager`);
   }
   const probe = host.run('systemctl', ['--user', 'show-environment']);
   if (probe.code !== 0) {
     throw new OperatorError('SERVICE_UNSUPPORTED', `no systemd user manager is reachable (systemctl --user: ${(probe.stderr || probe.stdout).trim() || `exit ${probe.code}`}); run \`operator run\` under the host's own service manager`);
   }
+  return 'systemd';
+}
+
+function launchctl(host: ServiceHost, args: string[]): string {
+  const result = host.run('launchctl', args);
+  if (result.code !== 0) {
+    throw new OperatorError('SERVICE_COMMAND', `launchctl ${args.join(' ')} failed: ${(result.stderr || result.stdout).trim()}`);
+  }
+  return result.stdout.trim();
+}
+
+/** Whether launchd has the agent loaded, and the state it reports for it. */
+function launchdState(host: ServiceHost, label: string): { loaded: boolean; running: boolean } {
+  const result = host.run('launchctl', ['print', `gui/${host.uid}/${label}`]);
+  return { loaded: result.code === 0, running: result.code === 0 && /^\s*state = running$/m.test(result.stdout) };
+}
+
+/** A value as an env file line holds it: bare when plain, else in single quotes, which systemd, Node and sh all read. */
+function envValue(name: string, value: string): string {
+  if (/^[\w@%+=:,./-]*$/.test(value)) return value;
+  if (value.includes("'") || value.includes('\n')) throw new OperatorError('SERVICE_ENV_VALUE', `${name} holds a quote or a line break, which the service env file cannot carry: ${JSON.stringify(value)}`);
+  return `'${value}'`;
 }
 
 function systemctl(host: ServiceHost, args: string[]): string {
@@ -134,7 +227,11 @@ export interface InstallReport {
   /** Secrets found in a kept env file, by name: they belong in the credentials file. */
   secrets: string[];
   started: boolean;
+  /** systemd: whether the user's services run while they are logged out. Always false under launchd, whose agents run in the login session. */
   linger: boolean;
+  manager: ServiceManager;
+  /** launchd: the file the daemon's output goes to (systemd keeps it in the journal). */
+  log?: string;
 }
 
 /**
@@ -148,34 +245,48 @@ export function installService(options: InstallOptions, host: ServiceHost = syst
   if (!existsSync(manifest)) throw new OperatorError('SERVICE_MANIFEST', `no manifest at ${manifest}`);
   const envFile = options.envFile === undefined ? undefined : resolve(options.envFile);
   if (envFile !== undefined && !existsSync(envFile)) throw new OperatorError('SERVICE_ENV_FILE', `no env file at ${envFile}`);
-  requireSystemd(host);
-  const paths = servicePaths(host.home, options.project);
+  const manager = requireManager(host);
+  const paths = servicePaths(host.home, options.project, manager);
+  const lines = [`OPERATOR_MANIFEST=${envValue('OPERATOR_MANIFEST', manifest)}`];
+  if (envFile !== undefined) lines.push(`OPERATOR_ENV_FILE=${envValue('OPERATOR_ENV_FILE', envFile)}`);
+  if (host.path) lines.push(`PATH=${envValue('PATH', host.path)}`);
 
+  const wanted = manager === 'launchd' ? launchdPlist(options.project, paths.env, paths.log!) : SERVICE_UNIT;
   const current = existsSync(paths.unit) ? readFileSync(paths.unit, 'utf8') : undefined;
-  const unit = current === undefined ? 'written' : current === SERVICE_UNIT ? 'unchanged' : 'updated';
+  const unit = current === undefined ? 'written' : current === wanted ? 'unchanged' : 'updated';
   if (unit !== 'unchanged') {
     mkdirSync(join(paths.unit, '..'), { recursive: true });
-    writeFileSync(paths.unit, SERVICE_UNIT);
+    writeFileSync(paths.unit, wanted);
   }
+  if (paths.log) mkdirSync(join(paths.log, '..'), { recursive: true });
 
   let env: InstallReport['env'] = 'kept';
   if (!existsSync(paths.env)) {
-    const lines = [`OPERATOR_MANIFEST=${manifest}`];
-    if (envFile !== undefined) lines.push(`OPERATOR_ENV_FILE=${envFile}`);
-    if (host.path) lines.push(`PATH=${host.path}`);
     mkdirSync(join(paths.env, '..'), { recursive: true });
     writeFileSync(paths.env, `${lines.join('\n')}\n`, { mode: 0o600 });
     chmodSync(paths.env, 0o600);
     env = 'written';
   }
 
+  const secrets = env === 'kept' ? secretsIn(paths.env) : [];
+  if (manager === 'launchd') {
+    const target = `gui/${host.uid}/${paths.instance}`;
+    // An earlier `launchctl disable` would keep the agent from loading, now and at the next login.
+    launchctl(host, ['enable', target]);
+    if (options.start) {
+      const state = launchdState(host, paths.instance);
+      // A loaded agent keeps the plist it was loaded with: a changed one is loaded again. Running jobs are detached and keep running.
+      if (state.loaded && unit !== 'unchanged') launchctl(host, ['bootout', target]);
+      if (!state.loaded || unit !== 'unchanged') launchctl(host, ['bootstrap', `gui/${host.uid}`, paths.unit]);
+    }
+    return { instance: paths.instance, unit, env, envPath: paths.env, secrets, started: options.start, linger: false, manager, log: paths.log! };
+  }
   systemctl(host, ['daemon-reload']);
   systemctl(host, options.start ? ['enable', '--now', paths.instance] : ['enable', paths.instance]);
-  const secrets = env === 'kept' ? secretsIn(paths.env) : [];
-  return { instance: paths.instance, unit, env, envPath: paths.env, secrets, started: options.start, linger: lingerEnabled(host) };
+  return { instance: paths.instance, unit, env, envPath: paths.env, secrets, started: options.start, linger: lingerEnabled(host), manager };
 }
 
-export interface UninstallReport { instance: string; unitRemoved: boolean; envPath: string }
+export interface UninstallReport { instance: string; unitRemoved: boolean; envPath: string; manager: ServiceManager }
 
 /**
  * Stops and disables the instance. The template unit goes only when no other project's instance is
@@ -184,7 +295,15 @@ export interface UninstallReport { instance: string; unitRemoved: boolean; envPa
  */
 export function uninstallService(project: string, host: ServiceHost = systemHost()): UninstallReport {
   checkProject(project);
-  requireSystemd(host);
+  const manager = requireManager(host);
+  if (manager === 'launchd') {
+    const paths = servicePaths(host.home, project, manager);
+    if (launchdState(host, paths.instance).loaded) launchctl(host, ['bootout', `gui/${host.uid}/${paths.instance}`]);
+    // Each project has a plist of its own, so it always goes.
+    const unitRemoved = existsSync(paths.unit);
+    if (unitRemoved) rmSync(paths.unit);
+    return { instance: paths.instance, unitRemoved, envPath: paths.env, manager };
+  }
   const paths = servicePaths(host.home, project);
   systemctl(host, ['disable', '--now', paths.instance]);
   const wants = join(host.home, '.config', 'systemd', 'user', 'default.target.wants');
@@ -195,14 +314,31 @@ export function uninstallService(project: string, host: ServiceHost = systemHost
     systemctl(host, ['daemon-reload']);
     unitRemoved = true;
   }
-  return { instance: paths.instance, unitRemoved, envPath: paths.env };
+  return { instance: paths.instance, unitRemoved, envPath: paths.env, manager };
 }
 
-export interface StatusReport { instance: string; enabled: string; active: string; unit: boolean; env: boolean; linger: boolean }
+/** enabled and active in systemd's words on either manager: enabled, disabled or not-found; active or inactive. */
+export interface StatusReport { instance: string; enabled: string; active: string; unit: boolean; env: boolean; linger: boolean; manager: ServiceManager }
 
 export function serviceStatus(project: string, host: ServiceHost = systemHost()): StatusReport {
   checkProject(project);
-  requireSystemd(host);
+  const manager = requireManager(host);
+  if (manager === 'launchd') {
+    const paths = servicePaths(host.home, project, manager);
+    const unit = existsSync(paths.unit);
+    const overrides = host.run('launchctl', ['print-disabled', `gui/${host.uid}`]).stdout;
+    // Older macOS prints "label" => true for a disabled agent, newer prints "label" => disabled.
+    const disabled = new RegExp(`"${paths.instance.replace(/[.]/g, '\\.')}" => (true|disabled)`).test(overrides);
+    return {
+      instance: paths.instance,
+      enabled: !unit ? 'not-found' : disabled ? 'disabled' : 'enabled',
+      active: launchdState(host, paths.instance).running ? 'active' : 'inactive',
+      unit,
+      env: existsSync(paths.env),
+      linger: false,
+      manager,
+    };
+  }
   const paths = servicePaths(host.home, project);
   const query = (verb: string): string => host.run('systemctl', ['--user', verb, paths.instance]).stdout.trim() || 'unknown';
   return {
@@ -212,5 +348,6 @@ export function serviceStatus(project: string, host: ServiceHost = systemHost())
     unit: existsSync(paths.unit),
     env: existsSync(paths.env),
     linger: lingerEnabled(host),
+    manager,
   };
 }

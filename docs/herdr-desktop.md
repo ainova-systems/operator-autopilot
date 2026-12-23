@@ -95,7 +95,7 @@ The Operator panel needs Operator 0.19+ on that account, the task board 0.23+. E
 - **Wrong account.** The views read the accounts Herdr Desktop connects as. A project whose service
   runs under another user is not there: connect that user's machine, or register the service under
   the connected user.
-- **Service not registered.** `--all` reads only projects with an `operator@<project>` service set up
+- **Service not registered.** `--all` reads only projects with an Operator service (`operator service install`) set up
   for that user; with none, `operator tasks --all` prints `no operator service is set up for this user`.
   A project started by hand from a checkout does not appear.
 

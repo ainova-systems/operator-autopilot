@@ -58,6 +58,9 @@ jobs:
 
       - name: Tests
         run: npm test
+        env:
+          # The service tests also install a real LaunchAgent here, and remove it.
+          OPERATOR_LAUNCHD_TEST: '1'
 
       - name: Pack and run the installed CLI
         run: npm run test:pack

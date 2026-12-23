@@ -633,13 +633,89 @@ and its credentials usually are:
 A project set up before this split may keep its key in `<project>.env`; it keeps working, and
 `operator validate` and `operator service install` name the line to move and where.
 
-`operator service install` runs the daemon as the systemd user service `operator@<project>` (Linux):
-it writes the unit to `~/.config/systemd/user/` and `~/.config/operator/<project>.env` with the
-manifest, the secrets file and your current `PATH`, which the jobs start with, then enables and starts
-it. An existing env file is kept as it is. Without linger the service stops when you log out
-(`loginctl enable-linger`). `uninstall` stops and disables it, keeps the env file, and removes the unit
-once no other project uses it; running jobs are detached and finish on their own, so `operator pause
---wait` first lets them end. Elsewhere, run `operator run` under the host's own service manager.
+`operator service install` runs the daemon as a user service under the host's own manager - systemd
+on Linux, launchd on macOS - with the same command and the same files. It writes
+`~/.config/operator/<project>.env` with the manifest, the secrets file and your current `PATH`, which
+the jobs start with, then installs and starts the service. An existing env file is kept as it is.
+`uninstall` stops the service and keeps the env file; running jobs are detached and finish on their
+own, so `operator pause --wait` first lets them end. `operator service status <project>` says whether
+it is enabled and running. Elsewhere, run `operator run` under the host's own service manager.
+
+- **Linux** - the systemd user service `operator@<project>`: the unit goes to
+  `~/.config/systemd/user/`, and the daemon's output to the journal
+  (`journalctl --user -u operator@<project>`). Without linger the service stops when you log out
+  (`loginctl enable-linger`). `uninstall` removes the unit once no other project uses it.
+- **macOS** - the LaunchAgent `operator.<project>`: its plist goes to `~/Library/LaunchAgents/`, and the
+  daemon's output to `~/Library/Logs/operator/<project>.log`. A LaunchAgent runs in the user's login
+  session, so install it from a session where that user is logged in to the Mac's desktop (over SSH,
+  log in on the Mac once first), and on a Mac that runs unattended, such as a Mac mini, turn on
+  automatic login for that user (System Settings > Users & Groups) so the service comes back after a
+  restart. launchd does not rotate the log file; empty it when it grows. `uninstall` removes the plist.
+
+<details>
+<summary>Setting up the macOS service by hand</summary>
+
+What `operator service install <project>` does on macOS, for a host where you set it up yourself or want
+to see each step. Replace `demo` with the project's name.
+
+1. The env file, readable only by you. Values with spaces go in single quotes:
+
+   ```bash
+   mkdir -p ~/.config/operator ~/Library/Logs/operator ~/Library/LaunchAgents
+   printf 'OPERATOR_MANIFEST=%s\nPATH=%s\n' "$PWD/operator.yaml" "$PATH" > ~/.config/operator/demo.env
+   chmod 600 ~/.config/operator/demo.env
+   ```
+
+2. The agent, `~/Library/LaunchAgents/operator.demo.plist`, with your home folder in place of
+   `/Users/me`. It reads the env file in `/bin/sh` and starts `operator run`; launchd restarts it if it
+   exits, and a stop leaves running jobs alone:
+
+   ```xml
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0">
+   <dict>
+     <key>Label</key>
+     <string>operator.demo</string>
+     <key>ProgramArguments</key>
+     <array>
+       <string>/bin/sh</string>
+       <string>-c</string>
+       <string>set -a; . "$0"; set +a; exec operator run</string>
+       <string>/Users/me/.config/operator/demo.env</string>
+     </array>
+     <key>RunAtLoad</key>
+     <true/>
+     <key>KeepAlive</key>
+     <true/>
+     <key>ThrottleInterval</key>
+     <integer>5</integer>
+     <key>AbandonProcessGroup</key>
+     <true/>
+     <key>ExitTimeOut</key>
+     <integer>30</integer>
+     <key>StandardOutPath</key>
+     <string>/Users/me/Library/Logs/operator/demo.log</string>
+     <key>StandardErrorPath</key>
+     <string>/Users/me/Library/Logs/operator/demo.log</string>
+   </dict>
+   </plist>
+   ```
+
+3. Check it, load it and see it run:
+
+   ```bash
+   plutil -lint ~/Library/LaunchAgents/operator.demo.plist
+   launchctl enable gui/$(id -u)/operator.demo
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/operator.demo.plist
+   launchctl print gui/$(id -u)/operator.demo | grep 'state ='     # state = running
+   tail -f ~/Library/Logs/operator/demo.log
+   ```
+
+   After editing the env file, restart it with `launchctl kickstart -k gui/$(id -u)/operator.demo`. To
+   remove it: `launchctl bootout gui/$(id -u)/operator.demo`, then delete the plist.
+
+</details>
 
 Run the runtime as a dedicated user without administrator rights. The agent CLIs it starts act on
 their own with that user's rights, so under root, or a user with sudo that asks no password, one run

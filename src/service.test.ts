@@ -3,7 +3,8 @@ import { strict as assert } from 'node:assert';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { credentialsPath, installService, moveSecretsAdvice, secretsIn, SERVICE_UNIT, servicePaths, serviceStatus, uninstallService, type CommandResult, type ServiceHost } from './service.ts';
+import { spawnSync } from 'node:child_process';
+import { credentialsPath, installService, launchdPlist, systemHost, moveSecretsAdvice, secretsIn, SERVICE_UNIT, servicePaths, serviceStatus, uninstallService, type CommandResult, type ServiceHost } from './service.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'operator-service-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -20,6 +21,7 @@ function fakeHost(overrides: Partial<ServiceHost> = {}, answers: Record<string, 
     home,
     path: '/opt/bin:/usr/bin',
     user: 'me',
+    uid: 501,
     calls,
     run: (command, args) => {
       const line = [command, ...args].join(' ');
@@ -43,7 +45,7 @@ test('install writes the unit and a private env file, then enables and starts th
   const host = fakeHost({}, { 'loginctl show-user me --property=Linger': { code: 0, stdout: 'Linger=yes\n', stderr: '' } });
   const manifest = manifestIn(host.home);
   const report = installService({ project: 'demo', manifest, start: true }, host);
-  assert.deepEqual(report, { instance: 'operator@demo.service', unit: 'written', env: 'written', envPath: envPath(host, 'demo'), secrets: [], started: true, linger: true });
+  assert.deepEqual(report, { instance: 'operator@demo.service', unit: 'written', env: 'written', envPath: envPath(host, 'demo'), secrets: [], started: true, linger: true, manager: 'systemd' });
   assert.doesNotMatch(readFileSync(envPath(host, 'demo'), 'utf8'), /KEY|TOKEN|SECRET/, 'the env file it writes holds settings only');
   assert.equal(readFileSync(unitPath(host), 'utf8'), SERVICE_UNIT);
   assert.equal(readFileSync(envPath(host, 'demo'), 'utf8'), `OPERATOR_MANIFEST=${manifest}\nPATH=/opt/bin:/usr/bin\n`);
@@ -83,9 +85,9 @@ test('install reports an unchanged unit and replaces a drifted one', () => {
   assert.equal(readFileSync(unitPath(host), 'utf8'), SERVICE_UNIT);
 });
 
-test('a host without systemd fails before anything is written', () => {
-  const mac = fakeHost({ platform: 'darwin' });
-  assert.throws(() => installService({ project: 'demo', manifest: manifestIn(mac.home), start: true }, mac), (error: Error & { code?: string }) => error.code === 'SERVICE_UNSUPPORTED' && /darwin/.test(error.message));
+test('a host without systemd or launchd fails before anything is written', () => {
+  const mac = fakeHost({ platform: 'win32' });
+  assert.throws(() => installService({ project: 'demo', manifest: manifestIn(mac.home), start: true }, mac), (error: Error & { code?: string }) => error.code === 'SERVICE_UNSUPPORTED' && /systemd on Linux and launchd on macOS, and this is win32/.test(error.message));
   assert.equal(mac.calls.length, 0);
 
   const container = fakeHost({}, { 'systemctl --user show-environment': { code: 1, stdout: '', stderr: 'Failed to connect to bus' } });
@@ -121,7 +123,7 @@ test('uninstall disables the instance, keeps the env file, and removes the unit 
   symlinkSync(unitPath(host), join(wants, 'operator@other.service'));
 
   const shared = uninstallService('demo', host);
-  assert.deepEqual(shared, { instance: 'operator@demo.service', unitRemoved: false, envPath: envPath(host, 'demo') });
+  assert.deepEqual(shared, { instance: 'operator@demo.service', unitRemoved: false, envPath: envPath(host, 'demo'), manager: 'systemd' });
   assert.ok(host.calls.includes('systemctl --user disable --now operator@demo.service'));
   assert.ok(existsSync(unitPath(host)));
 
@@ -137,7 +139,7 @@ test('status reports what systemd says about the instance', () => {
     'systemctl --user is-active operator@demo.service': { code: 3, stdout: 'inactive\n', stderr: '' },
   });
   installService({ project: 'demo', manifest: manifestIn(host.home), start: true }, host);
-  assert.deepEqual(serviceStatus('demo', host), { instance: 'operator@demo.service', enabled: 'enabled', active: 'inactive', unit: true, env: true, linger: false });
+  assert.deepEqual(serviceStatus('demo', host), { instance: 'operator@demo.service', enabled: 'enabled', active: 'inactive', unit: true, env: true, linger: false, manager: 'systemd' });
 });
 
 test('a kept env file that holds a secret is reported by name, so the owner moves it to the credentials file', () => {
@@ -161,4 +163,129 @@ test('secrets are told from settings by name, and a missing file holds none', ()
   assert.deepEqual(secretsIn(file, ['CUSTOM']), ['CUSTOM', 'DB_PASSWORD'], 'a manifest envKeys name counts as a secret');
   assert.deepEqual(secretsIn(join(dir, 'none.env')), []);
   assert.equal(credentialsPath('/home/u', 'demo'), '/home/u/.config/operator/demo.credentials');
+});
+
+// macOS: the same command installs a LaunchAgent. launchctl answers 113 for an agent it has not loaded.
+const NOT_LOADED: CommandResult = { code: 113, stdout: '', stderr: 'Could not find service "operator.demo" in domain for user gui: 501' };
+const plistPath = (host: ServiceHost) => join(host.home, 'Library', 'LaunchAgents', 'operator.demo.plist');
+const macHost = (answers: Record<string, CommandResult> = {}) => fakeHost({ platform: 'darwin' }, { 'launchctl print gui/501/operator.demo': NOT_LOADED, ...answers });
+
+test('on macOS install writes a LaunchAgent that sources the same env file, then loads and starts it', () => {
+  const host = macHost();
+  const manifest = manifestIn(host.home);
+  const report = installService({ project: 'demo', manifest, start: true }, host);
+  const log = join(host.home, 'Library', 'Logs', 'operator', 'demo.log');
+  assert.deepEqual(report, { instance: 'operator.demo', unit: 'written', env: 'written', envPath: envPath(host, 'demo'), secrets: [], started: true, linger: false, manager: 'launchd', log });
+  assert.equal(readFileSync(plistPath(host), 'utf8'), launchdPlist('demo', envPath(host, 'demo'), log));
+  assert.equal(readFileSync(envPath(host, 'demo'), 'utf8'), `OPERATOR_MANIFEST=${manifest}\nPATH=/opt/bin:/usr/bin\n`, 'the env file is the one systemd reads');
+  assert.equal(statSync(envPath(host, 'demo')).mode & 0o777, 0o600);
+  assert.ok(existsSync(join(log, '..')), 'the log folder exists before launchd opens the file');
+  assert.equal(existsSync(unitPath(host)), false, 'no systemd unit on a Mac');
+  assert.deepEqual(host.calls, [
+    'launchctl print gui/501',
+    'launchctl enable gui/501/operator.demo',
+    'launchctl print gui/501/operator.demo',
+    `launchctl bootstrap gui/501 ${plistPath(host)}`,
+  ]);
+  const plist = readFileSync(plistPath(host), 'utf8');
+  assert.match(plist, /<key>Label<\/key>\s*<string>operator\.demo<\/string>/);
+  assert.match(plist, /<string>set -a; \. "\$0"; set \+a; exec operator run<\/string>\s*<string>[^<]*demo\.env<\/string>/);
+  assert.match(plist, /<key>KeepAlive<\/key>\s*<true\/>/);
+  assert.match(plist, /<key>AbandonProcessGroup<\/key>\s*<true\/>/, 'a stop leaves running jobs alone, like KillMode=process');
+});
+
+test('on macOS a repeat install leaves a loaded, unchanged agent running, reloads a changed one, and --no-start only enables it', () => {
+  const host = macHost();
+  const manifest = manifestIn(host.home);
+  installService({ project: 'demo', manifest, start: true }, host);
+  const loaded = fakeHost({ platform: 'darwin', home: host.home }, { 'launchctl print gui/501/operator.demo': { code: 0, stdout: '\tstate = running\n', stderr: '' } });
+  assert.equal(installService({ project: 'demo', manifest, start: true }, loaded).unit, 'unchanged');
+  assert.equal(loaded.calls.some((call) => /bootout|bootstrap/.test(call)), false, 'a running agent is not restarted for nothing');
+
+  writeFileSync(plistPath(host), '<plist/>\n');
+  const changed = fakeHost({ platform: 'darwin', home: host.home }, { 'launchctl print gui/501/operator.demo': { code: 0, stdout: '\tstate = running\n', stderr: '' } });
+  assert.equal(installService({ project: 'demo', manifest, start: true }, changed).unit, 'updated');
+  assert.deepEqual(changed.calls.filter((call) => /bootout|bootstrap/.test(call)), ['launchctl bootout gui/501/operator.demo', `launchctl bootstrap gui/501 ${plistPath(host)}`]);
+
+  const later = macHost();
+  const report = installService({ project: 'demo', manifest: manifestIn(later.home), start: false }, later);
+  assert.equal(report.started, false);
+  assert.ok(existsSync(plistPath(later)), 'launchd loads it at the next login');
+  assert.equal(later.calls.some((call) => /bootstrap/.test(call)), false);
+});
+
+test('on macOS without a login session nothing is written, and the error says to log in', () => {
+  const host = fakeHost({ platform: 'darwin' }, { 'launchctl print gui/501': { code: 113, stdout: '', stderr: 'Bad request.\nCould not find domain for user gui: 501' } });
+  assert.throws(() => installService({ project: 'demo', manifest: manifestIn(host.home), start: true }, host), (error: Error & { code?: string }) => error.code === 'SERVICE_UNSUPPORTED' && /launchctl print gui\/501: Bad request\.\); a LaunchAgent runs in the user's login session, so log in to this Mac's desktop once, or turn on automatic login/.test(error.message));
+  assert.equal(existsSync(plistPath(host)), false);
+  assert.equal(existsSync(envPath(host, 'demo')), false);
+});
+
+test('on macOS uninstall unloads the agent and removes its plist, keeping the env file; status reads launchd', () => {
+  const host = macHost();
+  installService({ project: 'demo', manifest: manifestIn(host.home), start: true }, host);
+  const running = fakeHost({ platform: 'darwin', home: host.home }, {
+    'launchctl print gui/501/operator.demo': { code: 0, stdout: 'gui/501/operator.demo = {\n\tstate = running\n}\n', stderr: '' },
+    'launchctl print-disabled gui/501': { code: 0, stdout: 'disabled services = {\n\t"com.example.other" => disabled\n}\n', stderr: '' },
+  });
+  assert.deepEqual(serviceStatus('demo', running), { instance: 'operator.demo', enabled: 'enabled', active: 'active', unit: true, env: true, linger: false, manager: 'launchd' });
+  const disabled = fakeHost({ platform: 'darwin', home: host.home }, {
+    'launchctl print gui/501/operator.demo': NOT_LOADED,
+    'launchctl print-disabled gui/501': { code: 0, stdout: '\t"operator.demo" => true\n', stderr: '' },
+  });
+  assert.deepEqual(serviceStatus('demo', disabled), { instance: 'operator.demo', enabled: 'disabled', active: 'inactive', unit: true, env: true, linger: false, manager: 'launchd' });
+
+  assert.deepEqual(uninstallService('demo', running), { instance: 'operator.demo', unitRemoved: true, envPath: envPath(host, 'demo'), manager: 'launchd' });
+  assert.ok(running.calls.includes('launchctl bootout gui/501/operator.demo'));
+  assert.equal(existsSync(plistPath(host)), false);
+  assert.ok(existsSync(envPath(host, 'demo')));
+  const again = macHost();
+  assert.equal(uninstallService('demo', again).unitRemoved, false);
+  assert.equal(again.calls.some((call) => /bootout/.test(call)), false, 'an agent launchd has not loaded is not booted out');
+});
+
+test('a value with spaces is quoted in the env file, so systemd, Node and the LaunchAgent\'s shell read it the same', () => {
+  const host = macHost();
+  const dir = join(host.home, 'My Projects');
+  mkdirSync(dir);
+  const manifest = manifestIn(dir);
+  installService({ project: 'demo', manifest, start: true }, { ...host, path: '/opt/My Tools/bin:/usr/bin' });
+  const text = readFileSync(envPath(host, 'demo'), 'utf8');
+  assert.equal(text, `OPERATOR_MANIFEST='${manifest}'\nPATH='/opt/My Tools/bin:/usr/bin'\n`);
+  const sourced = spawnSync('/bin/sh', ['-c', 'set -a; . "$0"; set +a; printf "%s\\n%s" "$OPERATOR_MANIFEST" "$PATH"', envPath(host, 'demo')], { encoding: 'utf8' });
+  assert.equal(sourced.stdout, `${manifest}\n/opt/My Tools/bin:/usr/bin`);
+});
+
+test('the LaunchAgent plist is one macOS accepts', { skip: process.platform !== 'darwin' && 'plutil is on macOS only' }, () => {
+  const host = macHost();
+  installService({ project: 'demo', manifest: manifestIn(host.home), start: true }, host);
+  const lint = spawnSync('plutil', ['-lint', plistPath(host)], { encoding: 'utf8' });
+  assert.equal(lint.status, 0, lint.stdout + lint.stderr);
+});
+
+// A real LaunchAgent in this user's launchd, with a stand-in `operator`: CI's macOS job sets
+// OPERATOR_LAUNCHD_TEST, and nobody's own Mac gets an agent from a plain `npm test`.
+test('on a real Mac the LaunchAgent starts operator run with the env file read, and uninstall stops it', { skip: (process.platform !== 'darwin' || process.env['OPERATOR_LAUNCHD_TEST'] !== '1') && 'set OPERATOR_LAUNCHD_TEST=1 on macOS to install a real LaunchAgent' }, async () => {
+  const home = mkdtempSync(join(tmpdir(), 'operator-launchd-'));
+  const project = `ci-${process.pid}`;
+  const bin = join(home, 'bin');
+  const marker = join(home, 'started');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'operator'), `#!/bin/sh\nprintf '%s %s' "$*" "$OPERATOR_MANIFEST" > '${marker}'\nexec sleep 600\n`, { mode: 0o755 });
+  const host = { ...systemHost(), home, path: `${bin}:/usr/bin:/bin` };
+  const manifest = manifestIn(home);
+  const waitFor = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await new Promise((done) => setTimeout(done, 200)); return check(); };
+  try {
+    const report = installService({ project, manifest, start: true }, host);
+    assert.equal(report.manager, 'launchd');
+    assert.ok(await waitFor(() => existsSync(marker)), 'launchd started the agent');
+    assert.equal(readFileSync(marker, 'utf8'), `run ${manifest}`);
+    assert.ok(await waitFor(() => serviceStatus(project, host).active === 'active'));
+    assert.equal(serviceStatus(project, host).enabled, 'enabled');
+    assert.equal(uninstallService(project, host).unitRemoved, true);
+    assert.equal(serviceStatus(project, host).active, 'inactive');
+  } finally {
+    host.run('launchctl', ['bootout', `gui/${host.uid}/operator.${project}`]);
+    rmSync(home, { recursive: true, force: true });
+  }
 });
