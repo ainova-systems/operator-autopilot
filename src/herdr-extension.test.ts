@@ -16,7 +16,7 @@ const mods = ['operator-panel', 'task-board'];
 function profile(t: TestContext) {
   // The real path: the fake Herdr compares its working directory, which macOS reports past the /var symlink.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'operator desktop-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const home = join(dir, 'profile');
   const log = join(dir, 'checks');
   const marker = join(home, '.operator-herdr.json');
@@ -193,7 +193,7 @@ test('update and pinned rollback replace only owned files and retire old modules
 // The buttons: install and update place them, uninstall takes them away.
 function desktop(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'operator buttons-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const home = join(dir, 'profile');
   writeStock(home);
   writeFileSync(join(home, 'shared.json'), '{"layout":"main"}');

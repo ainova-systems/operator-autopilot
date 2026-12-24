@@ -22,12 +22,12 @@ export const stockLayout = JSON.stringify({
   ],
 });
 export const stockMain = [
-  'import { View, svg } from "gpui-kit";',
+  'import { View, div, svg } from "gpui-kit";',
   'import { h_flex } from "gpui-base";',
-  'import { run, shared, openOverlay, theme } from "herdr";',
+  'import { checking, run, shared, openOverlay, theme } from "herdr";',
   'import { helper } from "./sidebar.js";',
   'export default class Tabs extends View {',
-  '  render() {',
+  '  render(cx) {',
   '    const t = theme();',
   '    const enabled = shared("workspace.panels") ?? ["files", "changes"];',
   '    const tabRoom = 900;',

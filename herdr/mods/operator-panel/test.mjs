@@ -747,3 +747,79 @@ test("the palette overlay needs no dock and never sends badge commands", async (
   state.dismiss();
   assert.deepEqual(calls, ["status"]);
 });
+
+test("a background copy counts while the window shows and the panel does not, draws nothing, and clears the count with the window", async () => {
+  let shown = false, panelOpen = false, calls = 0;
+  const spawn = [], commands = [];
+  const cx = { timer: { every() {} }, notify() {}, spawn(fn) { spawn.push(fn(cx)); } };
+  const code = readFileSync(new URL("./main.js", import.meta.url), "utf8")
+    .replace(/^import .*$/gm, "").replace("export default class", "class");
+  const Panel = runInNewContext(code + "\nOperatorPanel", {
+    View: class {}, div: () => "nothing", home: () => "/home", checking: () => false, exec: () => {},
+    props: () => ({ background: true, badgeTarget: "tab-row" }),
+    window: () => ({ visible: shown }), machines: () => [], spaces: () => [], questionCount, resolveFocus,
+    layout: () => ({ id: "panel", hidden: !panelOpen, children: [{ id: "panel-body", active: "operator-panel" }] }),
+    run: command => commands.push(command),
+    collect: async () => { calls++; return summarize([account("a", report())]); },
+  });
+  const view = new Panel();
+  view.init({}, cx);
+  assert.equal(calls, 0, "nothing is read while the window does not show");
+  shown = true;
+  view.tick(cx);
+  await Promise.all(spawn);
+  assert.equal(calls, 1);
+  assert.deepEqual(commands, ["tab-row.waits-25"]);
+  assert.equal(view.render(cx), "nothing");
+  // A bounded refresh: once a minute, not every half minute as the open panel does.
+  view.updated = Date.now() - 31000;
+  view.tick(cx);
+  assert.equal(calls, 1);
+  view.updated = Date.now() - 61000;
+  view.tick(cx);
+  await Promise.all(spawn);
+  assert.equal(calls, 2);
+  // The open panel counts for itself; the background copy stops and leaves its count.
+  panelOpen = true;
+  view.tick(cx);
+  view.updated = 0;
+  view.tick(cx);
+  assert.equal(calls, 2);
+  assert.equal(commands.at(-1), "tab-row.waits-25");
+  // A hidden window shows no count, so an old one never reads as current when it shows again.
+  panelOpen = false;
+  view.tick(cx);
+  await Promise.all(spawn);
+  assert.equal(calls, 3);
+  shown = false;
+  view.tick(cx);
+  assert.equal(commands.at(-1), "tab-row.waits-0");
+});
+
+test("a failed read or stale reports give no count, and a scope still being resolved sends nothing", async () => {
+  const spawn = [], commands = [];
+  const cx = { timer: { every() {} }, notify() {}, spawn(fn) { spawn.push(fn(cx)); } };
+  const code = readFileSync(new URL("./main.js", import.meta.url), "utf8")
+    .replace(/^import .*$/gm, "").replace("export default class", "class");
+  let fail = true;
+  const Panel = runInNewContext(code + "\nOperatorPanel", {
+    View: class {}, div: () => "nothing", home: () => "/home", checking: () => false, exec: () => {},
+    props: () => ({ background: true, badgeTarget: "tab-row" }),
+    window: () => ({ visible: true }), machines: () => [], spaces: () => [], questionCount, resolveFocus,
+    layout: () => ({ id: "panel", hidden: true, children: [] }),
+    run: command => commands.push(command),
+    collect: async () => { if (fail) throw new Error("unreachable"); return summarize([account("a", { ...report(), at: new Date(now - 86400000).toISOString() })]); },
+  });
+  const view = new Panel();
+  view.init({}, cx);
+  await Promise.all(spawn);
+  assert.deepEqual(commands, ["tab-row.waits-0"]);
+  fail = false;
+  view.tick(cx, true);
+  await Promise.all(spawn);
+  assert.deepEqual(commands, ["tab-row.waits-0", "tab-row.waits-0"]);
+  view.scope = () => ({ resolving: true, projects: [] });
+  view.badge = 7;
+  view.updateBadge();
+  assert.equal(commands.length, 2);
+});

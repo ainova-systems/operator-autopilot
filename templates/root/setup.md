@@ -50,7 +50,7 @@ Read this before choosing any setting: the settings below only make sense agains
 The kinds and every key are in the Operator repository's docs/manifest.md > Operations; in short:
 
 - **Root sessions and slots.** You and the monitor are the root sessions, on the project's main
-  checkout. Slots are worktrees of it where the runtime places runs, one task at a time.
+  checkout; with several hosts, each host's own monitor handles what happens there. Slots are worktrees of it where the runtime places runs, one task at a time.
 - **Kinds.** `script` runs a shell command. `agent` runs an agent CLI that answers once and exits
   (`claude -p`, `codex exec`): nobody can talk to it, so it suits unattended runs such as
   background checks. `interactive` is a normal Claude session in a tab that the person can question
@@ -91,6 +91,13 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
   `operator note` sends one by hand. Without notes, a comment written while a run works reaches it
   only when the run ends and discovery reads it again, and one written meanwhile can be lost. Every
   rule is in the Operator repository's docs/notes.md.
+- **Keeping the checkout current (optional).** The daemon reads `operator.yaml` and the scripts from
+  this checkout, and a workflow change merged on the forge reaches it only when the checkout is pulled.
+  `control: { update: '<command>', every: 5m }` has every daemon run that command - `git pull
+  --ff-only`, or the project's own sync script - in this directory on its own host, and restart
+  itself when the manifest changed and it could start on it. The command must leave a manifest it
+  did not change as it is, byte for byte. Without it, someone pulls and restarts the
+  service on each host by hand, and a host whose checkout nobody pulls runs the old workflow.
 - **Subjects.** A subject is one piece of work - a task, a pull request. It starts with the first run
   that names it and ends only when a result names it in `endSubjects`: that closes its per-subject
   tabs, ends its waits, frees its slot hold and cancels its queued jobs in hold pools. Required: the

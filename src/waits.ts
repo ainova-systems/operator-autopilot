@@ -21,6 +21,8 @@ export interface WaitRecord {
   expiresAt?: string;
   /** The workspace member the resumed operation runs in. */
   member?: string;
+  /** The host a resumed root monitor run is pinned to: the one whose run asked. */
+  host?: string;
   status: WaitStatus;
   resolvedBy?: string;
   resolvedAt?: string;
@@ -37,7 +39,7 @@ export class WaitStore {
     this.docs = docs;
   }
 
-  async open(project: string, workflow: string, jobId: string, attempt: number, wait: WaitDescriptor): Promise<WaitRecord> {
+  async open(project: string, workflow: string, jobId: string, attempt: number, wait: WaitDescriptor, host?: string): Promise<WaitRecord> {
     const record: WaitRecord = {
       id: stableId('w', jobId, String(attempt)),
       project,
@@ -52,6 +54,7 @@ export class WaitStore {
       status: 'open',
       ...(wait.key ? { key: wait.key } : {}),
       ...(wait.member ? { member: wait.member } : {}),
+      ...(host ? { host } : {}),
       ...(wait.expiresAt ? { expiresAt: wait.expiresAt } : {}),
     };
     // Re-collecting the same run after a crash finds the wait already stored, which is fine.

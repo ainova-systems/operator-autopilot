@@ -33,3 +33,10 @@ test('state in a folder serves one host: a manifest naming several is refused, a
   assert.equal(fileStateProblem(manifest(hosts('      d1: { host: vm1 }\n      d2: { host: vm1 }'))), undefined, 'one named host is still one host');
   assert.equal(fileStateProblem(manifest(hosts('      d1: { host: vm1 }\n      a1: { host: vm2 }', 'state: { provider: ainoflow }\n'))), undefined);
 });
+
+test('the key is read from the environment it is given, not the process\'s, when one is given', () => {
+  process.env['AINOFLOW_API_KEY'] = 'in-the-process';
+  const ainoflow = manifest('state: { provider: ainoflow }\n');
+  assert.throws(() => openState(ainoflow, { env: {} }), /AINOFLOW_API_KEY is not set/);
+  assert.equal(openState(ainoflow, { env: { AINOFLOW_API_KEY: 'given' } }).kind, 'ainoflow');
+});
