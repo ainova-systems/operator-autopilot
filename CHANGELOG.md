@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The README opens with what Operator does for a developer: one task from queue to merge on an animated task board, what the runtime and a workflow each handle, and how to install on hosts and on Herdr Desktop.
+
 ## [0.27.0] - 2026-12-24
 
 - A manifest's new `control: { update, every, timeout }` keeps each host's checkout current: every daemon, worker hosts included, runs the command in the manifest's directory - once at start, then every `every` (default 5m), one at a time and not while paused or held - and when it succeeds and the manifest changed and the daemon could start on it - it validates, its env file reads, its state backend has what it needs - the daemon stops and `operator run` exits with status 75 so the service starts it again on the new manifest, running jobs adopted, at most once per ten minutes, never while the host is paused and never after a stop; a changed manifest that does not validate, or a failing command, is an ERROR on each run, so one that lasts reaches the monitor through the host's health, and the daemon keeps running on the manifest it loaded.

@@ -1,5 +1,98 @@
 # Operator
 
+Operator runs your team's development work on your own machines. You queue tasks. Operator gives each
+task a free slot, and AI agents (Claude Code, Codex) take it through its phases: plan, implement,
+check, review. You make only the decisions that are yours: you answer the questions, and you accept
+what gets merged.
+
+![The task board in Herdr Desktop, in seven steps. 1: task ACME-164 is queued in Ready. 2: a slot frees up and ACME-164 moves to In progress. 3: the agent implements it while other tasks move on. 4: ACME-164 asks a question, its card says Needs you, and the Operator button shows 1. 5: the question is answered and the work goes on. 6: ACME-164 moves to Review for tests, CI and review. 7: ACME-164 is ready to merge and waits for the owner's accept, while the freed slot starts the next task.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/master/docs/images/task-flow.gif)
+
+*The task board: work keeps moving by itself, and you are called only for decisions. The same story as steps:*
+
+1. **You** queue a task. It waits in *Ready* until a slot is free.
+2. **Operator** starts it in a free slot. A slot is a separate copy of the repository (a git worktree)
+   on one of your machines.
+3. **Operator** lets an agent plan and implement it. Other tasks move on in other slots at the same time.
+4. **You** get a question when a decision is yours. The Operator button shows how many questions wait.
+5. **You** answer. The work goes on from where it stopped.
+6. **Operator** runs the checks: tests, CI and a review.
+7. **You** accept the pull request, and only then it merges. A freed slot can take the next queued task.
+
+## What Operator handles for you
+
+The runtime does these for any project:
+
+- **Several tasks in parallel.** Each slot is its own working copy of the repository. With
+  `worktree: true` the runtime creates it as a git worktree and resets it for each new task. A slot
+  that holds unfinished work of one task is not given to another task.
+- **Waiting, then going on.** A run can end with a wait - for CI, for an answer - and free its process.
+  A timer or a trigger starts the next step later.
+- **Retries and stuck jobs.** A run that fails in a retryable way runs again, as often as you allow. A
+  run whose process died runs again. A job that failed after its retries, or that waits too long in
+  the queue, goes to the monitor: a session that looks into it, when the project has a root session.
+  An interactive session that sits idle without a result gets a reminder.
+- **Provider usage limits.** When Claude or Codex reports that its usage limit is reached, the task
+  waits for the reset and then goes on, without spending a retry. With `fallback` set, an operation
+  can run a task on the other engine, Claude or Codex, instead of waiting for the reset.
+- **Several hosts.** One project can use slots on several machines; they share the project's state.
+- **Questions in one place.** Every question that waits is listed by `operator status`, in the
+  Operator panel, and in the root session: the Claude session where you talk to the project.
+
+The phases themselves come from a **workflow**: the project's own scripts and skills, or the
+recommended pull-request workflow from the [operator packs](https://github.com/ainova-systems/operator-packs).
+The workflow decides what a phase is, when a task is planned, implemented, checked or reviewed, how it
+waits for CI, and when a pull request merges. The runtime alone knows nothing about pull requests: it
+runs the operations a project declares.
+
+What Operator does not do:
+
+- The runtime never merges and never answers an agent's question for you. In the recommended workflow a
+  pull request merges only after you accept it ([merge gates](docs/patterns/merge-gates.md)); the one
+  exception is a clarification pull request: it changes only documents, records your answers, and
+  merges when CI passes, because your answers were its review.
+- It does not run your work in someone else's cloud. Agents run on hosts you own, with the accounts you
+  signed in. A project's state stays in a folder on the host, or in Ainoflow when you choose it, which a
+  project on several hosts needs.
+
+![The Operator panel in six steps: three slots on two hosts all run while three tasks wait; a slot finishes and takes the next queued task; a question waits, its slot stays reserved and the Operator button shows 1; after the answer the reserved slot runs again; another slot frees up and takes the next task; the queue is empty and every slot is busy.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/master/docs/images/slots.gif)
+
+*The Operator panel: a slot that frees up takes the next queued task, and a question holds only its own slot.*
+
+## Install
+
+Operator has two parts. The runtime goes on each host that does the work. The Desktop extension is
+optional and goes on your own computer, so you can see the work.
+
+**On each host (a VM, a server or a workstation).** Sign in to Claude Code (and Codex, and your code
+host's CLI) as the user that will run the work. Then:
+
+```sh
+npm install --global @ainova-systems/operator
+cd <your repository>
+operator init
+```
+
+`operator init` checks what is missing, writes a starter, and opens the root session, which fits
+the workflow to your repository. When you say go, it installs the background service
+(`operator service install`). A project on several hosts keeps its state in
+[Ainoflow](https://ainoflow.io) and needs its key on each host. [Fast start](#fast-start) has the
+prompts and every detail.
+
+**On your computer, with Herdr Desktop 0.1.21.** With Node.js 24 or newer and `herdr-app` on `PATH`,
+run these outside any project folder:
+
+```sh
+npx @ainova-systems/operator@latest herdr install     # adds the Operator and Tasks buttons
+npx @ainova-systems/operator@latest herdr update      # after a new release
+npx @ainova-systems/operator@latest herdr uninstall   # takes back everything it added
+```
+
+The extension only shows what your hosts report. An empty board means that no host reports yet. The
+[Desktop guide](https://github.com/ainova-systems/operator-autopilot/blob/master/docs/herdr-desktop.md)
+explains how the buttons are placed, what each view reads, update and uninstall.
+
+## How the runtime is built
+
 A small, generic runtime that runs a project's workflow operations - deterministic scripts and
 agent CLIs (Claude Code, Codex) - on timers and named triggers, keeps its state in a folder on the
 host or, for a project on several hosts, in [Ainoflow](https://ainoflow.io), and can place runs in
@@ -16,34 +109,6 @@ Every `operator.yaml` key, with its default and limits, is in [docs/manifest.md]
 A project can have a root: a Claude session the person talks to, and a monitor that looks into
 failed and stuck jobs and into hosts that need a look ([Root sessions](#root-sessions), designed in [docs/root-sessions.md](docs/root-sessions.md));
 `operator init` sets one up in any repository. What comes next is [ROADMAP.md](ROADMAP.md).
-
-## Operator + Tasks for Herdr Desktop
-
-On the workstation with Herdr Desktop 0.1.21 and Node.js 24 or newer, put `herdr-app` on
-`PATH` and run the following command outside any project. **Operator** and **Tasks** buttons appear
-at the right end of the tab row, beside Files and Changes: Operator opens a side panel with every
-project's machines, slots, questions and failures and shows how many questions wait, Tasks opens the
-task board. Both are also in the
-command palette. The installer adds only its own mods and its own buttons, and leaves everything else
-in the window as it is.
-
-```sh
-npx @ainova-systems/operator@latest herdr install
-```
-
-### Uninstall
-
-```sh
-npx @ainova-systems/operator@latest herdr uninstall
-```
-
-Uninstall takes away the buttons, the two mods and their receipts, and shows Herdr's `main` layout
-again when the layout it made holds nothing else. Your Herdr settings in `settings.json` (only the
-entry for its own layout goes), your own layouts and every mod it did not install stay. Running it again changes nothing.
-
-The hosts that run the work need Operator itself ([Fast start](#fast-start)); the workstation needs
-only this extension. See the [Desktop guide](https://github.com/ainova-systems/operator-autopilot/blob/master/docs/herdr-desktop.md)
-for how the buttons are placed, read-only checks, why a board can be empty, update and uninstall.
 
 ## Fast start
 
@@ -205,8 +270,9 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   at a time, so a timer slot and a manual trigger cannot both take the same work.
 - **Pools.** `limit` pools are Ainoflow Guard semaphores (optionally shared across projects, or counted per host with `perHost`);
   `workspaces` pools hand out named working directories, each held by a renewable Shield lease.
-  The runtime does not create them. Make each agent slot a locked git worktree of the project's
-  main checkout (`git worktree add --lock`): the slots share its objects and remote refs, so none
+  With `worktree: true` the runtime creates each one as a detached, locked git worktree of the main
+  checkout and resets it for a new subject ([manifest](docs/manifest.md#pools)); otherwise create each
+  agent slot yourself as a locked git worktree of the project's main checkout (`git worktree add --lock`): the slots share its objects and remote refs, so none
   needs a clone of its own. The main checkout holds the integration branch, so the project's
   return-to-base step (core's `git-to-base`, for example) leaves a slot detached at the remote
   integration branch between tasks.
@@ -309,6 +375,10 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   as closed.
 
 ## Several hosts
+
+![The Operator panel of project acme-shop: three slots on two hosts, build-01 and build-02; two slots run and one is reserved for a task that waits for input; one question waits for an answer; two runs are queued.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/master/docs/images/operator-panel.png)
+
+*One panel for every host: which slots run, which one waits for you, and what is queued.*
 
 One project can run on several hosts that share its state namespace in Ainoflow
 (`state: { provider: ainoflow }`). Give each workspace the host
