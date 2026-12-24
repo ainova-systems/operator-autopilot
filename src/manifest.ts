@@ -163,6 +163,11 @@ export interface Manifest {
      * its operation's other engine, when that one is free; Infinity (`pinnedWait: off`) always waits.
      */
     pinnedWaitMs: number;
+    /**
+     * Whether an interactive run may ask the person in its own session and wait there. Off by default:
+     * a run asks through its result (`needs-input`) and never holds its slot on an unseen dialog.
+     */
+    sessionQuestions: boolean;
     retentionMs: { done: number; noop: number; failed: number; waiting: number };
   };
   /** Where runs a person can watch are placed: Herdr Core, `hc` (the default), or herdr. */
@@ -613,7 +618,8 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   }
 
   const runtimeRaw = reader.object(raw, 'runtime', 'manifest');
-  reader.unknownKeys(runtimeRaw, ['stateDir', 'tick', 'poll', 'leaseTtl', 'idleNudge', 'pinnedWait', 'retention'], 'runtime');
+  reader.unknownKeys(runtimeRaw, ['stateDir', 'tick', 'poll', 'leaseTtl', 'idleNudge', 'pinnedWait', 'sessionQuestions', 'retention'], 'runtime');
+  if (runtimeRaw['sessionQuestions'] !== undefined && typeof runtimeRaw['sessionQuestions'] !== 'boolean') reader.problem('runtime.sessionQuestions', 'expected true or false');
   const retentionRaw = reader.object(runtimeRaw, 'retention', 'runtime');
   reader.unknownKeys(retentionRaw, ['done', 'noop', 'failed', 'waiting'], 'runtime.retention');
   const stateDir = reader.string(runtimeRaw, 'stateDir', 'runtime');
@@ -675,6 +681,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
       leaseTtlMs: reader.duration(runtimeRaw, 'leaseTtl', 'runtime', 120_000),
       idleNudgeMs: runtimeRaw['idleNudge'] === 'off' ? 0 : reader.duration(runtimeRaw, 'idleNudge', 'runtime', 20 * 60_000),
       pinnedWaitMs: runtimeRaw['pinnedWait'] === 'off' ? Infinity : reader.duration(runtimeRaw, 'pinnedWait', 'runtime', 60 * 60_000),
+      sessionQuestions: runtimeRaw['sessionQuestions'] === true,
       retentionMs: {
         done: reader.duration(retentionRaw, 'done', 'runtime.retention', 14 * DAY),
         noop: reader.duration(retentionRaw, 'noop', 'runtime.retention', DAY),
@@ -694,6 +701,10 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   };
   // Checked last, so a bad runtime or state value is reported instead of silently defaulted.
   if (reader.problems.length > 0) throw new ManifestError(path, reader.problems);
+  if (!manifest.runtime.sessionQuestions) for (const [workflow, spec] of manifest.workflows) for (const op of spec.operations.values()) {
+    const planMode = op.args.some((arg, index) => arg === '--permission-mode=plan' || (arg === '--permission-mode' && op.args[index + 1] === 'plan'));
+    if (op.kind === 'interactive' && op.engine === 'claude' && planMode) reader.warnings.push(`workflows.${workflow}.operations.${op.name}: starts in plan mode, which an interactive run cannot leave while runtime.sessionQuestions is off; set it to true or start in another permission mode`);
+  }
   return { manifest, warnings: reader.warnings };
 }
 

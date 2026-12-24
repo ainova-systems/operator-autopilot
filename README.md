@@ -363,7 +363,9 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
 - **herdr.** `placement: herdr` opens a tab of the runtime's own in the target workspace and runs the
   wrapper there. Screen state is only a hint; a `blocked` agent raises a notification, and a notice
   in the communication session with what it asks, each time it becomes blocked, and is never
-  answered by the runtime. An interactive session whose pane reads `done` or `idle` for
+  answered by the runtime. Unless `runtime.sessionQuestions` is on, an interactive Claude session starts
+  without its question dialog and plan mode, so a run asks the person through a `needs-input` result
+  instead of waiting in a tab nobody watches. An interactive session whose pane reads `done` or `idle` for
   `runtime.idleNudge` (default 20m, `off` to disable) without a result is asked, in the session, to
   write its result or say what it waits for; after two such nudges the owner is notified once. A
   session waiting on its own background work answers and keeps waiting. A session that goes idle
