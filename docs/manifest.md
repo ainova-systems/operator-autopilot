@@ -19,7 +19,7 @@ Conventions:
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `contract` | `1` | required | The run contract this manifest speaks. A runtime refuses any other value. |
-| `project` | name | required | The project's name: the systemd unit is `operator@<project>`, and the state namespace and state directory default from it. |
+| `project` | name | required | The project's name: the service is `operator@<project>` under systemd and `operator.<project>` under launchd, and the state namespace and state directory default from it. |
 | `envFile` | path | `OPERATOR_ENV_FILE` | A dotenv file the runtime and each run read for variables the environment lacks, such as `AINOFLOW_API_KEY`. Keep it outside version control: `~/.config/operator/<project>.credentials`, readable only by the user, which `operator init --state ainoflow` writes here, and never the service's settings file `<project>.env`, which a tool may rewrite ([README > Use](../README.md#use)). |
 | `envKeys` | list of variable names | `OPERATOR_ENV_KEYS`, else every variable | Only these are taken from `envFile`, so a shared project env file does not leak into every run. A missing file is fine when the environment already holds every one of them. |
 | `state` | mapping | | [State](#state). |

@@ -11,7 +11,7 @@ operator status [--manifest operator.yaml] [--json]
 operator status --all [--json]
 ```
 
-`--all` reads every project that has an `operator@<project>` service set up for this user: one per
+`--all` reads every project that has an Operator service set up for this user (`operator service install`): one per
 `~/.config/operator/<project>.env`, with the manifest its `OPERATOR_MANIFEST` line names. Nothing else in
 that file is read into the output. It prints an array with one entry per project, sorted by the env
 file's name: the project's snapshot, or `{ "project": { "name": "<name>" }, "error": "<why>" }`

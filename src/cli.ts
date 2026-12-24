@@ -69,10 +69,10 @@ Commands:
                                    session, else in the input of its next run (docs/notes.md); the same id is one note
   status                           A bounded snapshot of the project's health and work: slots, queue, what
                                    waits on a person, failures, cooldowns, hosts, run times (docs/status.md)
-  status --all                     The same for every project with an operator@<project> service for this user
+  status --all                     The same for every project with an Operator service for this user
   tasks                            The task list the project's discovery publishes, each task with what the runtime
                                    runs for it: jobs, waits, slot, terminal, cooldown (docs/tasks.md)
-  tasks --all                      The same for every project with an operator@<project> service for this user
+  tasks --all                      The same for every project with an Operator service for this user
   task <projectId> <id>            One task of a project on this host, with its description
   tasks clear                      Forget the kept task list and its source; the next operation that publishes
                                    becomes the source
@@ -95,7 +95,8 @@ Commands:
                                    now, or restart; it reads its orders every 30 seconds and records the result
   orders                           The orders kept for a week, with who asked and what each host did [--host h]
   service <install|uninstall|status> <project>
-                                   Run the daemon as the systemd user service operator@<project> (Linux)
+                                   Run the daemon as a user service: systemd operator@<project> on Linux,
+                                   the LaunchAgent operator.<project> on macOS
   state <get|put|list|delete> <collection> [key]
                                    Project state for scripts and skills (reserved: jobs, waits, threads, deliveries,
                                    tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue,
@@ -813,7 +814,9 @@ async function commandService(values: Values, positionals: string[]): Promise<nu
         `${report.instance}: ${report.started ? 'enabled and started' : 'enabled'} (unit ${report.unit}, env file ${report.env}: ${report.envPath})`,
         ...(report.env === 'kept' ? ['the existing env file was kept as it is; edit it to change the manifest or PATH'] : []),
         ...(report.secrets.length > 0 ? [`warning: ${moveSecretsAdvice({ env: report.envPath, credentials: credentialsFileFor(project) }, project, report.secrets)}`] : []),
-        ...(report.linger ? [] : ['linger is off: the service stops when you log out; enable it with `loginctl enable-linger`']),
+        ...(report.manager === 'launchd'
+          ? [`output goes to ${report.log}`, 'a LaunchAgent runs while you are logged in: on a Mac that runs unattended, turn on automatic login (System Settings > Users & Groups)']
+          : report.linger ? [] : ['linger is off: the service stops when you log out; enable it with `loginctl enable-linger`']),
       ].join('\n'));
       return 0;
     }
@@ -821,14 +824,16 @@ async function commandService(values: Values, positionals: string[]): Promise<nu
       const report = uninstallService(project);
       print(values, report, () => [
         `${report.instance}: stopped and disabled; running jobs were detached and finish on their own`,
-        report.unitRemoved ? 'no other project uses the unit, so it was removed' : 'the unit stays for the other enabled projects',
+        report.manager === 'launchd'
+          ? (report.unitRemoved ? 'its LaunchAgent plist was removed' : 'it had no LaunchAgent plist')
+          : report.unitRemoved ? 'no other project uses the unit, so it was removed' : 'the unit stays for the other enabled projects',
         `kept ${report.envPath}`,
       ].join('\n'));
       return 0;
     }
     case 'status': {
       const report = serviceStatus(project);
-      print(values, report, () => `${report.instance}: ${report.enabled}, ${report.active}; unit ${report.unit ? 'present' : 'missing'}, env file ${report.env ? 'present' : 'missing'}, linger ${report.linger ? 'on' : 'off'}`);
+      print(values, report, () => `${report.instance}: ${report.enabled}, ${report.active}; ${report.manager === 'launchd' ? 'plist' : 'unit'} ${report.unit ? 'present' : 'missing'}, env file ${report.env ? 'present' : 'missing'}${report.manager === 'launchd' ? '' : `, linger ${report.linger ? 'on' : 'off'}`}`);
       return report.active === 'active' ? 0 : 3;
     }
     default:
