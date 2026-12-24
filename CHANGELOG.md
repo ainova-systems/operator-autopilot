@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- An interactive Claude run no longer waits in its own tab for an answer: it starts without the question dialog and plan mode and asks through a `needs-input` result, which the idle nudge now says too; `runtime.sessionQuestions: true` keeps the earlier behaviour.
+- The root's communication session reports each notice in a line or two without waiting on the person, goes through questions when they ask, and answers them where the project's instructions say.
 - The README opens with what Operator does for a developer: one task from queue to merge on an animated task board, what the runtime and a workflow each handle, and how to install on hosts and on Herdr Desktop.
 
 ## [0.27.0] - 2026-12-24

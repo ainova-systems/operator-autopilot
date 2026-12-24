@@ -78,9 +78,13 @@ const TAB_RECORD_TTL_MS = 7 * 86_400_000;
 /** Nudges an idle interactive session gets before the owner is told. */
 const IDLE_NUDGES = 2;
 
-/** What an idle session is asked; it is typed into the session as the operator's next message. */
-export function idleNudgeText(minutes: number): string {
-  return `operator: this run has been idle for ${minutes} min without a result. If the work is finished, write your result now. If you are waiting on a subagent or a background task, reply in one line with what you wait for and keep waiting.`;
+/**
+ * What an idle session is asked; it is typed into the session as the operator's next message. Unless
+ * the session may ask the person itself (`runtime.sessionQuestions`), it is told where a question goes.
+ */
+export function idleNudgeText(minutes: number, sessionQuestions: boolean): string {
+  const ask = sessionQuestions ? '' : ' If you need a decision from the person, do not wait for it here: end the run with a needs-input result that asks it.';
+  return `operator: this run has been idle for ${minutes} min without a result. If the work is finished, write your result now. If you are waiting on a subagent or a background task, reply in one line with what you wait for and keep waiting.${ask}`;
 }
 /** What an idle session that wrote a result the contract rejects is told, so it rewrites it. */
 export function invalidResultNudgeText(problems: string[]): string {
@@ -1950,7 +1954,7 @@ export class Daemon {
       state.nudges += 1;
       state.since = now;
       this.log.info('nudged an idle session that has no result yet', { job: job.id, pane: paneId, idleMinutes: minutes, nudge: state.nudges });
-      await this.herdr.runInPane(paneId, idleNudgeText(minutes)).catch((error: unknown) => {
+      await this.herdr.runInPane(paneId, idleNudgeText(minutes, this.manifest.runtime.sessionQuestions)).catch((error: unknown) => {
         this.log.warn('could not nudge an idle session', { job: job.id, pane: paneId, error: errorText(error) });
       });
       return;

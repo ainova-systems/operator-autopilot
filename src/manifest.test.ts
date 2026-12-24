@@ -91,6 +91,13 @@ test('a bad runtime value is reported, not replaced by its default', () => {
   });
 });
 
+test('runs may not wait on the person in their own session unless the manifest says they may', () => {
+  const at = (value: string) => parseManifest(VALID.replace('state: { provider: ainoflow }', `state: { provider: ainoflow }\nruntime: { sessionQuestions: ${value} }`), 'm.yaml').manifest.runtime.sessionQuestions;
+  assert.equal(parseManifest(VALID, 'm.yaml').manifest.runtime.sessionQuestions, false);
+  assert.equal(at('true'), true);
+  assert.throws(() => at('"yes"'), /runtime\.sessionQuestions: expected true or false/);
+});
+
 test('runtime.pinnedWait defaults to an hour, reads a duration and turns off', () => {
   const at = (runtime: string) => parseManifest(VALID.replace('state: { provider: ainoflow }', `state: { provider: ainoflow }\nruntime: ${runtime}`), 'm.yaml').manifest.runtime.pinnedWaitMs;
   assert.equal(parseManifest(VALID, 'm.yaml').manifest.runtime.pinnedWaitMs, 3_600_000);
