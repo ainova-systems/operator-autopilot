@@ -5,7 +5,7 @@ task a free slot, and AI agents (Claude Code, Codex) take it through its phases:
 check, review. You make only the decisions that are yours: you answer the questions, and you accept
 what gets merged.
 
-![The task board in Herdr Desktop, in seven steps. 1: task ACME-164 is queued in Ready. 2: a slot frees up and ACME-164 moves to In progress. 3: the agent implements it while other tasks move on. 4: ACME-164 asks a question, its card says Needs you, and the Operator button shows 1. 5: the question is answered and the work goes on. 6: ACME-164 moves to Review for tests, CI and review. 7: ACME-164 is ready to merge and waits for the owner's accept, while the freed slot starts the next task.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/docs/readme-value/docs/images/task-flow.gif)
+![The task board in Herdr Desktop, in seven steps. 1: task ACME-164 is queued in Ready. 2: a slot frees up and ACME-164 moves to In progress. 3: the agent implements it while other tasks move on. 4: ACME-164 asks a question, its card says Needs you, and the Operator button shows 1. 5: the question is answered and the work goes on. 6: ACME-164 moves to Review for tests, CI and review. 7: ACME-164 is ready to merge and waits for the owner's accept, while the freed slot starts the next task.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/master/docs/images/task-flow.gif)
 
 *The task board: work keeps moving by itself, and you are called only for decisions. The same story as steps:*
 
@@ -16,7 +16,7 @@ what gets merged.
 4. **You** get a question when a decision is yours. The Operator button shows how many questions wait.
 5. **You** answer. The work goes on from where it stopped.
 6. **Operator** runs the checks: tests, CI and a review.
-7. **You** accept the pull request, and only then it merges. The free slot already works on the next task.
+7. **You** accept the pull request, and only then it merges. A freed slot can take the next queued task.
 
 ## What Operator handles for you
 
@@ -54,9 +54,9 @@ What Operator does not do:
   signed in. A project's state stays in a folder on the host, or in Ainoflow when you choose it, which a
   project on several hosts needs.
 
-![The Operator panel in six steps: three slots on two hosts all run while three tasks wait; a slot finishes and takes the next queued task; a question waits, its slot stays reserved and the Operator button shows 1; after the answer the reserved slot runs again; another slot frees up and takes the next task; the queue is empty and every slot is busy.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/docs/readme-value/docs/images/slots.gif)
+![The Operator panel in six steps: three slots on two hosts all run while three tasks wait; a slot finishes and takes the next queued task; a question waits, its slot stays reserved and the Operator button shows 1; after the answer the reserved slot runs again; another slot frees up and takes the next task; the queue is empty and every slot is busy.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/master/docs/images/slots.gif)
 
-*The Operator panel: slots never sit idle while work is queued, and a question holds only its own slot.*
+*The Operator panel: a slot that frees up takes the next queued task, and a question holds only its own slot.*
 
 ## Install
 
@@ -376,7 +376,7 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
 
 ## Several hosts
 
-![The Operator panel of project acme-shop: three slots on two hosts, build-01 and build-02; two slots run and one is reserved for a task that waits for input; one question waits for an answer; two runs are queued.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/docs/readme-value/docs/images/operator-panel.png)
+![The Operator panel of project acme-shop: three slots on two hosts, build-01 and build-02; two slots run and one is reserved for a task that waits for input; one question waits for an answer; two runs are queued.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/master/docs/images/operator-panel.png)
 
 *One panel for every host: which slots run, which one waits for you, and what is queued.*
 
