@@ -70,6 +70,10 @@ test('install keeps an existing env file, names a secrets file, and can enable w
   assert.equal(readFileSync(envPath(host, 'demo'), 'utf8'), 'OPERATOR_MANIFEST=/elsewhere.yaml\nEXTRA=kept\n');
   assert.ok(host.calls.includes('systemctl --user enable operator@demo.service'));
 
+  // A PATH no env file can hold leaves a kept file alone instead of refusing the install.
+  const again = installService({ project: 'demo', manifest, start: false }, { ...host, path: "/home/o'brien/bin:/usr/bin" });
+  assert.equal(again.env, 'kept');
+
   const other = fakeHost();
   installService({ project: 'other', manifest: manifestIn(other.home), envFile: secrets, start: true }, other);
   assert.match(readFileSync(envPath(other, 'other'), 'utf8'), new RegExp(`^OPERATOR_ENV_FILE=${secrets}$`, 'm'));

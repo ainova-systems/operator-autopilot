@@ -247,10 +247,6 @@ export function installService(options: InstallOptions, host: ServiceHost = syst
   if (envFile !== undefined && !existsSync(envFile)) throw new OperatorError('SERVICE_ENV_FILE', `no env file at ${envFile}`);
   const manager = requireManager(host);
   const paths = servicePaths(host.home, options.project, manager);
-  const lines = [`OPERATOR_MANIFEST=${envValue('OPERATOR_MANIFEST', manifest)}`];
-  if (envFile !== undefined) lines.push(`OPERATOR_ENV_FILE=${envValue('OPERATOR_ENV_FILE', envFile)}`);
-  if (host.path) lines.push(`PATH=${envValue('PATH', host.path)}`);
-
   const wanted = manager === 'launchd' ? launchdPlist(options.project, paths.env, paths.log!) : SERVICE_UNIT;
   const current = existsSync(paths.unit) ? readFileSync(paths.unit, 'utf8') : undefined;
   const unit = current === undefined ? 'written' : current === wanted ? 'unchanged' : 'updated';
@@ -262,6 +258,10 @@ export function installService(options: InstallOptions, host: ServiceHost = syst
 
   let env: InstallReport['env'] = 'kept';
   if (!existsSync(paths.env)) {
+    // Built only for a file written now: a kept one is the owner's, whatever its values would quote to.
+    const lines = [`OPERATOR_MANIFEST=${envValue('OPERATOR_MANIFEST', manifest)}`];
+    if (envFile !== undefined) lines.push(`OPERATOR_ENV_FILE=${envValue('OPERATOR_ENV_FILE', envFile)}`);
+    if (host.path) lines.push(`PATH=${envValue('PATH', host.path)}`);
     mkdirSync(join(paths.env, '..'), { recursive: true });
     writeFileSync(paths.env, `${lines.join('\n')}\n`, { mode: 0o600 });
     chmodSync(paths.env, 0o600);

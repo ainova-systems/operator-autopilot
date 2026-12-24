@@ -106,7 +106,7 @@ export interface ProcessIdentity { boot: string; ticks: number }
 
 /**
  * The identity of a live process, or undefined where the system does not answer: /proc on Linux, the
- * kernel's boot time and `ps` on macOS. Synchronous on purpose: read in the same tick as `spawn`, the
+ * kernel's boot session id and `ps` on macOS. Synchronous on purpose: read in the same tick as `spawn`, the
  * child cannot have been reaped, so its pid is still its own.
  */
 export function processIdentity(pid: number): ProcessIdentity | undefined {
@@ -127,15 +127,14 @@ export function processIdentity(pid: number): ProcessIdentity | undefined {
 
 let darwinBoot: string | undefined;
 
-/** macOS has no /proc: the boot time from sysctl stands for the boot id, and `ps` gives the start time. */
+/** macOS has no /proc: kern.bootsessionuuid is the boot id - the boot time moves when the clock is set - and `ps` gives the start time. */
 function darwinIdentity(pid: number): ProcessIdentity | undefined {
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
   try {
     if (darwinBoot === undefined) {
-      // "{ sec = 1766480000, usec = 123456 } Tue Dec 23 ..."
-      const match = /sec = (\d+), usec = (\d+)/.exec(execFileSync('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8', timeout: 5_000 }));
-      if (!match) return undefined;
-      darwinBoot = `${match[1]}.${match[2]}`;
+      const boot = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8', timeout: 5_000 }).trim();
+      if (!boot) return undefined;
+      darwinBoot = boot;
     }
     // "Tue Dec 23 10:00:00 2026", in the C locale and UTC so the reading does not depend on the host's settings.
     const started = execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5_000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }).trim();

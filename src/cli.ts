@@ -69,10 +69,10 @@ Commands:
                                    session, else in the input of its next run (docs/notes.md); the same id is one note
   status                           A bounded snapshot of the project's health and work: slots, queue, what
                                    waits on a person, failures, cooldowns, hosts, run times (docs/status.md)
-  status --all                     The same for every project with an operator@<project> service for this user
+  status --all                     The same for every project with an Operator service for this user
   tasks                            The task list the project's discovery publishes, each task with what the runtime
                                    runs for it: jobs, waits, slot, terminal, cooldown (docs/tasks.md)
-  tasks --all                      The same for every project with an operator@<project> service for this user
+  tasks --all                      The same for every project with an Operator service for this user
   task <projectId> <id>            One task of a project on this host, with its description
   tasks clear                      Forget the kept task list and its source; the next operation that publishes
                                    becomes the source
