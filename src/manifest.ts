@@ -701,6 +701,10 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   };
   // Checked last, so a bad runtime or state value is reported instead of silently defaulted.
   if (reader.problems.length > 0) throw new ManifestError(path, reader.problems);
+  if (!manifest.runtime.sessionQuestions) for (const [workflow, spec] of manifest.workflows) for (const op of spec.operations.values()) {
+    const planMode = op.args.some((arg, index) => arg === '--permission-mode=plan' || (arg === '--permission-mode' && op.args[index + 1] === 'plan'));
+    if (op.kind === 'interactive' && op.engine === 'claude' && planMode) reader.warnings.push(`workflows.${workflow}.operations.${op.name}: starts in plan mode, which an interactive run cannot leave while runtime.sessionQuestions is off; set it to true or start in another permission mode`);
+  }
   return { manifest, warnings: reader.warnings };
 }
 

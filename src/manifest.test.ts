@@ -98,6 +98,23 @@ test('runs may not wait on the person in their own session unless the manifest s
   assert.throws(() => at('"yes"'), /runtime\.sessionQuestions: expected true or false/);
 });
 
+test('an interactive claude operation that starts in plan mode is warned about unless sessions may ask', () => {
+  const warned = (args: string, kind = 'interactive', runtime = '') => parseManifest(`contract: 1
+project: demo
+state: { provider: ainoflow }
+${runtime}
+workflows:
+  w:
+    operations:
+      task: { kind: ${kind}, engine: claude, prompt: work, placement: herdr, args: ${args} }
+`, 'm.yaml').warnings.filter((warning) => warning.includes('workflows.w.operations.task: starts in plan mode')).length;
+  assert.equal(warned("['--permission-mode', plan]"), 1);
+  assert.equal(warned("['--permission-mode=plan']"), 1);
+  assert.equal(warned("['--permission-mode', auto]"), 0);
+  assert.equal(warned("['--permission-mode', plan]", 'agent'), 0);
+  assert.equal(warned("['--permission-mode', plan]", 'interactive', 'runtime: { sessionQuestions: true }'), 0);
+});
+
 test('runtime.pinnedWait defaults to an hour, reads a duration and turns off', () => {
   const at = (runtime: string) => parseManifest(VALID.replace('state: { provider: ainoflow }', `state: { provider: ainoflow }\nruntime: ${runtime}`), 'm.yaml').manifest.runtime.pinnedWaitMs;
   assert.equal(parseManifest(VALID, 'm.yaml').manifest.runtime.pinnedWaitMs, 3_600_000);

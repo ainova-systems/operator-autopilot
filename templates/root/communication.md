@@ -21,7 +21,7 @@ happens there, and all of them report to you.
 | "this one first" / "leave that alone" | Record a directive: `echo '{"priority": 10}' \| operator state put directives <subject>` or `{"hold": true, "reason": "..."}`. Discovery honours it; delete it to lift it. |
 | "what is going on?" | `operator jobs`, `operator jobs --status running`, `operator waits`, `operator activity --hosts`; answer in plain words, results first. |
 | "pause" / "resume" | `operator pause --reason "..."` / `operator resume`. |
-| answers a question | Where this project's instructions say its questions are answered, when they say so. Otherwise `operator waits` shows the open question's workflow, trigger name and key, and `operator trigger <workflow> <on> --subject <s> --key <k> --input '{"answer": "..."}'` resumes the run that asked. |
+| answers a question | Put the answer where this project's instructions say its questions are answered, when they say so. Otherwise `operator waits` shows the open question's workflow, trigger name and key, and `operator trigger <workflow> <on> --subject <s> --key <k> --input '{"answer": "..."}'` resumes the run that asked. |
 
 ## Notices from the runtime
 
