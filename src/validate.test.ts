@@ -2,8 +2,9 @@ import { after, test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { absentHerdr, createTestProject, type TestProject } from './test-support/project.ts';
-import { validateProject } from './validate.ts';
+import { baseInUse, validateProject } from './validate.ts';
 
 const projects: TestProject[] = [];
 after(async () => { for (const p of projects) await p.cleanup(); });
@@ -116,4 +117,55 @@ test('a secret in the service env file is warned about with how to move it, and 
   const warned = (await validateProject(p.manifest, [], { herdr: absentHerdr, describe: false, home: p.root })).warnings.find((warning) => warning.includes("service's env file"));
   assert.match(warned ?? '', /holds AINOFLOW_API_KEY: .*Move that line to .*\.credentials \(chmod 600\)/);
   assert.doesNotMatch(warned ?? '', /secret-value/);
+});
+
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+}
+
+/** A test project that is a git checkout on main, pushed to a bare origin beside it. */
+async function checkoutProject(topLevel?: string): Promise<TestProject> {
+  const p = await createTestProject(topLevel ? { topLevel } : {});
+  projects.push(p);
+  const remote = join(p.root, '.origin.git');
+  execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', remote]);
+  gitIn(p.root, 'init', '--quiet', '--initial-branch=main');
+  await writeFile(join(p.root, '.git', 'info', 'exclude'), '.state/\n.runtime/\ndata/\n.origin.git/\n');
+  gitIn(p.root, 'add', '.');
+  gitIn(p.root, 'commit', '--quiet', '-m', 'start');
+  gitIn(p.root, 'remote', 'add', 'origin', remote);
+  gitIn(p.root, 'push', '--quiet', 'origin', 'main');
+  return p;
+}
+
+test('a base origin lacks is a problem, checked only online; a main checkout off the base is a warning', async () => {
+  const p = await checkoutProject('base: main');
+  const check = async (offline: boolean): Promise<{ problems: string[]; warnings: string[] }> => {
+    const report = await validateProject(p.manifest, [], { herdr: absentHerdr, describe: false, home: p.root, offline });
+    return { problems: report.problems.filter((line) => line.startsWith('base')), warnings: report.warnings.filter((line) => line.startsWith('base')) };
+  };
+  assert.deepEqual(await check(false), { problems: [], warnings: [] });
+  gitIn(p.root, 'switch', '--quiet', '-c', 'feature-x');
+  assert.deepEqual((await check(false)).warnings, ['base: the main checkout is on feature-x, not the base main; a daemon starts no job until it is back on main']);
+  gitIn(p.root, 'switch', '--quiet', '--detach', 'main');
+  assert.match((await check(false)).warnings[0] ?? '', /^base: the main checkout is on a detached HEAD at [0-9a-f]+, not the base main/);
+  const missing = { ...p.manifest, base: 'dev' };
+  gitIn(p.root, 'switch', '--quiet', '-c', 'dev');
+  const online = await validateProject(missing, [], { herdr: absentHerdr, describe: false, home: p.root });
+  assert.deepEqual(online.problems.filter((line) => line.startsWith('base')), ['base: dev does not exist on origin; slots would not be prepared']);
+  const offline = await validateProject(missing, [], { herdr: absentHerdr, describe: false, home: p.root, offline: true });
+  assert.deepEqual(offline.problems.filter((line) => line.startsWith('base')), []);
+});
+
+test('the base in use is the manifest\'s, else the branch or commit the main checkout holds', async () => {
+  const p = await checkoutProject();
+  assert.deepEqual(await baseInUse({ root: p.root, base: 'dev' }), { base: 'dev', source: 'manifest', text: 'base dev, configured in the manifest: slots start from origin/dev, freshly fetched' });
+  const taken = await baseInUse(p.manifest);
+  assert.equal(taken.base, 'main');
+  assert.equal(taken.source, 'main checkout');
+  assert.match(taken.text, /^base main, taken from the branch the main checkout holds because the manifest names no base/);
+  gitIn(p.root, 'switch', '--quiet', '--detach', 'main');
+  const detached = await baseInUse(p.manifest);
+  assert.equal(detached.base, undefined);
+  assert.match(detached.text, /^base: the detached HEAD at [0-9a-f]+, taken from the main checkout/);
 });

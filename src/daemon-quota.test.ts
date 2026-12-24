@@ -1,16 +1,17 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { enqueue } from './jobs.ts';
+import { enqueue, stableId } from './jobs.ts';
 import { CLAUDE_FALLBACK_DENIES, CLAUDE_FALLBACK_READS } from './engines.ts';
 import type { Herdr } from './herdr.ts';
 import { DEFAULT_QUOTA_WAIT_MS, PROVIDER_COOLDOWNS, clearCooldown, quotaFromEvent, rememberQuota, type QuotaWait } from './provider-quota.ts';
 import { processAlive, readJsonFile, runPath, type CommandInfo } from './runfiles.ts';
 import { createTestProject, pollUntil, type TestProject } from './test-support/project.ts';
-import { PROVIDER_AFFINITIES, SUBJECT_TABS_COLLECTION, type Daemon } from './daemon.ts';
+import { PROVIDER_AFFINITIES, type Daemon } from './daemon.ts';
+import { SUBJECT_TABS_COLLECTION } from './subject-tabs.ts';
 
 const FAKE = `#!/usr/bin/env node
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -69,7 +70,7 @@ if (setting.mode === 'live' || setting.mode === 'split') {
 
 type Mode = { mode: string; reset?: number; after?: string; noise?: number; message?: string; endSubjects?: string[]; output?: unknown; prose?: boolean };
 const REVIEW_SCHEMA = { type: 'object', properties: { verdict: { type: 'string' }, subject: { type: 'string' } }, required: ['verdict'], additionalProperties: false };
-async function fixture(options: { live?: boolean; limit?: boolean; timeout?: string; review?: 'headless' | 'herdr'; hosts?: boolean } = {}) {
+async function fixture(options: { live?: boolean; limit?: boolean; timeout?: string; review?: 'headless' | 'herdr'; hosts?: boolean; twoHosts?: boolean } = {}) {
   const taskOp = options.live
     ? `      task: { kind: interactive, engine: claude, fallback: codex, prompt: 'Do the task from {input}; write {result}', placement: herdr, tabs: per-subject, timeout: ${options.timeout ?? '1s'}, ${options.limit ? 'limit: checks,' : ''} args: ['--permission-mode', auto] }`
     : `      task: { kind: agent, engine: claude, fallback: codex, prompt: 'Do the task from {input}; write {result}', timeout: 5s, args: ['--permission-mode', auto] }`;
@@ -80,7 +81,7 @@ async function fixture(options: { live?: boolean; limit?: boolean; timeout?: str
   // A workspace on host vm1 makes the manifest name hosts: a job of a pool-less operation any host may run.
   const hosted = options.hosts ? '\n      hosted: { kind: agent, engine: command, command: node scripts/fake-agent.mjs, pool: host-slot, timeout: 30m }' : '';
   const extra = taskOp + review + hosted;
-  const p = await createTestProject({ extraOperations: extra, ...(options.hosts ? { pools: '  host-slot:\n    workspaces:\n      h: { count: 1, host: vm1, cwd: . }\n' } : {}) });
+  const p = await createTestProject({ extraOperations: extra, ...(options.hosts ? { pools: `  host-slot:\n    workspaces:\n      h: { count: 1, host: vm1, cwd: . }\n${options.twoHosts ? '      g: { count: 1, host: vm2, cwd: . }\n' : ''}` } : {}) });
   if (options.review) {
     await writeFile(join(p.root, 'review.schema.json'), JSON.stringify(REVIEW_SCHEMA, null, 2));
     await mkdir(join(p.root, '.codex', 'agents'), { recursive: true });
@@ -124,7 +125,12 @@ async function fixture(options: { live?: boolean; limit?: boolean; timeout?: str
     sends: () => sends,
     setStatus: (value: typeof status) => { status = value; },
     failSend: () => { rejectSends = 1; },
-    modes: async (claude: Mode, codex: Mode = { mode: 'done' }) => writeFile(join(p.data, 'providers.json'), JSON.stringify({ claude, codex })),
+    // Written beside and renamed into place, so a fake provider the daemon starts meanwhile never reads a half-written file.
+    modes: async (claude: Mode, codex: Mode = { mode: 'done' }) => {
+      const target = join(p.data, 'providers.json');
+      await writeFile(`${target}.tmp`, JSON.stringify({ claude, codex }));
+      await rename(`${target}.tmp`, target);
+    },
     calls: async (): Promise<{ provider: string; args: string[]; sessionId?: string; subject: string; pid: number; cwd: string }[]> => {
       try { return (await readFile(join(p.data, 'provider-calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; }
     },
@@ -767,5 +773,176 @@ test('a reopening that failed is retried by the next poll', async () => {
     assert.equal((await daemon.jobs.get(id))?.notBefore, new Date(claudeReset).toISOString());
     await pollUntil(daemon, async () => (await daemon.jobs.get(id))?.status === 'done');
     assert.deepEqual((await f.calls()).map((call) => call.provider), ['codex']);
+  } finally { await f.cleanup(); }
+});
+
+const HOURS = 3_600_000;
+
+test('a retained Claude conversation whose reset is hours away starts afresh on Codex', async () => {
+  const f = await fixture({ live: true, timeout: '5s' });
+  try {
+    await f.modes({ mode: 'done' });
+    const daemon = f.p.daemon({ herdr: f.herdr }); await daemon.acquireLeader();
+    const first = await task(daemon, 'conversation');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(first))?.status === 'done');
+    await cache(f.p, 'claude', Date.now() + 3 * HOURS);
+    const next = await task(daemon, 'conversation', 'round-two');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(next))?.status === 'done');
+    const calls = await f.calls();
+    assert.deepEqual(calls.map((call) => call.provider), ['claude', 'codex']);
+    const record = (await daemon.jobs.get(next))!;
+    assert.equal(record.provider, 'codex');
+    assert.ok(record.history.some((entry) => entry.event === 'provider switched'));
+  } finally { await f.cleanup(); }
+});
+
+test('with pinnedWait off a retained conversation waits for its own reset however far away', async () => {
+  const f = await fixture({ live: true, timeout: '5s' });
+  try {
+    f.p.manifest.runtime.pinnedWaitMs = Infinity;
+    await f.modes({ mode: 'done' });
+    const daemon = f.p.daemon({ herdr: f.herdr }); await daemon.acquireLeader();
+    const first = await task(daemon, 'conversation');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(first))?.status === 'done');
+    const reset = Date.now() + 3 * HOURS;
+    await cache(f.p, 'claude', reset);
+    const next = await task(daemon, 'conversation', 'round-two');
+    await daemon.poll();
+    assert.equal((await daemon.jobs.get(next))?.status, 'queued');
+    assert.equal((await daemon.jobs.get(next))?.notBefore, new Date(reset).toISOString());
+    assert.equal((await f.calls()).length, 1);
+  } finally { await f.cleanup(); }
+});
+
+test('a fallback Codex task whose reset is hours away moves back to Claude afresh, leaving its thread', async () => {
+  const f = await fixture();
+  try {
+    const claudeReset = Date.now() + 60_000;
+    await cache(f.p, 'claude', claudeReset);
+    await f.modes({ mode: 'done' }, { mode: 'quota', reset: Date.now() + 5 * HOURS });
+    const daemon = f.p.daemon(); await daemon.acquireLeader();
+    const id = await task(daemon, 'codex-long');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(id))?.status === 'queued' && Boolean((await daemon.jobs.get(id))?.quotaWait));
+    // Not held until Codex's reset: decided again at once, and Claude is still cooling down.
+    assert.equal((await daemon.jobs.get(id))?.notBefore, new Date(claudeReset).toISOString());
+    // The clock moves on with the test, past Claude's reset and the moment the old run's lease lapses.
+    await pollUntil(daemon, async () => { await daemon.poll(new Date(Date.now() + 120_000)); return (await daemon.jobs.get(id))?.status === 'done'; });
+    const calls = await f.calls();
+    assert.deepEqual(calls.map((call) => call.provider), ['codex', 'claude']);
+    assert.equal(calls[1]!.args.includes('--resume'), false);
+    const record = (await daemon.jobs.get(id))!;
+    assert.equal(record.codexThreadId, undefined);
+    assert.equal(record.retryCount, 0);
+  } finally { await f.cleanup(); }
+});
+
+test('a pinned task whose provider resets less than pinnedWait after the other engine waits for its own provider', async () => {
+  const f = await fixture();
+  try {
+    const reset = Date.now() + 60_000;
+    await cache(f.p, 'claude', reset + 30 * 60_000);
+    await f.modes({ mode: 'done' }, { mode: 'quota', reset: reset + 50 * 60_000 });
+    const daemon = f.p.daemon(); await daemon.acquireLeader();
+    const id = await task(daemon, 'codex-short');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(id))?.status === 'queued' && Boolean((await daemon.jobs.get(id))?.quotaWait));
+    assert.equal((await daemon.jobs.get(id))?.provider, 'codex');
+    assert.equal((await daemon.jobs.get(id))?.notBefore, new Date(reset + 50 * 60_000).toISOString());
+  } finally { await f.cleanup(); }
+});
+
+test('a live Claude session waiting hours for its reset hands its task to Codex and stops', async () => {
+  const f = await fixture({ live: true, timeout: '30s' });
+  try {
+    await f.modes({ mode: 'live', reset: Date.now() + 3 * HOURS });
+    const daemon = f.p.daemon({ herdr: f.herdr }); await daemon.acquireLeader();
+    const id = await task(daemon, 'live-long');
+    await pollUntil(daemon, async () => Boolean((await daemon.jobs.get(id))?.quotaWait));
+    const run = (await daemon.jobs.get(id))!.run!;
+    const command = await readJsonFile<CommandInfo>(runPath(run.runDir, 'command'));
+    await f.modes({ mode: 'live', reset: Date.now() + 3 * HOURS }, { mode: 'done' });
+    await pollUntil(daemon, async () => (await daemon.jobs.get(id))?.status === 'done');
+    const calls = await f.calls();
+    assert.deepEqual(calls.map((call) => call.provider), ['claude', 'codex']);
+    await pollUntil(daemon, async () => !processAlive(command!.pid));
+    const record = (await daemon.jobs.get(id))!;
+    assert.equal(record.provider, 'codex');
+    assert.equal(record.retryCount, 0);
+    assert.equal(f.sends(), 0);
+  } finally { await f.cleanup(); }
+});
+
+test('a switched task records its new provider once, however long its start then waits', async () => {
+  const f = await fixture({ live: true, limit: true, timeout: '5s' });
+  try {
+    await f.modes({ mode: 'done' });
+    const daemon = f.p.daemon({ herdr: f.herdr }); await daemon.acquireLeader();
+    const first = await task(daemon, 'sticky');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(first))?.status === 'done');
+    await cache(f.p, 'claude', Date.now() + 3 * HOURS);
+    // Someone else holds the only checks slot: the start waits after the provider is chosen.
+    const held = await f.p.backend.slots.acquire('pool.checks', 1, 600_000, { global: false });
+    assert.equal(held.granted, true);
+    const next = await task(daemon, 'sticky', 'round-two');
+    for (let i = 0; i < 5; i++) { await daemon.poll(); await sleep(50); }
+    const waiting = (await daemon.jobs.get(next))!;
+    assert.equal(waiting.status, 'queued');
+    assert.equal(waiting.provider, 'codex');
+    assert.equal(waiting.history.filter((entry) => entry.event === 'provider switched').length, 1);
+    assert.equal((await f.calls()).length, 1);
+  } finally { await f.cleanup(); }
+});
+
+test('a switch to Codex leaves the subject\'s earlier Codex thread behind', async () => {
+  const f = await fixture({ live: true, timeout: '5s' });
+  try {
+    await f.modes({ mode: 'done' });
+    const daemon = f.p.daemon({ herdr: f.herdr }); await daemon.acquireLeader();
+    const first = await task(daemon, 'threaded');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(first))?.status === 'done');
+    await f.p.backend.docs.replace('threads', stableId('t', 'demo', 'task', 'threaded'), { threadId: 'thread-from-an-earlier-fallback' });
+    await cache(f.p, 'claude', Date.now() + 3 * HOURS);
+    const next = await task(daemon, 'threaded', 'round-two');
+    await pollUntil(daemon, async () => (await daemon.jobs.get(next))?.status === 'done');
+    const calls = await f.calls();
+    assert.deepEqual(calls.map((call) => call.provider), ['claude', 'codex']);
+    assert.equal(calls[1]!.args.includes('thread-from-an-earlier-fallback'), false);
+  } finally { await f.cleanup(); }
+});
+
+test('a task any host may run stays with its provider while another host still has it, and moves once none has', async () => {
+  const f = await fixture({ hosts: true, twoHosts: true });
+  try {
+    await f.modes({ mode: 'quota', reset: Date.now() + 3 * HOURS }, { mode: 'done' });
+    const vm1 = f.p.daemon({ host: 'vm1' }); await vm1.acquireLeader();
+    const id = await task(vm1, 'roaming');
+    await pollUntil(vm1, async () => (await vm1.jobs.get(id))?.status === 'queued' && Boolean((await vm1.jobs.get(id))?.quotaWait));
+    for (let i = 0; i < 3; i++) { await vm1.poll(); await sleep(50); }
+    const kept = (await vm1.jobs.get(id))!;
+    assert.equal(kept.status, 'queued');
+    assert.equal(kept.provider, 'claude');
+    assert.equal(kept.history.some((entry) => entry.event === 'provider switched'), false);
+    assert.deepEqual((await f.calls()).map((call) => call.provider), ['claude']);
+    // vm2's Claude account runs out as well: no host can continue the conversation within pinnedWait.
+    await cache(f.p, 'claude', Date.now() + 3 * HOURS, 'vm2');
+    const vm2 = f.p.daemon({ host: 'vm2' }); await vm2.acquireLeader();
+    await pollUntil(vm2, async () => (await vm2.jobs.get(id))?.status === 'done');
+    assert.deepEqual((await f.calls()).map((call) => call.provider), ['claude', 'codex']);
+  } finally { await f.cleanup(); }
+});
+
+test('a live session waiting hours for its reset keeps waiting while the other engine cools down too', async () => {
+  const f = await fixture({ live: true, timeout: '30s' });
+  try {
+    await cache(f.p, 'codex', Date.now() + 4 * HOURS);
+    await f.modes({ mode: 'live', reset: Date.now() + 3 * HOURS });
+    const daemon = f.p.daemon({ herdr: f.herdr }); await daemon.acquireLeader();
+    const id = await task(daemon, 'live-both');
+    await pollUntil(daemon, async () => Boolean((await daemon.jobs.get(id))?.quotaWait));
+    for (let i = 0; i < 5; i++) { await daemon.poll(); await sleep(100); }
+    const record = (await daemon.jobs.get(id))!;
+    assert.equal(record.status, 'running');
+    const command = await readJsonFile<CommandInfo>(runPath(record.run!.runDir, 'command'));
+    assert.equal(processAlive(command!.pid), true);
+    assert.deepEqual((await f.calls()).map((call) => call.provider), ['claude']);
   } finally { await f.cleanup(); }
 });

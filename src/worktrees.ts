@@ -3,6 +3,7 @@ import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { OperatorError } from './errors.ts';
 
 const run = promisify(execFile);
 
@@ -15,11 +16,61 @@ async function gitOk(cwd: string, args: string[]): Promise<boolean> {
   try { await git(cwd, args); return true; } catch { return false; }
 }
 
+/** The first line of what a failed git command said, for a reason a person reads. */
+function gitFailure(error: unknown): string {
+  const text = (error as { stderr?: string }).stderr?.trim() || (error as Error).message;
+  return text.split('\n').find((line) => line.trim() !== '')?.trim() ?? 'git failed';
+}
+
+/** The branch the main checkout has checked out, or undefined on a detached HEAD. Throws when git cannot answer. */
+export async function checkedOutBranch(root: string): Promise<string | undefined> {
+  try { return await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']); } catch (error) {
+    // symbolic-ref exits 1 on a detached HEAD; anything else means git could not read the checkout.
+    if ((error as { code?: unknown }).code === 1) return undefined;
+    throw error;
+  }
+}
+
 /**
- * The revision a slot starts from: the branch the main checkout holds, as its remote has it when there
- * is one. The remote branch is fetched first, so a new or reset slot starts from the current state.
+ * What the main checkout holds, as a person reads it: `feature-x`, or `a detached HEAD at 1a2b3c4`.
+ * Undefined when it is on `branch`.
  */
-export async function baseRevision(root: string): Promise<string> {
+export async function offBranch(root: string, branch: string): Promise<string | undefined> {
+  let current: string | undefined;
+  try { current = await checkedOutBranch(root); } catch (error) { return `no branch git can read (${gitFailure(error)})`; }
+  if (current === branch) return undefined;
+  if (current !== undefined) return current;
+  const head = await git(root, ['rev-parse', '--short', 'HEAD']).catch(() => '');
+  return head ? `a detached HEAD at ${head}` : 'a detached HEAD';
+}
+
+/**
+ * The manifest's `base` as origin has it now, fetched first: `origin/<base>`. Throws BASE_UNAVAILABLE,
+ * naming the base, when there is no origin, the fetch fails or origin has no such branch, so a slot is
+ * never prepared from another revision.
+ */
+async function configuredBase(root: string, base: string): Promise<string> {
+  const unavailable = (why: string): OperatorError => new OperatorError('BASE_UNAVAILABLE', `base ${base} is not available: ${why}; the slot was not prepared from another revision`);
+  if (!(await gitOk(root, ['remote', 'get-url', 'origin']))) throw unavailable('the main checkout has no remote named origin');
+  try {
+    await git(root, ['fetch', '--quiet', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+  } catch (error) {
+    // ls-remote exits 2 when origin answers and has no such branch; anything else is a failed fetch.
+    const missing = await git(root, ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${base}`]).then(() => false, (lookup: unknown) => (lookup as { code?: unknown }).code === 2);
+    throw unavailable(missing ? 'origin has no such branch' : `fetching it from origin failed (${gitFailure(error)})`);
+  }
+  if (!(await gitOk(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]))) throw unavailable('origin has no such branch');
+  return `origin/${base}`;
+}
+
+/**
+ * The revision a slot starts from. With the manifest's `base`, that branch freshly fetched from origin,
+ * whatever the main checkout holds. Without it, the branch the main checkout holds, as its remote has
+ * it when there is one; on a detached HEAD, that commit. The remote branch is fetched first, so a new
+ * or reset slot starts from the current state.
+ */
+export async function baseRevision(root: string, base?: string): Promise<string> {
+  if (base !== undefined) return configuredBase(root, base);
   let branch: string | undefined;
   try { branch = await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']); } catch { branch = undefined; }
   if (!branch) return git(root, ['rev-parse', 'HEAD']);
@@ -81,10 +132,11 @@ async function removeInside(cwd: string, path: string): Promise<void> {
 }
 
 /** Creates the slot's locked worktree of the main checkout unless it exists; an existing one must be a worktree of it. */
-export async function ensureWorktree(root: string, cwd: string): Promise<'exists' | 'created'> {
+export async function ensureWorktree(root: string, cwd: string, base?: string): Promise<'exists' | 'created'> {
   if (existsSync(cwd)) { await assertSlotWorktree(root, cwd); return 'exists'; }
+  const revision = await baseRevision(root, base);
   await mkdir(dirname(cwd), { recursive: true });
-  await git(root, ['worktree', 'add', '--quiet', '--lock', '--detach', cwd, await baseRevision(root)]);
+  await git(root, ['worktree', 'add', '--quiet', '--lock', '--detach', cwd, revision]);
   return 'created';
 }
 
@@ -92,13 +144,15 @@ export async function ensureWorktree(root: string, cwd: string): Promise<'exists
  * Returns the slot to the base revision for its next task and removes its `clean` paths. Nothing is
  * touched when that would lose work: the answer says why, and the next task finds the slot as it was.
  */
-export async function resetWorktree(root: string, cwd: string, clean: string[]): Promise<{ reset: boolean; reason?: string }> {
+export async function resetWorktree(root: string, cwd: string, clean: string[], base?: string): Promise<{ reset: boolean; reason?: string }> {
   if (!existsSync(cwd)) return { reset: false, reason: 'it does not exist' };
   await assertSlotWorktree(root, cwd);
   const loses = await wouldLoseWork(cwd, clean);
   if (loses) return { reset: false, reason: loses };
+  // Resolved before anything is removed, so a base that is not available leaves the slot untouched.
+  const revision = await baseRevision(root, base);
   for (const path of clean) await removeInside(cwd, path);
-  await git(cwd, ['checkout', '--quiet', '--detach', await baseRevision(root)]);
+  await git(cwd, ['checkout', '--quiet', '--detach', revision]);
   return { reset: true };
 }
 

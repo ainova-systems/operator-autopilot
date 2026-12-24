@@ -2,8 +2,102 @@
 
 ## [Unreleased]
 
-- A run no longer waits in its own session for the person: unless `runtime.sessionQuestions` is on, an interactive Claude session starts without its question dialog and plan mode, so it asks only through a `needs-input` result, and the idle nudge tells a session that asked in plain text to do so. A session still held in its pane (`blocked`), or idle after its nudges, is also reported in the root's communication session.
-- The root's communication session reports each notice in a line or two and never waits on the person for it; it goes through questions with them only when they ask. A question notice no longer tells it to answer with `operator trigger`: the project's instructions say where questions are answered.
+- The README opens with what Operator does for a developer: one task from queue to merge on an animated task board, what the runtime and a workflow each handle, and how to install on hosts and on Herdr Desktop.
+
+## [0.27.0] - 2026-12-24
+
+- A manifest's new `control: { update, every, timeout }` keeps each host's checkout current: every daemon, worker hosts included, runs the command in the manifest's directory - once at start, then every `every` (default 5m), one at a time and not while paused or held - and when it succeeds and the manifest changed and the daemon could start on it - it validates, its env file reads, its state backend has what it needs - the daemon stops and `operator run` exits with status 75 so the service starts it again on the new manifest, running jobs adopted, at most once per ten minutes, never while the host is paused and never after a stop; a changed manifest that does not validate, or a failing command, is an ERROR on each run, so one that lasts reaches the monitor through the host's health, and the daemon keeps running on the manifest it loaded.
+- With several hosts each host runs its own monitor, for what happens there: a failed job on the host that recorded it, a stuck job on the host of the member it is bound to, a host's disk, errors and restarts on that host, one monitor at a time on each; a silent worker still goes to the primary's monitor, and each worker now watches the primary's record, so a primary gone silent reaches the worker's monitor and its terminal. The monitor's input names the host it runs on (`runsOn`).
+- Another host is reached only through fixed actions its daemon carries out from the shared state: `operator pause`, `operator resume` and `operator cooldown clear` take `--host h`, `operator event <name> --host h` hands an event to that host's monitor, and `operator order <host> update|restart` runs that host's control update at once - a restart it brings still waits for a pause, a hold or the ten-minute spacing - or restarts its daemon, refused while the manifest on disk is one it could not start on; the recorded result says what happened when the order ran; `operator orders` shows who asked and what each host did.
+- A started task of an operation with `fallback: codex` no longer waits days for its provider: once that provider's usage-limit reset lies more than `runtime.pinnedWait` (default `1h`, or `off`) past the moment the other engine is free, the task moves there without its conversation, and a live session waiting that long is stopped and its task requeued the same way, without spending a retry. A task any host may run moves only once no host has its provider sooner.
+
+## [0.26.3] - 2026-12-23
+
+- The **Operator** button in Herdr Desktop shows how many questions wait for an answer, in a small accent badge after its label (a dot on its icon in a narrow row), kept current while the window shows without opening the panel; `operator herdr update` adds it to the buttons of 0.26.2 in place.
+
+## [0.26.2] - 2026-12-23
+
+- `operator herdr install` and `update` place the **Operator** and **Tasks** buttons at the right end of the tab row, in the style of Files and Changes and right before them, or right before the window buttons when Herdr hides Files and Changes; `update` moves the buttons of 0.26.1 there from the start of the tab row.
+- **Operator** opens its view in Herdr's side panel, where Files and Changes open; **Tasks** still opens its board over the window.
+- `operator herdr uninstall` also deletes what Herdr keeps for this package's mods and layout: their data folders, which hold only the side panel each space had open, and the layout's panel state.
+- `operator herdr status` says when Herdr's installed tab row is newer than the copy carrying the buttons, and `update` brings that copy up to it.
+
+## [0.26.1] - 2026-12-22
+
+- `operator herdr install` and `update` place the **Operator** and **Tasks** buttons as one block of this package's own at the start of the tab row - in a personal copy of Herdr's `main` layout, or added to the person's own layout - and keep everything else in the window untouched; the layout of 0.26.0 is retired on update when it is unchanged.
+- `operator herdr uninstall` removes the mods, the buttons and the receipts, shows `main` again when the copy holds nothing else, and keeps Herdr settings and everything it did not install; `remove` stays as its earlier name.
+- **Operator** opens its panel over the window, as **Tasks** does.
+
+## [0.26.0] - 2026-12-22
+
+- `operator herdr install` and `update` now show **Operator** and **Tasks** buttons in the Herdr Desktop tab row, through a managed copy of Herdr's main layout; update repairs a 0.25.0 install that has only palette entries, and removal takes the buttons away before the mods.
+- The container image now carries the project templates and the Herdr Desktop extension that the npm package ships.
+
+## [0.25.0] - 2026-12-21
+
+- `operator herdr install` adds Operator status and Operator tasks to the Herdr Desktop palette as one optional workstation extension with update, status and removal commands.
+
+## [0.24.0] - 2026-12-20
+
+- A result may return `notes`, a person's comments about a subject, and `operator note` sends one by hand: the runtime stores each id once, types it into the subject's live interactive session or hands it in its next run's input, can start `workflows.<name>.notes.start` for a subject that waits, and drops with a root notice a note it cannot deliver (docs/notes.md); the state collection `notes` is now reserved.
+
+## [0.23.0] - 2026-12-20
+
+- A discovery result may publish the project's task list (`tasks`, `tasksComplete`): `operator tasks`, `operator task <projectId> <id>` and `operator tasks clear` show it with each task's runs, waits, slot, terminal and cooldown (docs/tasks.md); the list is kept once in the state, written only when it changes, and taken out of the run's result file once applied, and `terminal: hc` labels each job's terminal with its project id, workflow and subject.
+- Changed: the state collection `tasks` is reserved for the task list; `operator state` no longer writes it, so a project that kept its own documents there moves them to another collection.
+- `operator init` gives each slot a terminal space of its own, named after its worktree folder, instead of placing every slot's tabs in the project's space beside the root; the setup task names this as a choice.
+
+## [0.22.0] - 2026-12-20
+
+- The root's setup task opens with how work is meant to run - a task keeps its slot and its conversation for its whole life, slots are cheap and a `limit` pool caps the runs at once - and asks the person to choose that or record why not.
+- Fixed `terminal: hc`: a Herdr App space the runtime creates for a workspace now carries the workspace's name instead of the checkout's folder name; a name a person gave the space stays.
+- Changed: `state.provider` is required - a manifest without it is refused with the fix to write, `state: { provider: file }` or `state: { provider: ainoflow }`; an existing manifest that leaves it out must add it.
+- Changed: a manifest without `terminal` opens its watched runs and root sessions in Herdr Core (`hc`); an existing herdr project that leaves it out must add `terminal: herdr`.
+- `herdr.workspace` defaults to the project's name with `terminal: herdr` too, so root sessions need none written and `operator init` no longer writes it.
+- A member of a `hold: subject` pool with no hold, no release and no run retained is free at once, instead of held for unknown work until `operator slot release`.
+
+## [0.21.2] - 2026-12-20
+
+- `operator status --json` counts, for each slot, the pins of every subject that holds it by kind as `heldBy`, so a wait of other work behind the tab `held` names shows, without naming that work.
+
+## [0.21.1] - 2026-12-20
+
+- The notes the runtime writes once an interactive session has handed over its result - kept open, or closing in a few seconds - go to the run's log only, not over the session in its terminal, where they could leave the session's last frame half drawn so that the terminal reported the idle session as working and its tab's next step waited for good.
+
+## [0.21.0] - 2026-12-19
+
+- A workspace member that still holds unfinished work of one subject - an open wait, a queued job pinned to it, or a kept per-subject tab - is no longer handed to another subject's job, and `operator slot release` frees one by hand.
+- A workspaces pool with `hold: subject` keeps each member for the subject of its run until a result ends the subject (`endSubjects`, which also cancels that subject's old queued jobs there) or moves the slot to another subject (`slotSubject`); every run's input lists the holds as `slotHolds`.
+- A workspace member with `manual: true` runs only work that names it.
+- `operator status` reports each slot's state and what holds it, and slot totals.
+
+## [0.20.2] - 2026-12-19
+
+- A daemon whose run another host took over - its run lease lapsed while the host slept or lost the state store - gives back that run's workspace as it stops the run, instead of keeping the member busy for every job it places there until it restarts.
+
+## [0.20.1] - 2026-12-19
+
+- A run in a per-subject tab that asks its question on another subject - a scheduled release asking on the pull request it found - is answered in the tab and session that asked it, instead of a new tab with a new session; a tab that subject kept from earlier work closes.
+
+## [0.20.0] - 2026-12-18
+
+- `operator status` names the host a slot runs on when the manifest names no hosts, shows an open wait's question alone, without the asking run's title or the runtime's answering hint, reads the monitor as running on events instead of as never run, and gives a failed `--all` entry `project` as `{ name }` like every other entry, as docs/status.md describes.
+- Fixed `terminal: hc`: each Herdr App tab the runtime opens - a run, the root and monitor sessions - now carries the runtime's title (`item-1 op:plan`, `operator: root`) instead of its position, and a name a person gave the tab is never replaced.
+- `operator init` writes the `work` operation as `kind: interactive`, a Claude session in the slot's tab the person can question and redirect, and the root's setup task and the setup prompts explain the operation kinds; `operator validate`, the daemon at start and every command that reads the manifest warn about a Claude `agent` operation with `placement: herdr`, whose tab nobody can talk to.
+- The `minimal` and `team` example manifests name `state.provider: ainoflow`, without which `operator validate` refused them, and the team example runs every Claude phase it places in a tab as `kind: interactive`.
+
+## [0.19.0] - 2026-12-18
+
+- `operator status` prints a bounded, read-only snapshot of a project's health and work - slots and what runs in them, the queue, open questions and blocked runs, recent failures, provider cooldowns, each host's last report and run times - as a short summary, or with `--json` as schema 1, documented field by field in docs/status.md; `--all` prints it for every project with an `operator@<project>` service for this user, a project that cannot be read showing why without failing the rest.
+
+## [0.18.0] - 2026-12-18
+
+- `terminal: hc` in `operator.yaml` places watched runs and the root sessions in Herdr Core terminals that Herdr App shows as tabs of the workspace's space, kept across a restart so the runtime resumes their sessions in place; a manifest without `terminal` keeps herdr, so a project switches with one line. `operator init` picks the terminal installed on the host, asks which when both are, and takes `--terminal`; `operator activity` reads the terminal the manifest names.
+- With root sessions, everything that waits on a person reaches the communication session from any host, on herdr too: a run whose agent becomes blocked (with what it asks, on Herdr Core), an idle session past its nudges, a tab whose next run waits too long, a quota continuation that needs a person, a failure when no monitor looks at it, and a full pause. A blocked agent is now seen on the next poll rather than at the next lease renewal.
+
+## [0.17.0] - 2026-12-17
+
+- `base: <branch>` in `operator.yaml` names the branch managed slots start from: a new or reset slot is checked out at the freshly fetched `origin/<branch>` whatever the main checkout holds, a base origin lacks or a failed fetch fails the job with a reason naming the base, and while the main checkout is on another branch or detached the daemon starts no job until it is back, saying so in its log. `operator validate` checks the base on origin and warns about a checkout off it, `--describe` prints the base in use and where it came from, and `operator init` writes origin's default branch as the base. Without `base`, nothing changes.
 
 ## [0.16.0] - 2026-12-16
 

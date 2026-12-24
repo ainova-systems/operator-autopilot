@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
@@ -7,6 +8,7 @@ import { CONTRACT_VERSION, RESULT_STATUSES, type JsonObject, type ResultStatus }
 import { parseCron, type CronSchedule } from './cron.ts';
 import { parseDuration } from './duration.ts';
 import { OperatorError } from './errors.ts';
+import { TERMINALS, type TerminalKind } from './terminal.ts';
 
 export type Placement = 'headless' | 'herdr';
 export type Engine = 'claude' | 'codex' | 'command';
@@ -20,13 +22,15 @@ export interface LimitPool { kind: 'limit'; name: string; limit: number; slotTtl
  */
 export interface WorktreeSpec { clean: string[] }
 /** `host`: the one host whose daemon runs this member; a member without one is every host's. */
-export interface WorkspaceMember { name: string; cwd: string; herdr: string; host?: string; worktree?: WorktreeSpec }
+/** `manual`: taken only by a job that names it, never handed out as a free member. */
+export interface WorkspaceMember { name: string; cwd: string; herdr: string; host?: string; worktree?: WorktreeSpec; manual?: true }
 /**
  * A `count` group whose members are managed worktrees: the template an on-demand slot is made from.
  * `cwd` and `herdr` keep their `{name}` placeholder.
  */
 export interface WorkspaceGroup { prefix: string; cwd?: string; herdr?: string; host?: string; worktree: WorktreeSpec }
-export interface WorkspacePool { kind: 'workspaces'; name: string; members: WorkspaceMember[]; groups?: WorkspaceGroup[] }
+/** `hold: subject`: a member stays held for the subject whose run first took it until that subject ends (slot-holds.ts). */
+export interface WorkspacePool { kind: 'workspaces'; name: string; members: WorkspaceMember[]; groups?: WorkspaceGroup[]; hold?: 'subject' }
 export type PoolSpec = LimitPool | WorkspacePool;
 
 export type TriggerSpec =
@@ -100,6 +104,8 @@ export interface WorkflowSpec {
   timezone: string;
   triggers: TriggerSpec[];
   operations: Map<string, OperationSpec>;
+  /** `start`: the operation a note starts on a subject that waits with no run (docs/notes.md). */
+  notes?: { start: string };
 }
 
 /**
@@ -115,6 +121,18 @@ export interface RootSpec {
   monitor?: { stuckAfterMs: number; timeoutMs: number };
 }
 
+export interface ControlSpec {
+  /** A shell command run in the manifest's directory. */
+  update: string;
+  everyMs: number;
+  timeoutMs: number;
+}
+
+/** The SHA-256 of a manifest's text, as `Manifest.digest` records it. */
+export function manifestDigest(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
 export const ROOT_WORKFLOW = 'root';
 export const MONITOR_OPERATION = 'monitor';
 
@@ -126,10 +144,8 @@ export interface Manifest {
   envFile?: string;
   envKeys?: string[];
   state: {
-    /** `file` keeps the state on this host (the default); `ainoflow` shares it, as several hosts need. */
+    /** Required: `file` keeps the state on this host; `ainoflow` shares it, as several hosts need. */
     provider: 'ainoflow' | 'file';
-    /** Set when the manifest names no provider, so a project that kept its state in Ainoflow is not moved by the default. */
-    providerDefaulted?: true;
     namespace: string;
     dir?: string;
     baseUrl: string;
@@ -143,18 +159,32 @@ export interface Manifest {
     /** An interactive session idle this long without a result is nudged; 0 (`idleNudge: off`) turns it off. */
     idleNudgeMs: number;
     /**
-     * Whether a run's own session may ask the person and wait there: a question dialog, a plan to
-     * approve. Off by default, so a run asks only through its result (`needs-input`) and never holds
-     * its slot on an answer nobody is there to give.
+     * How long a started task waits for its own provider's usage-limit reset before it starts afresh on
+     * its operation's other engine, when that one is free; Infinity (`pinnedWait: off`) always waits.
      */
-    sessionQuestions: boolean;
+    pinnedWaitMs: number;
     retentionMs: { done: number; noop: number; failed: number; waiting: number };
   };
-  herdr: { workspace?: string };
+  /** Where runs a person can watch are placed: Herdr Core, `hc` (the default), or herdr. */
+  terminal: TerminalKind;
+  /** The herdr workspace of the root sessions and of runs no workspaces pool places; the project's name by default. */
+  herdr: { workspace: string };
   /** The host that runs the root sessions and every job no host's workspace binds. */
   primary?: string;
+  /**
+   * The branch managed slots start from, fetched fresh from origin, and the one the main checkout must
+   * hold for the daemon to start jobs. Unset: slots start from whatever the main checkout holds.
+   */
+  base?: string;
   /** The `root` section: the root sessions' settings. `root` itself is the manifest's directory. */
   rootSessions?: RootSpec;
+  /**
+   * The `control` section: a command every daemon runs in the manifest's directory on its own host,
+   * so the checkout it reads its manifest and scripts from stays current; a changed manifest restarts it.
+   */
+  control?: ControlSpec;
+  /** The SHA-256 of the manifest text this object was read from, so a daemon can tell the file changed. */
+  digest?: string;
   pools: Map<string, PoolSpec>;
   workflows: Map<string, WorkflowSpec>;
 }
@@ -169,6 +199,12 @@ export class ManifestError extends OperatorError {
 }
 
 const NAME = /^[a-z][a-z0-9-]{0,62}$/;
+
+/** A branch name git accepts in a ref, kept to the characters a manifest needs. */
+export function isBranchName(value: string): boolean {
+  return /^[A-Za-z0-9._/-]+$/.test(value) && !value.startsWith('-') && !value.startsWith('/') && !value.endsWith('/')
+    && !value.endsWith('.') && !value.includes('..') && !value.includes('//') && !value.split('/').some((part) => part.startsWith('.') || part.endsWith('.lock'));
+}
 const ENGINES: readonly Engine[] = ['claude', 'codex', 'command'];
 const KINDS: readonly OperationKind[] = ['script', 'agent', 'interactive'];
 const DEFAULT_TIMEOUT_MS: Record<OperationKind, number> = { script: 15 * 60_000, agent: 4 * 3_600_000, interactive: 4 * 3_600_000 };
@@ -253,10 +289,11 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
     const path = `pools.${name}`;
     if (!NAME.test(name)) { reader.problem(path, 'pool names are lower-case letters, digits and dashes'); continue; }
     if (!isObject(value)) { reader.problem(path, 'expected a mapping'); continue; }
-    reader.unknownKeys(value, ['limit', 'slotTtl', 'shared', 'perHost', 'workspaces'], path);
+    reader.unknownKeys(value, ['limit', 'slotTtl', 'shared', 'perHost', 'workspaces', 'hold'], path);
     const hasLimit = value['limit'] !== undefined;
     const hasWorkspaces = value['workspaces'] !== undefined;
     if (hasLimit === hasWorkspaces) { reader.problem(path, 'set exactly one of limit or workspaces'); continue; }
+    if (value['hold'] !== undefined && (hasLimit || value['hold'] !== 'subject')) reader.problem(`${path}.hold`, hasLimit ? 'hold applies to a workspaces pool' : 'expected subject');
     if (hasLimit) {
       const limit = reader.integer(value, 'limit', path, 1, 1);
       const slotTtlMs = reader.duration(value, 'slotTtl', path, 4 * 3_600_000);
@@ -276,7 +313,9 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
       if (!NAME.test(member)) { reader.problem(memberPath, 'workspace names are lower-case letters, digits and dashes'); continue; }
       const memberSpec = isObject(spec) ? spec : {};
       if (spec !== null && spec !== undefined && !isObject(spec)) reader.problem(memberPath, 'expected a mapping with cwd and herdr');
-      reader.unknownKeys(memberSpec, ['cwd', 'herdr', 'host', 'count', 'worktree', 'clean'], memberPath);
+      reader.unknownKeys(memberSpec, ['cwd', 'herdr', 'host', 'count', 'worktree', 'clean', 'manual'], memberPath);
+      if (memberSpec['manual'] !== undefined && typeof memberSpec['manual'] !== 'boolean') reader.problem(`${memberPath}.manual`, 'expected true or false');
+      const manual = memberSpec['manual'] === true;
       const cwd = reader.string(memberSpec, 'cwd', memberPath);
       const herdr = reader.string(memberSpec, 'herdr', memberPath);
       const host = reader.string(memberSpec, 'host', memberPath, { pattern: NAME });
@@ -291,7 +330,7 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
         const dir = fill(cwd);
         const memberCwd = dir === undefined ? root : resolve(root, expandHome(dir));
         if (worktree && memberCwd === root) reader.problem(`${memberPath}.cwd`, 'a managed worktree is never the main checkout itself');
-        members.push({ name: one, cwd: memberCwd, herdr: fill(herdr) ?? one, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}) });
+        members.push({ name: one, cwd: memberCwd, herdr: fill(herdr) ?? one, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}), ...(manual ? { manual: true as const } : {}) });
       }
       // A group's members, and the on-demand slots made from it, each need a directory of their own.
       const varies = cwd !== undefined && resolve(root, expandHome(cwd.replaceAll('{name}', 'a1'))) !== resolve(root, expandHome(cwd.replaceAll('{name}', 'b2')));
@@ -303,7 +342,7 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
       const near = (other: WorkspaceMember): boolean => other.host === undefined || member.host === undefined || other.host === member.host;
       if (member.worktree && members.some((other) => other !== member && other.cwd === member.cwd && near(other))) reader.problem(`${path}.workspaces.${member.name}.cwd`, `managed worktree ${member.cwd} is shared with another member`);
     }
-    pools.set(name, { kind: 'workspaces', name, members, ...(groups.length > 0 ? { groups } : {}) });
+    pools.set(name, { kind: 'workspaces', name, members, ...(groups.length > 0 ? { groups } : {}), ...(value['hold'] === 'subject' ? { hold: 'subject' as const } : {}) });
   }
   return pools;
 }
@@ -437,6 +476,8 @@ function readOperation(reader: Reader, name: string, value: unknown, path: strin
   if (tabs === 'per-subject' && placement !== 'herdr') reader.problem(`${path}.tabs`, 'a per-subject tab is a herdr tab; the placement is headless');
   if (tabs === 'per-subject' && value['keepTab'] !== undefined) reader.problem(`${path}.keepTab`, 'a per-subject tab stays open until its subject ends; keepTab applies to per-job tabs');
   if (kind === 'interactive' && placement === 'headless') reader.problem(`${path}.placement`, 'an interactive operation needs a terminal placement (herdr); without one reachable it runs as an agent');
+  // Only the project's operations are read here; the root sessions' monitor is the runtime's own unattended run.
+  if (kind === 'agent' && engine === 'claude' && placement === 'herdr') reader.warnings.push(`${path}: kind agent with engine claude in a herdr tab shows claude -p output nobody can talk to; use kind: interactive for work a person should steer`);
   const notify = value['notify'] ?? DEFAULT_NOTIFY[kind];
   if (!Array.isArray(notify) || notify.some((status) => !RESULT_STATUSES.includes(status as ResultStatus))) reader.problem(`${path}.notify`, `expected a list of result statuses (${RESULT_STATUSES.join(', ')})`);
   const env = reader.object(value, 'env', path);
@@ -477,7 +518,7 @@ function readWorkflow(reader: Reader, name: string, value: unknown, pools: Map<s
   const path = `workflows.${name}`;
   if (!NAME.test(name)) { reader.problem(path, 'workflow names are lower-case letters, digits and dashes'); return undefined; }
   if (!isObject(value)) { reader.problem(path, 'expected a mapping'); return undefined; }
-  reader.unknownKeys(value, ['enabled', 'timezone', 'triggers', 'operations'], path);
+  reader.unknownKeys(value, ['enabled', 'timezone', 'triggers', 'operations', 'notes'], path);
   if (value['enabled'] !== undefined && typeof value['enabled'] !== 'boolean') reader.problem(`${path}.enabled`, 'expected true or false');
   const enabled = value['enabled'] !== false;
   const timezone = reader.string(value, 'timezone', path) ?? 'UTC';
@@ -534,7 +575,11 @@ function readWorkflow(reader: Reader, name: string, value: unknown, pools: Map<s
       if (on) triggers.push({ kind: 'on', index, name: on, run, subject, input });
     }
   });
-  return { name, enabled, timezone, triggers, operations };
+  const notesRaw = reader.object(value, 'notes', path);
+  reader.unknownKeys(notesRaw, ['start'], `${path}.notes`);
+  const start = reader.string(notesRaw, 'start', `${path}.notes`);
+  if (start && !operations.has(start)) reference(`${path}.notes.start`, `unknown operation ${JSON.stringify(start)}`);
+  return { name, enabled, timezone, triggers, operations, ...(start ? { notes: { start } } : {}) };
 }
 
 export interface LoadedManifest { manifest: Manifest; warnings: string[] }
@@ -546,7 +591,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   try { raw = parseYaml(text); } catch (error) { throw new ManifestError(path, [`not valid YAML: ${(error as Error).message}`]); }
   if (!isObject(raw)) throw new ManifestError(path, ['expected a YAML mapping at the top level']);
   const root = dirname(resolve(path));
-  reader.unknownKeys(raw, ['contract', 'project', 'envFile', 'envKeys', 'state', 'runtime', 'herdr', 'primary', 'root', 'pools', 'workflows'], 'manifest');
+  reader.unknownKeys(raw, ['contract', 'project', 'envFile', 'envKeys', 'state', 'runtime', 'terminal', 'herdr', 'primary', 'base', 'root', 'control', 'pools', 'workflows'], 'manifest');
   if (raw['contract'] !== CONTRACT_VERSION) reader.problem('contract', `this runtime speaks contract ${CONTRACT_VERSION}, the manifest says ${JSON.stringify(raw['contract'])}`);
   const project = reader.string(raw, 'project', 'manifest', { required: true, pattern: NAME }) ?? 'invalid';
   // OPERATOR_ENV_FILE / OPERATOR_ENV_KEYS supply the env file when the manifest names none, so a
@@ -557,8 +602,9 @@ export function parseManifest(text: string, path: string): LoadedManifest {
 
   const stateRaw = reader.object(raw, 'state', 'manifest');
   reader.unknownKeys(stateRaw, ['provider', 'namespace', 'dir', 'baseUrl', 'require'], 'state');
-  const provider = stateRaw['provider'] ?? 'file';
-  if (provider !== 'ainoflow' && provider !== 'file') reader.problem('state.provider', 'expected ainoflow or file');
+  const provider = stateRaw['provider'];
+  if (provider === undefined) reader.problem('state.provider', 'name where the state lives: state: { provider: file } keeps it on this host, state: { provider: ainoflow } shares it between hosts');
+  else if (provider !== 'ainoflow' && provider !== 'file') reader.problem('state.provider', 'expected ainoflow or file');
   const dir = reader.string(stateRaw, 'dir', 'state');
   const requireRaw = reader.object(stateRaw, 'require', 'state');
   const require: Record<string, number> = {};
@@ -567,8 +613,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   }
 
   const runtimeRaw = reader.object(raw, 'runtime', 'manifest');
-  reader.unknownKeys(runtimeRaw, ['stateDir', 'tick', 'poll', 'leaseTtl', 'idleNudge', 'sessionQuestions', 'retention'], 'runtime');
-  if (runtimeRaw['sessionQuestions'] !== undefined && typeof runtimeRaw['sessionQuestions'] !== 'boolean') reader.problem('runtime.sessionQuestions', 'expected true or false');
+  reader.unknownKeys(runtimeRaw, ['stateDir', 'tick', 'poll', 'leaseTtl', 'idleNudge', 'pinnedWait', 'retention'], 'runtime');
   const retentionRaw = reader.object(runtimeRaw, 'retention', 'runtime');
   reader.unknownKeys(retentionRaw, ['done', 'noop', 'failed', 'waiting'], 'runtime.retention');
   const stateDir = reader.string(runtimeRaw, 'stateDir', 'runtime');
@@ -576,7 +621,12 @@ export function parseManifest(text: string, path: string): LoadedManifest {
 
   const herdrRaw = reader.object(raw, 'herdr', 'manifest');
   reader.unknownKeys(herdrRaw, ['workspace'], 'herdr');
-  const herdrWorkspace = reader.string(herdrRaw, 'workspace', 'herdr');
+  const terminalRaw = raw['terminal'] ?? 'hc';
+  if (!(TERMINALS as readonly unknown[]).includes(terminalRaw)) reader.problem('terminal', `expected ${TERMINALS.join(' or ')}`);
+  const terminal: TerminalKind = terminalRaw === 'herdr' ? 'herdr' : 'hc';
+  // The herdr workspace of the root sessions and unpooled runs; on Herdr Core, which has no workspaces,
+  // only a label on the runtime's terminals. The project's name by default.
+  const herdrWorkspace = reader.string(herdrRaw, 'workspace', 'herdr') ?? project;
 
   const pools = readPools(reader, reader.object(raw, 'pools', 'manifest'), root);
   const workflows = new Map<string, WorkflowSpec>();
@@ -587,17 +637,20 @@ export function parseManifest(text: string, path: string): LoadedManifest {
   if (workflows.size === 0) reader.problem('workflows', 'define at least one workflow');
 
   const primary = reader.string(raw, 'primary', 'manifest', { pattern: NAME });
+  let base = reader.string(raw, 'base', 'manifest');
+  if (base !== undefined && !isBranchName(base)) { reader.problem('base', `${JSON.stringify(base)} is not a branch name, such as main or dev`); base = undefined; }
   const hosts = declaredHosts({ pools });
   if (primary && hosts.length > 0 && !hosts.includes(primary)) reader.problem('primary', `${JSON.stringify(primary)} is not a host any workspace names (${hosts.join(', ')})`);
   const rootSpec = readRoot(reader, raw, root);
   if (rootSpec) {
-    if (!herdrWorkspace) reader.problem('root', 'the root sessions open in herdr: set herdr.workspace');
     if (hosts.length > 0 && !primary) reader.problem('root', 'a manifest that names hosts names its primary, the one host that runs the root sessions');
     if (workflows.has(ROOT_WORKFLOW)) reader.problem(`workflows.${ROOT_WORKFLOW}`, 'the root workflow belongs to the runtime once root is set; rename this workflow');
     else if (rootSpec.monitor) {
       workflows.set(ROOT_WORKFLOW, { name: ROOT_WORKFLOW, enabled: true, timezone: 'UTC', triggers: [], operations: new Map([[MONITOR_OPERATION, monitorOperation(rootSpec, packageFile('templates', 'root', 'monitor.md'))]]) });
     }
   }
+
+  const control = readControl(reader, raw);
 
   const namespace = reader.string(stateRaw, 'namespace', 'state', { pattern: /^[a-z][a-z0-9-]{0,62}$/ }) ?? `op-${project}`;
   const manifest: Manifest = {
@@ -609,7 +662,6 @@ export function parseManifest(text: string, path: string): LoadedManifest {
     ...(Array.isArray(envKeys) ? { envKeys: envKeys.map(String) } : {}),
     state: {
       provider: provider === 'ainoflow' ? 'ainoflow' : 'file',
-      ...(stateRaw['provider'] === undefined ? { providerDefaulted: true as const } : {}),
       namespace,
       baseUrl: reader.string(stateRaw, 'baseUrl', 'state') ?? 'https://api.ainoflow.io',
       require,
@@ -622,7 +674,7 @@ export function parseManifest(text: string, path: string): LoadedManifest {
       pollMs: reader.duration(runtimeRaw, 'poll', 'runtime', 10_000),
       leaseTtlMs: reader.duration(runtimeRaw, 'leaseTtl', 'runtime', 120_000),
       idleNudgeMs: runtimeRaw['idleNudge'] === 'off' ? 0 : reader.duration(runtimeRaw, 'idleNudge', 'runtime', 20 * 60_000),
-      sessionQuestions: runtimeRaw['sessionQuestions'] === true,
+      pinnedWaitMs: runtimeRaw['pinnedWait'] === 'off' ? Infinity : reader.duration(runtimeRaw, 'pinnedWait', 'runtime', 60 * 60_000),
       retentionMs: {
         done: reader.duration(retentionRaw, 'done', 'runtime.retention', 14 * DAY),
         noop: reader.duration(retentionRaw, 'noop', 'runtime.retention', DAY),
@@ -630,15 +682,30 @@ export function parseManifest(text: string, path: string): LoadedManifest {
         waiting: reader.duration(retentionRaw, 'waiting', 'runtime.retention', 30 * DAY),
       },
     },
-    herdr: herdrWorkspace ? { workspace: herdrWorkspace } : {},
+    terminal,
+    herdr: { workspace: herdrWorkspace },
     ...(primary ? { primary } : {}),
+    ...(base ? { base } : {}),
     ...(rootSpec ? { rootSessions: rootSpec } : {}),
+    ...(control ? { control } : {}),
+    digest: manifestDigest(text),
     pools,
     workflows,
   };
   // Checked last, so a bad runtime or state value is reported instead of silently defaulted.
   if (reader.problems.length > 0) throw new ManifestError(path, reader.problems);
   return { manifest, warnings: reader.warnings };
+}
+
+/** The `control` section, or undefined when the manifest has none. */
+function readControl(reader: Reader, raw: JsonObject): ControlSpec | undefined {
+  if (raw['control'] === undefined) return undefined;
+  const controlRaw = reader.object(raw, 'control', 'manifest');
+  reader.unknownKeys(controlRaw, ['update', 'every', 'timeout'], 'control');
+  const update = reader.string(controlRaw, 'update', 'control', { required: true });
+  const everyMs = reader.duration(controlRaw, 'every', 'control', 5 * 60_000);
+  const timeoutMs = reader.duration(controlRaw, 'timeout', 'control', 10 * 60_000);
+  return update === undefined ? undefined : { update, everyMs, timeoutMs };
 }
 
 export function loadManifest(path: string): LoadedManifest {

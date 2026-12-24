@@ -1,0 +1,17 @@
+{
+  "place": "none",
+  "overlay": {
+    "width": 0.94,
+    "height": 0.88
+  },
+  "palette": [
+    {
+      "title": "Operator tasks",
+      "command": "mod.open",
+      "args": {
+        "name": "task-board"
+      },
+      "words": "board projects"
+    }
+  ]
+}

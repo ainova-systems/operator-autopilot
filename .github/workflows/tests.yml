@@ -36,3 +36,26 @@ jobs:
 
       - name: Pack and run the installed CLI
         run: npm run test:pack
+
+  # Herdr Desktop workstations are often Windows: the extension installer, its buttons placement
+  # and the installed package also run there.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Herdr Desktop extension tests
+        run: node --test src/herdr-buttons.test.ts src/herdr-extension.test.ts herdr/mods/operator-panel/test.mjs herdr/mods/task-board/test.mjs
+
+      - name: Pack and run the installed CLI
+        run: npm run test:pack

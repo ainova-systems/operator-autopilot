@@ -96,6 +96,7 @@ async function deliver(manifest: Manifest, workflow: WorkflowSpec, on: OnTrigger
       input: { ...wait.input, ...request.input },
       trigger: { id: `wait:${wait.id}`, name: request.name, kind: 'resume' },
       ...(wait.member ? { member: wait.member } : {}),
+      ...(wait.host ? { host: wait.host } : {}),
     });
     await waits.close(wait.id, 'resolved', job.id);
     result.resumed.push({ waitId: wait.id, jobId: job.id, created: job.created });

@@ -7,7 +7,7 @@ import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { JobStore } from './jobs.ts';
 import { createLogger } from './log.ts';
 import { parseManifest, type Manifest } from './manifest.ts';
-import { communicationScript, deliverInbox, ensureCommunication, inert, isRootHost, postInbox, raiseEvent, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText, type InboxItem, type RootSession } from './root.ts';
+import { communicationScript, deliverInbox, ensureCommunication, inert, isRootHost, knownHosts, monitorHost, postInbox, raiseEvent, ROOT_INBOX_COLLECTION, ROOT_SESSIONS_COLLECTION, rootText, type InboxItem, type RootSession } from './root.ts';
 import { createFileBackend } from './state/file.ts';
 import { absentHerdr } from './test-support/project.ts';
 
@@ -67,6 +67,7 @@ test('only the primary runs the root sessions once hosts are named', () => {
   const unnamed = parseManifest(`
 contract: 1
 project: acme
+state: { provider: file }
 primary: host-a
 herdr: { workspace: acme }
 root: {}
@@ -78,6 +79,7 @@ workflows:
   const named = parseManifest(`
 contract: 1
 project: acme
+state: { provider: file }
 primary: host-a
 herdr: { workspace: acme }
 root: {}
@@ -127,6 +129,26 @@ test('the communication session is started once, kept while it runs, and resumed
   } finally {
     if (config === undefined) delete process.env['CLAUDE_CONFIG_DIR'];
     else process.env['CLAUDE_CONFIG_DIR'] = config;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a communication session found running gets its tab title once, however many passes find it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
+  try {
+    const manifest = manifestIn(dir);
+    const docs = createFileBackend(join(dir, '.state'), manifest.state.namespace).docs;
+    // Started by `operator init`, whose process ended before its terminal's tab could be named.
+    await docs.create<RootSession>(ROOT_SESSIONS_COLLECTION, 'communication', { host: 'host-a', workspaceId: 'w9', tabId: 't4', paneId: 'p4', sessionId: 's1', startedAt: new Date().toISOString() });
+    const titles: string[] = [];
+    const herdr = { ...fakeHerdr(), setTitle: async (paneId: string, title: string) => { titles.push(`${paneId} ${title}`); } };
+    const deps = { manifest, docs, herdr, host: 'host-a', log };
+    assert.equal((await ensureCommunication(deps)).action, 'running');
+    assert.equal((await ensureCommunication(deps)).action, 'running');
+    assert.deepEqual(titles, ['p4 operator: root'], 'named once by the first pass that finds it, not again on every pass');
+    const refusing = { ...herdr, setTitle: async () => { throw new Error('refused'); } };
+    assert.equal((await ensureCommunication({ ...deps, herdr: refusing })).action, 'running', 'a refused title costs the session nothing');
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -252,6 +274,44 @@ test('an event queues one monitor run per id, and none without a monitor', async
     // The monitor's job record expires long before a job stuck for weeks: the event still is not raised again.
     await jobs.docs.delete('jobs', raised?.id ?? '');
     assert.deepEqual(await raiseEvent(jobs, manifest, event), { id: raised?.id, created: false });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('an event asked for a worker goes to that worker\'s monitor; the primary\'s, an undeclared host\'s and a one-host project\'s stay unpinned', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'operator-root-'));
+  try {
+    const hosted = parseManifest(`
+contract: 1
+project: acme
+state: { provider: file, dir: ${join(dir, '.state')} }
+runtime: { stateDir: ${join(dir, '.runtime')} }
+primary: host-a
+herdr: { workspace: acme }
+root: { monitor: { stuckAfter: 1h } }
+pools:
+  slot: { workspaces: { w1: { cwd: ., host: host-a }, w2: { cwd: ., host: host-b } } }
+workflows:
+  tasks: { operations: { discover: { kind: script, command: 'true' } } }
+`, join(dir, 'operator.yaml')).manifest;
+    assert.equal(monitorHost(hosted, 'host-b'), 'host-b');
+    assert.equal(monitorHost(hosted, 'host-a'), undefined);
+    assert.equal(monitorHost(hosted, 'host-z'), undefined);
+    assert.deepEqual(knownHosts(hosted), ['host-a', 'host-b']);
+    const jobs = new JobStore(createFileBackend(join(dir, '.state'), hosted.state.namespace).docs, hosted.runtime.retentionMs);
+    const pinned = await jobs.get((await raiseEvent(jobs, hosted, { name: 'disk-low', id: 'e1', subject: 'host-host-b', detail: { host: 'host-b', runsOn: 'forged' }, host: 'host-b' }))?.id ?? '');
+    assert.equal(pinned?.host, 'host-b');
+    assert.deepEqual(pinned?.input, { event: 'disk-low', host: 'host-b', runsOn: 'host-b' }, 'the input cannot name another host to run on');
+    const primary = await jobs.get((await raiseEvent(jobs, hosted, { name: 'check', id: 'e2', subject: '', detail: {}, host: 'host-a' }))?.id ?? '');
+    assert.equal(primary?.host, undefined);
+    assert.equal(primary?.input['runsOn'], 'host-a');
+    const stray = await jobs.get((await raiseEvent(jobs, hosted, { name: 'check', id: 'e3', subject: '', detail: {}, host: 'host-z' }))?.id ?? '');
+    assert.equal(stray?.host, undefined, 'a host the manifest does not declare runs no monitor');
+    const single = manifestIn(dir, 'root: { monitor: { stuckAfter: 1h } }');
+    const alone = await jobs.get((await raiseEvent(jobs, single, { name: 'check', id: 'e4', subject: '', detail: {}, host: 'host-b' }))?.id ?? '');
+    assert.equal(alone?.host, undefined);
+    assert.equal(alone?.input['runsOn'], undefined, 'one host needs no name for where the monitor runs');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

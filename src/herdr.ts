@@ -50,12 +50,20 @@ export async function listHerdrPanes(exec: HerdrExec = defaultHerdrExec): Promis
 }
 
 /** The few herdr CLI calls the runtime makes. It only ever touches tabs it created itself. */
+/**
+ * What a terminal is for, for a terminal that labels what it runs (hc): the project's id (tasks.ts),
+ * and a job's workflow and subject. herdr has no labels and leaves them out.
+ */
+export interface TerminalTags { projectId?: string; workflow?: string; subject?: string }
+
 export interface Herdr {
   available(): Promise<boolean>;
   findWorkspace(labelOrId: string): Promise<string | undefined>;
-  createTab(workspaceId: string, cwd: string, label: string): Promise<HerdrTab>;
+  createTab(workspaceId: string, cwd: string, label: string, tags?: TerminalTags): Promise<HerdrTab>;
   /** Creates a workspace and answers it with its first tab; optional so a stand-in herdr may leave it out. */
-  createWorkspace?(cwd: string, label: string): Promise<HerdrTab>;
+  createWorkspace?(cwd: string, label: string, tags?: TerminalTags): Promise<HerdrTab>;
+  /** Changes what an open terminal is labelled for, e.g. the subject a kept tab moved to; only a terminal with labels has it. */
+  setTags?(paneId: string, tags: TerminalTags): Promise<void>;
   runInPane(paneId: string, command: string): Promise<void>;
   setTitle(paneId: string, title: string): Promise<void>;
   /** `gone` when the tab was already closed, for example by hand. */
@@ -68,6 +76,8 @@ export interface Herdr {
    * session included. Undefined when this herdr does not say.
    */
   atShell(paneId: string): Promise<boolean | undefined>;
+  /** What the agent waits on, in its own words (`permission: trust this folder`); undefined when the terminal does not say. */
+  agentDetail?(paneId: string): Promise<string | undefined>;
   notify(title: string, body: string): Promise<void>;
 }
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { buildCommand, CLAUDE_FALLBACK_DENIES, CLAUDE_FALLBACK_READS, claudeFallback, codexFallback, findCodexThread, onProvider, NO_SESSION_QUESTIONS } from './engines.ts';
+import { buildCommand, CLAUDE_FALLBACK_DENIES, CLAUDE_FALLBACK_READS, claudeFallback, codexFallback, findCodexThread, onProvider } from './engines.ts';
 import { agentBody } from './launch.ts';
 import type { OperationSpec } from './manifest.ts';
 
@@ -68,10 +68,8 @@ test('an attended claude run starts a session with the same prompt; without its 
   assert.equal(session[0], 'claude');
   assert.ok(!session.includes('-p'));
   assert.match(session[1] ?? '', /^Run the plan-change skill for subject pr-7\./);
-  assert.deepEqual(session.slice(2), [NO_SESSION_QUESTIONS, '--permission-mode', 'auto']);
+  assert.deepEqual(session.slice(2), ['--permission-mode', 'auto']);
   assert.deepEqual(buildCommand(op, context).argv.slice(0, 2), ['claude', '-p']);
-  assert.equal(buildCommand(op, context).argv.includes(NO_SESSION_QUESTIONS), false, 'a -p run has no terminal to wait in');
-  assert.deepEqual(buildCommand(op, { ...context, attended: true, sessionQuestions: true }).argv.slice(2), ['--permission-mode', 'auto']);
 });
 
 test('a claude run in a per-subject tab starts its session under a known id, and the next one resumes it', () => {

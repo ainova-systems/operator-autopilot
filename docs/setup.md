@@ -49,6 +49,11 @@ given `--allow-root`, and `operator service install` refuses root.
   every operation and script, and `operator run --dry-run` shows the requests discovery would make
   for the repository's current pull requests and queue. The service is installed only on the
   owner's go.
+- **Work a person watches is a session they can steer.** An operation placed in a tab is
+  `kind: interactive`, so the person can question and redirect it; `kind: agent` answers once and
+  nobody can talk to it, so it is for unattended runs. The kinds are in
+  [manifest.md > Operations](manifest.md#operations), and `operator validate` warns about a Claude
+  agent placed in a tab.
 - **A change never reaches a task in flight.** A pipeline branch runs the skills and rules it was
   created with. A newer workflow, or a newer pack version, applies to branches started after it.
   The one exception is an engine that is unavailable, which the manifest swaps for every run.

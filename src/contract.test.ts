@@ -97,3 +97,14 @@ test('endSubjects names subjects whose work is over, and a result without it is 
   assert.equal(bad.ok, false);
   if (!bad.ok) assert.deepEqual(bad.errors, ['endSubjects: expected an array of non-empty strings']);
 });
+
+test('notes are carried as written: a result with invalid notes is still valid, and one without has none', () => {
+  const notes = [{ id: '', workflow: 'demo', subject: 'item-1', text: 'x' }, 'not a note'];
+  const outcome = parseResult({ contract: 1, status: 'done', next: [{ operation: 'work', subject: 'item-1' }], notes }, 'pr-1');
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.deepEqual(outcome.value.notes, notes);
+  assert.equal(outcome.value.next.length, 1);
+  const plain = parseResult({ contract: 1, status: 'done' }, 'pr-1');
+  assert.equal(plain.ok && 'notes' in plain.value, false);
+});

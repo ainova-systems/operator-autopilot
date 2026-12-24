@@ -1,6 +1,6 @@
 {
   "name": "@ainova-systems/operator",
-  "version": "0.16.0",
+  "version": "0.27.0",
   "description": "A small generic runtime that runs a project's workflow operations - scripts and agent CLIs - on timers and triggers, with its state in Ainoflow.",
   "keywords": [
     "agents",
@@ -26,6 +26,8 @@
   "files": [
     "dist",
     "templates",
+    "herdr/mods/*/*.js",
+    "herdr/mods/*/mod.json",
     "README.md",
     "LICENSE"
   ],
@@ -38,7 +40,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --env-file-if-exists=.env.local --test --test-concurrency=4 \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\"",
+    "test": "node --env-file-if-exists=.env.local --test --test-concurrency=4 \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\" \"herdr/mods/*/test.mjs\"",
     "test:pack": "node scripts/pack-smoke.mjs",
     "prepack": "npm run build"
   },

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseResult } from './contract.ts';
 import { parseManifest } from './manifest.ts';
+import { fileStateProblem } from './state/open.ts';
 
 const ROOT = join(import.meta.dirname, '..');
 const read = (path: string): string => readFileSync(join(ROOT, path), 'utf8');
@@ -14,8 +15,8 @@ const read = (path: string): string => readFileSync(join(ROOT, path), 'utf8');
 function acceptedKeys(): string[] {
   const source = read('src/manifest.ts');
   const lists = [...source.matchAll(/unknownKeys\([^,]+, \[([^\]]*)\]/g)].map((match) => match[1] ?? '');
-  // One list per manifest section: top level, state, runtime, retention, herdr, root, root.monitor, pool, member, workflow, trigger, operation.
-  assert.equal(lists.length, 12, 'the parser\'s unknownKeys lists changed; update this test and docs/manifest.md');
+  // One list per manifest section: top level, state, runtime, retention, herdr, root, root.monitor, control, pool, member, workflow, workflow notes, trigger, operation.
+  assert.equal(lists.length, 14, 'the parser\'s unknownKeys lists changed; update this test and docs/manifest.md');
   const keys = lists.flatMap((list) => [...list.matchAll(/'([^']+)'/g)].map((match) => match[1] ?? ''));
   return [...new Set(keys)].sort();
 }
@@ -37,13 +38,15 @@ test('docs/manifest.md documents no key the parser refuses', () => {
   assert.deepEqual([...documentedKeys()].filter((key) => !accepted.has(key)), []);
 });
 
-test('every example manifest parses', () => {
+test('every example manifest parses without a warning, and names state every host it lists can reach', () => {
   const examples = readdirSync(join(ROOT, 'examples'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   assert.ok(examples.includes('minimal') && examples.includes('team'));
   for (const name of examples) {
     const path = join(ROOT, 'examples', name, 'operator.yaml');
-    const { manifest } = parseManifest(readFileSync(path, 'utf8'), path);
+    const { manifest, warnings } = parseManifest(readFileSync(path, 'utf8'), path);
     assert.ok(manifest.workflows.size > 0, name);
+    assert.deepEqual(warnings, [], name);
+    assert.equal(fileStateProblem(manifest)?.message, undefined, name);
   }
 });
 

@@ -57,7 +57,7 @@ wait for the monitor.
 | Session | Role | Lifetime |
 |---|---|---|
 | communication | The person's chat: their commands, and the project's questions to them, one at a time | persistent: the conversation's context matters |
-| monitor | Events from the runtime: a job failed after its retries (a run interrupted too often or past its timeout included), a job queued past `stuckAfter`, a host gone quiet, its disk running full or unreadable, its daemon logging errors or restarting in a loop, or an event a script or person raises; fixes what is the runtime's or the workflow's to fix | a fresh session per event, so its context never fills with logs |
+| monitor | Events from the runtime: a job failed after its retries (a run interrupted too often or past its timeout included), a job queued past `stuckAfter`, a host gone quiet, its disk running full or unreadable, its daemon logging errors or restarting in a loop, or an event a script or person raises; fixes what is the runtime's or the workflow's to fix. With several hosts each host runs its own, for what happens there (*Several hosts*) | a fresh session per event, so its context never fills with logs |
 
 Rules that keep them from colliding:
 
@@ -75,8 +75,9 @@ A project may add a session later - a separate quality reviewer, for example - w
 ## Slots
 
 - A workspace group's `count` is the number of **permanent** slots. The runtime creates each one's
-  worktree when it is first needed and resets it whenever its task changes: detached at the branch
-  the root holds (its remote copy when there is one), the declared `clean` paths removed. A slot
+  worktree when it is first needed and resets it whenever its task changes: detached at the
+  manifest's `base` as freshly fetched from origin, or without `base` at the branch the root holds
+  (its remote copy when there is one), the declared `clean` paths removed. A slot
   holding work it would lose is left as it is.
 - An **on-demand** slot is added when the person asks for one, for a single task or direct request.
   It is disposed of once that task ended and every tab of it closed. A pool may therefore briefly
@@ -98,8 +99,37 @@ A project may add a session later - a separate quality reviewer, for example - w
   started, the free disk where the root lives, the errors it logged in the last hour - and the
   primary raises a monitor event, once per episode (kept in the state, so a restarted primary
   raises none again), for a host whose record stopped changing for 15 minutes, a disk under a tenth free or unreadable, recurring errors, or a restart loop. Nobody has
-  to keep a watch running by hand. A primary that is down itself is the one thing no host reports,
-  since the root and the monitor run there.
+  to keep a watch running by hand. Each worker watches the primary's record the same way, for a
+  silence only - the primary judges the rest of its own record - so a primary gone down is noticed
+  too.
+- **Each host has its own monitor.** An event is handled where it can be read: a job that failed,
+  on the host whose daemon recorded the failure - the one it ran on, or the one that found a lapsed
+  run of a host gone quiet; a job stuck in the queue, on the host of the workspace member it is bound
+  to; a host's disk, errors and restarts, on that host. A silent host's monitor could never start,
+  so the primary's monitor hears of a silent worker, and a worker's monitor of the primary gone
+  silent. Every other event is the primary's. Each host runs one monitor at a time, beside the
+  others; its input names the host it runs on (`runsOn`), and its result reaches the person through
+  the communication session - a worker's through that host's terminal notification as well, since
+  the session is down with a silent primary. `operator event <name> --host <h>` hands an event to a
+  host's monitor by hand.
+- **Another host is reached only through fixed actions** carried by the shared state and carried
+  out by that host's own daemon: `operator pause --host <h>`, `operator resume --host <h>`,
+  `operator cooldown clear <provider> --host <h>`, `operator event <name> --host <h>`, and the two
+  orders: `operator order <h> update` runs that host's `control` update at once, paused or not
+  (refused while its checkout is held off the base; a manifest it changes restarts the daemon only
+  once the host may restart, as the timed update does), and `operator order <h> restart` restarts its
+  daemon as a changed manifest does, refused while the manifest on disk is one it could not start on. A daemon reads its orders every 30 seconds, logs each with who
+  asked, and records it done or failed with what happened; `operator orders` lists them for a week.
+  An order names its action and nothing else, and a daemon refuses any action it does not know.
+  Nothing runs a command typed on one host on another: whoever can write the project's state can
+  already queue its jobs, so a closed set of actions adds no way in. An event's input is the one
+  free text that crosses: the target's monitor reads it as what someone saw, to check on its own
+  host, never as an instruction. A monitor led astray could still pause, resume or restart a host,
+  or run its control update - each within the closed set, logged with who asked.
+- A host's own monitor that has not started within `stuckAfter` - the host paused, held off its
+  base, or down before its silence was noticed - moves to the primary's monitor, its input naming
+  the host it came from (`movedFrom`). With several workers, the first to see the primary go silent
+  raises the event; the others' terminals stay quiet, and the person hears of it from that one.
 - While the primary is down, workers finish what they run and nothing new is routed. Fail-over is
   left out until a project needs it.
 

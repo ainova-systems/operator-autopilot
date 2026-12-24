@@ -1,5 +1,98 @@
 # Operator
 
+Operator runs your team's development work on your own machines. You queue tasks. Operator gives each
+task a free slot, and AI agents (Claude Code, Codex) take it through its phases: plan, implement,
+check, review. You make only the decisions that are yours: you answer the questions, and you accept
+what gets merged.
+
+![The task board in Herdr Desktop, in seven steps. 1: task ACME-164 is queued in Ready. 2: a slot frees up and ACME-164 moves to In progress. 3: the agent implements it while other tasks move on. 4: ACME-164 asks a question, its card says Needs you, and the Operator button shows 1. 5: the question is answered and the work goes on. 6: ACME-164 moves to Review for tests, CI and review. 7: ACME-164 is ready to merge and waits for the owner's accept, while the freed slot starts the next task.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/master/docs/images/task-flow.gif)
+
+*The task board: work keeps moving by itself, and you are called only for decisions. The same story as steps:*
+
+1. **You** queue a task. It waits in *Ready* until a slot is free.
+2. **Operator** starts it in a free slot. A slot is a separate copy of the repository (a git worktree)
+   on one of your machines.
+3. **Operator** lets an agent plan and implement it. Other tasks move on in other slots at the same time.
+4. **You** get a question when a decision is yours. The Operator button shows how many questions wait.
+5. **You** answer. The work goes on from where it stopped.
+6. **Operator** runs the checks: tests, CI and a review.
+7. **You** accept the pull request, and only then it merges. A freed slot can take the next queued task.
+
+## What Operator handles for you
+
+The runtime does these for any project:
+
+- **Several tasks in parallel.** Each slot is its own working copy of the repository. With
+  `worktree: true` the runtime creates it as a git worktree and resets it for each new task. A slot
+  that holds unfinished work of one task is not given to another task.
+- **Waiting, then going on.** A run can end with a wait - for CI, for an answer - and free its process.
+  A timer or a trigger starts the next step later.
+- **Retries and stuck jobs.** A run that fails in a retryable way runs again, as often as you allow. A
+  run whose process died runs again. A job that failed after its retries, or that waits too long in
+  the queue, goes to the monitor: a session that looks into it, when the project has a root session.
+  An interactive session that sits idle without a result gets a reminder.
+- **Provider usage limits.** When Claude or Codex reports that its usage limit is reached, the task
+  waits for the reset and then goes on, without spending a retry. With `fallback` set, an operation
+  can run a task on the other engine, Claude or Codex, instead of waiting for the reset.
+- **Several hosts.** One project can use slots on several machines; they share the project's state.
+- **Questions in one place.** Every question that waits is listed by `operator status`, in the
+  Operator panel, and in the root session: the Claude session where you talk to the project.
+
+The phases themselves come from a **workflow**: the project's own scripts and skills, or the
+recommended pull-request workflow from the [operator packs](https://github.com/ainova-systems/operator-packs).
+The workflow decides what a phase is, when a task is planned, implemented, checked or reviewed, how it
+waits for CI, and when a pull request merges. The runtime alone knows nothing about pull requests: it
+runs the operations a project declares.
+
+What Operator does not do:
+
+- The runtime never merges and never answers an agent's question for you. In the recommended workflow a
+  pull request merges only after you accept it ([merge gates](docs/patterns/merge-gates.md)); the one
+  exception is a clarification pull request: it changes only documents, records your answers, and
+  merges when CI passes, because your answers were its review.
+- It does not run your work in someone else's cloud. Agents run on hosts you own, with the accounts you
+  signed in. A project's state stays in a folder on the host, or in Ainoflow when you choose it, which a
+  project on several hosts needs.
+
+![The Operator panel in six steps: three slots on two hosts all run while three tasks wait; a slot finishes and takes the next queued task; a question waits, its slot stays reserved and the Operator button shows 1; after the answer the reserved slot runs again; another slot frees up and takes the next task; the queue is empty and every slot is busy.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/master/docs/images/slots.gif)
+
+*The Operator panel: a slot that frees up takes the next queued task, and a question holds only its own slot.*
+
+## Install
+
+Operator has two parts. The runtime goes on each host that does the work. The Desktop extension is
+optional and goes on your own computer, so you can see the work.
+
+**On each host (a VM, a server or a workstation).** Sign in to Claude Code (and Codex, and your code
+host's CLI) as the user that will run the work. Then:
+
+```sh
+npm install --global @ainova-systems/operator
+cd <your repository>
+operator init
+```
+
+`operator init` checks what is missing, writes a starter, and opens the root session, which fits
+the workflow to your repository. When you say go, it installs the background service
+(`operator service install`). A project on several hosts keeps its state in
+[Ainoflow](https://ainoflow.io) and needs its key on each host. [Fast start](#fast-start) has the
+prompts and every detail.
+
+**On your computer, with Herdr Desktop 0.1.21.** With Node.js 24 or newer and `herdr-app` on `PATH`,
+run these outside any project folder:
+
+```sh
+npx @ainova-systems/operator@latest herdr install     # adds the Operator and Tasks buttons
+npx @ainova-systems/operator@latest herdr update      # after a new release
+npx @ainova-systems/operator@latest herdr uninstall   # takes back everything it added
+```
+
+The extension only shows what your hosts report. An empty board means that no host reports yet. The
+[Desktop guide](https://github.com/ainova-systems/operator-autopilot/blob/master/docs/herdr-desktop.md)
+explains how the buttons are placed, what each view reads, update and uninstall.
+
+## How the runtime is built
+
 A small, generic runtime that runs a project's workflow operations - deterministic scripts and
 agent CLIs (Claude Code, Codex) - on timers and named triggers, keeps its state in a folder on the
 host or, for a project on several hosts, in [Ainoflow](https://ainoflow.io), and can place runs in
@@ -19,19 +112,22 @@ failed and stuck jobs and into hosts that need a look ([Root sessions](#root-ses
 
 ## Fast start
 
-The quickest way, on a host with herdr and Claude Code: install the runtime (prompt 1 below, or
+The quickest way, on a host with Herdr Core (`hc`) and Claude Code: install the runtime (prompt 1 below, or
 `npm install --global @ainova-systems/operator`), then at the root of the repository run
 
 ```bash
-operator init            # --project <name> when the directory name is not the project's name
+operator init            # --project <name> when the directory name is not the project's name;
+                         # --terminal hc|herdr when both are installed and no terminal should ask
 ```
 
-It checks what the project needs and names whatever is missing (git, herdr, Claude Code, the state
+It checks what the project needs and names whatever is missing (git, Herdr Core or herdr, Claude Code, the state
 key in `~/.config/operator/<project>.credentials` when the state is in Ainoflow; Codex and intelligence are reported, not required), writes
 a starter where none exists - `operator.yaml`, a file-based discovery `operator/discover.mjs`, the
 root's instructions `operator/root.md` and a `tasks/` folder - and starts the communication session
-in the herdr workspace named after the project, with fitting the workflow to the repository as its
-first task. Open herdr and continue there. It is safe to run again: it never overwrites a file.
+in the terminal installed on the host - asking which when both Herdr Core and herdr are: a Herdr Core
+terminal Herdr App shows in the project's space, or a tab of the herdr workspace named after the
+project - with fitting the workflow to the repository as its first task. Open Herdr App (or herdr)
+and continue there. It is safe to run again: it never overwrites a file.
 
 Claude Code asks once per folder whether to trust it, and a run in a folder it does not trust waits
 on that question. `operator init` names the root and slot folders it does not trust yet and the
@@ -77,6 +173,9 @@ Done when:
 - the workflow is described in the repository (operator.yaml, a discovery that decides the next
   operation for each pull request, and one skill per phase) and validated, with tests;
 - each agent slot is a locked git worktree of this checkout, unless I choose separate clones;
+- every operation placed in a tab is `kind: interactive`, a session I can question and redirect, and
+  `kind: agent` only for runs nobody watches, unless I choose otherwise (the Operator repository's
+  docs/manifest.md > Operations explains the kinds);
 - a dry run lists, for the current pull requests and queue, the operation each would get and why,
   and I agree with every line;
 - the service is installed only after I say go.
@@ -111,6 +210,9 @@ Done when:
 - operator.yaml and a discovery built on the pack's helpers are validated, with tests, and the pack's
   forge contract test passes against the configured code host;
 - each agent slot is a locked git worktree of this checkout, unless I choose separate clones;
+- every operation placed in a tab is `kind: interactive`, a session I can question and redirect, and
+  `kind: agent` only for runs nobody watches, unless I choose otherwise (the Operator repository's
+  docs/manifest.md > Operations explains the kinds);
 - a dry run lists, for the current pull requests and queue, the operation each would get and why,
   and I agree with every line;
 - the service is installed only after I say go.
@@ -144,7 +246,14 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   and Codex threads are forgotten and their open waits in the workflow end unanswered (`ended`);
   a result without it is read as before. `evidence` is only recorded, so any shape is read as a
   list of strings (a map as `key: value` entries, other values as JSON), and `next` written as one
-  request is read as the list it means. Exit 0 without a valid result is a failure.
+  request is read as the list it means. In a `hold: subject` pool a result may name `slotSubject`,
+  the subject that takes the run's slot over, and the input file carries the project's subject holds as
+  `slotHolds` ([Slot holds](docs/manifest.md#slot-holds)). Optional `tasks` and `tasksComplete`
+  publish the project's task list, which `operator tasks` shows with what the runtime runs for each
+  task ([docs/tasks.md](docs/tasks.md)); a list the runtime refuses never fails the run, and once
+  applied the list is taken out of the run's result file. Optional `notes` hand a person's comments
+  about a subject to its run - typed into its live interactive session, else in the input of its next
+  run as `notes` ([docs/notes.md](docs/notes.md)); an invalid note is dropped, never failing the run. Exit 0 without a valid result is a failure.
 - **Dedupe, not exactly-once.** A job's id is derived from (workflow, operation, subject, trigger
   id); the same trigger twice is one job. A `next` request may carry a `key`: requests with the
   same operation, subject and key are one job while its record is kept, so a discovery that runs
@@ -161,8 +270,9 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   at a time, so a timer slot and a manual trigger cannot both take the same work.
 - **Pools.** `limit` pools are Ainoflow Guard semaphores (optionally shared across projects, or counted per host with `perHost`);
   `workspaces` pools hand out named working directories, each held by a renewable Shield lease.
-  The runtime does not create them. Make each agent slot a locked git worktree of the project's
-  main checkout (`git worktree add --lock`): the slots share its objects and remote refs, so none
+  With `worktree: true` the runtime creates each one as a detached, locked git worktree of the main
+  checkout and resets it for a new subject ([manifest](docs/manifest.md#pools)); otherwise create each
+  agent slot yourself as a locked git worktree of the project's main checkout (`git worktree add --lock`): the slots share its objects and remote refs, so none
   needs a clone of its own. The main checkout holds the integration branch, so the project's
   return-to-base step (core's `git-to-base`, for example) leaves a slot detached at the remote
   integration branch between tasks.
@@ -200,7 +310,11 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   the tab continues it with `--resume`, so a step that needs more work picks up where it stopped;
   other operations keep tabs and sessions of their own, so a reviewer never shares the implementer's
   context. One conversation per key: while a run of the key still works in the tab, the next one
-  waits rather than forking it. The tab stays open until a result names its subject in
+  waits rather than forking it. A run that asks its question on another subject - one started on a
+  schedule asking on the pull request it found - moves its tab and session to that subject, so the
+  answer, which resumes the same operation there, continues the session that asked; a tab that
+  subject kept from earlier work closes, unless a run still works in it, and then the answer waits
+  for that run there. The tab stays open until a result names its subject in
   `endSubjects`; `operator tabs` lists the tabs kept and their sessions, and the records survive a
   daemon restart and are renewed while their tabs stay open. A tab is recorded as soon as it opens,
   so a run that fails to start leaks none. A tab closed by hand is replaced, with a new session, by
@@ -244,16 +358,14 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   daemon recorded without its pane closes as before.
 - **Notifications.** `notify` lists the final result statuses that raise an owner notification
   (default `needs-input` and `failed` for agent and interactive operations, none for scripts); a
-  scheduled retry is not final.
+  scheduled retry is not final. With root sessions, everything that waits on a person also reaches
+  the communication session, from any host (manifest reference, `terminal`).
 - **herdr.** `placement: herdr` opens a tab of the runtime's own in the target workspace and runs the
-  wrapper there. Screen state is only a hint; a `blocked` agent raises a notification (and a notice in
-  the root's communication session) and is never answered by the runtime. A run asks the person only
-  through its result: unless `runtime.sessionQuestions` is on, an interactive Claude session starts
-  without its question dialog and plan mode, so nothing in it waits on an answer nobody is there to
-  give. An interactive session whose pane reads `done` or `idle` for
+  wrapper there. Screen state is only a hint; a `blocked` agent raises a notification, and a notice
+  in the communication session with what it asks, each time it becomes blocked, and is never
+  answered by the runtime. An interactive session whose pane reads `done` or `idle` for
   `runtime.idleNudge` (default 20m, `off` to disable) without a result is asked, in the session, to
-  write its result or say what it waits for - and, with session questions off, told that a question
-  goes into a `needs-input` result; after two such nudges the owner is notified once. A
+  write its result or say what it waits for; after two such nudges the owner is notified once. A
   session waiting on its own background work answers and keeps waiting. A session that goes idle
   after writing a result the contract rejects is told at once what is wrong, once per distinct set of
   problems, whatever nudges were already spent, since nothing reads that file; one it ignores is
@@ -263,6 +375,10 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   as closed.
 
 ## Several hosts
+
+![The Operator panel of project acme-shop: three slots on two hosts, build-01 and build-02; two slots run and one is reserved for a task that waits for input; one question waits for an answer; two runs are queued.](https://raw.githubusercontent.com/ainova-systems/operator-autopilot/master/docs/images/operator-panel.png)
+
+*One panel for every host: which slots run, which one waits for you, and what is queued.*
 
 One project can run on several hosts that share its state namespace in Ainoflow
 (`state: { provider: ainoflow }`). Give each workspace the host
@@ -299,6 +415,14 @@ it is. A project on one host names no host and no `primary` at all: the host it 
   another daemon stops;
 - `validate` checks only this host's workspaces.
 
+Every host's daemon reads the manifest and the operations' scripts from its own checkout, so a
+change that lands on the forge reaches a worker host only when its checkout is pulled; discovery
+runs on the primary, so a discovery that pulls updates the primary's checkout alone. `control: { update: 'git pull --ff-only', every: 5m }` has each
+daemon run that command in the manifest's directory on its own host and restart itself when the
+manifest it pulled changed and it could start on it; a failing command, or a manifest it could not
+start on, is an ERROR on each run and the daemon keeps the manifest it runs on
+([docs/manifest.md > Control](docs/manifest.md#control)).
+
 A daemon of the manifest before it named hosts placed every job anywhere: hosted daemons wait while
 one still holds the project's leader lease, so stop it, then start the hosted ones.
 
@@ -313,7 +437,6 @@ talks to the project and where the project watches itself. The design and its ru
 
 ```yaml
 primary: vm1                       # the host that runs the root and every job no workspace pool binds
-herdr: { workspace: acme }
 root:
   instructions: operator/root.md   # the project's own: where tasks live, what the person decided
   args: ['--permission-mode', 'auto']
@@ -337,7 +460,12 @@ pools:
   `operator event <name>` raises one by hand or from a script. Each run is a fresh Claude session in
   the root that finds out what happened, re-runs what was passing, fixes the project's workflow in a
   detached worktree, or asks the person (`needs-input`, answered with `operator trigger root answer`).
-  Its runs are ordinary jobs, so `operator jobs` shows them.
+  Its runs are ordinary jobs, so `operator jobs` shows them. With several hosts each host runs its
+  own monitor, one run at a time, for what happens there: a failure on the host that recorded it, a
+  stuck job on the host of the member it is bound to, a host's disk, errors and restarts on that host;
+  a silent host's on the primary, and the primary's silence - which each worker watches for - on the
+  worker that saw it (docs/root-sessions.md > Several hosts). The input names the host it runs on
+  (`runsOn`), and `operator event <name> --host h` picks one by hand.
 - **Host health.** Every daemon records its host's health every five minutes, in the collection
   `host-health`: the runtime's version, the host's daemon starts of the last hour (each daemon carries
   its predecessors'), the free space of the disk that holds the root, the errors it logged in the last
@@ -359,8 +487,14 @@ pools:
   only the activity.
 - **Managed slots.** A member with `worktree: true` is a detached, locked worktree of the root that
   the runtime creates before its first run, each in a directory of its own (`{name}` in a group's
-  `cwd`). When a run comes for another subject than the last, the slot is checked out at the newest
-  base and its `clean` paths removed - unless it holds uncommitted changes or commits no branch has,
+  `cwd`). The manifest's top-level `base: <branch>` names where slots start: each new or reset slot
+  is checked out at `origin/<branch>`, fetched just before, whatever the main checkout holds; a base
+  origin lacks, or a failed fetch, fails the job with a reason naming the base, never starting the slot
+  from something else. While the main checkout is on another branch or detached, the daemon starts no
+  job and says so in its log, running jobs finish, and it goes on by itself once the checkout is back
+  on the base - no pause record is involved. Without `base`, slots start from the branch the main
+  checkout holds, as its origin has it. When a run comes for another subject than the last, the slot
+  is checked out at the newest base and its `clean` paths removed - unless it holds uncommitted changes or commits no branch has,
   which keeps it as it is and logs why. Only a worktree of this repository at its own top is ever
   reset or removed, and a `clean` path never reaches out of it, a symlink included.
 - **On-demand slots.** `operator slot add <pool> --subject <s>` adds one more slot for one task, named
@@ -369,13 +503,22 @@ pools:
   tab of it is left (after ten minutes' grace, or at once after `operator slot remove`), keeping it
   when that would lose work. The slot's host takes it into use before its first run, and refuses one
   whose directory, as that host resolves it, another slot already holds.
+- **Slot holds.** A member that still holds unfinished work of one subject - an open wait, a queued
+  job pinned to it, a kept per-subject tab, or with `hold: subject` on the pool the subject's durable
+  hold, kept from its run until a result ends the subject - is handed to no other subject's job that
+  names no member. `operator slot release` frees one by hand, and a member with `manual: true` runs
+  only work that names it ([docs/manifest.md](docs/manifest.md#slot-holds)).
 - **Directives.** The root steers discovery through the project state collection `directives`,
   keyed by subject: `{"hold": true}` and `{"priority": 10}` are what the starter discovery honours; a
   project's own discovery may honour more.
 - **Several hosts.** With hosts named, `primary` is required and runs the root, discovery and the
-  monitor, while a job for a workspace pool runs where its members are; each host records what its
-  running jobs are doing every minute, and `operator activity --hosts` reads that on any host. With
-  `primary` set and no host named, a daemon on any other host stays idle.
+  monitor of what is not another host's, while a job for a workspace pool runs where its members are;
+  each host records what its running jobs are doing every minute, and `operator activity --hosts`
+  reads that on any host. With `primary` set and no host named, a daemon on any other host stays
+  idle. Another host is reached only through fixed actions its own daemon carries out from the
+  shared state - `pause`, `resume` and `cooldown clear` with `--host h`, `event --host h` for
+  its monitor, and `operator order <h> update|restart` for its control update and its restart -
+  never a command run there.
 
 ## Provider usage limits
 
@@ -393,8 +536,8 @@ A provider whose binary the host's processor cannot execute - its run dies of `S
 for a newer instruction set does on an older virtual CPU - is unavailable on that host in the same
 way: the run starts the default four-hour cooldown without spending a retry, so a Codex operation
 with `fallback: claude` runs on Claude at its next start, and the provider is tried again once the
-cooldown ends. Like a usage-limit wait, a task that cannot switch - no fallback, or a started Claude
-task - waits for the cooldown to end.
+cooldown ends. Like a usage-limit wait, a task that cannot switch - no fallback, or a started task
+whose provider is back within `runtime.pinnedWait` (below) - waits for the cooldown to end.
 
 An attended Claude task keeps its **same process, conversation and workspace** while waiting.
 Its active execution timeout pauses, and idle nudges stop. At reset the daemon continues an idle
@@ -416,8 +559,9 @@ capacity. If that cap ends a quota-limited run, the same job queues until reset 
 saved Claude session or Codex thread. This does not spend ordinary retries. `attempt` counts
 physical launches; `retryCount` counts ordinary failed retries. Every launch keeps its own run
 files. An automatically assigned workspace stays pinned through quota recovery and ordinary retries.
-An already-started queued task, a retry, and a new round in a retained conversation never switch provider,
-except in an operation with `fallback: claude` (below).
+An already-started queued task, a retry, and a new round in a retained conversation switch provider
+only when their own provider is further off than `runtime.pinnedWait`, or in an operation with
+`fallback: claude` (both below).
 
 Fallback is **opt-in per compatible operation**, in either direction: a Claude operation may
 declare `fallback: codex`, and a Codex agent operation with a `schema` may declare
@@ -451,8 +595,18 @@ Only a **new task that has not started** can choose the fallback provider when i
 cooldown is already known. The task that first discovers the limit has already started and stays
 with its provider. A retained
 conversation for the same subject and operation also counts as started. Its provider is pinned
-until the subject ends. If both providers are cooling down, new tasks stay queued until the first
-usable reset; existing tasks wait for their own provider. A waiting live task keeps its workspace
+until the subject ends - **while the wait is short**. In an operation with `fallback: codex`, once
+the pinned provider's reset lies more than `runtime.pinnedWait` (default one hour) past the moment
+the operation's other engine is free, the task moves to that engine without the conversation it was
+pinned to: neither the Claude session nor the subject's Codex thread is resumed. A queued task moves
+at its next start, or at the other engine's reset when that one cools down too. A task any host may
+run moves only once its provider is that far off on every host, since another host's account may
+still continue it. A live attended session waiting that long is stopped, and its task is requeued
+the same way once the session has exited, so it never holds its workspace through a reset days away.
+What the stopped session left in the workspace stays for the run that continues, and no retry is
+spent. `pinnedWait: off` keeps every started task with its provider. If both providers are cooling
+down, new tasks stay queued until the first usable reset, and existing tasks wait for their own
+provider while it resets sooner. A waiting live task keeps its workspace
 lease, so fallback cannot borrow that workspace. An operation with `fallback: claude` is the
 exception, described below. When the daemon starts, every queued job waiting for a provider reset
 is decided again against the current manifest and cooldowns; a job still pinned to a cooling
@@ -463,7 +617,11 @@ an agent, retains the original task input and result contract, and uses its own 
 Claude model and CLI arguments are not forwarded. Untranslatable tool restrictions, injected
 system prompts or settings arguments make validation refuse fallback instead of dropping a policy.
 Codex uses `on-request` approvals and `read-only` for declared read access; write access uses
-`workspace-write` plus only the current run directory. No permission bypass is added. Fallback may
+`workspace-write` plus only the current run directory. No permission bypass is added. Nobody is at
+an unattended run to approve a request, so the service account's own Codex configuration turns on
+Codex's automatic reviewer (`approvals_reviewer = "auto_review"`) on every host that may run this
+fallback; without it each request is refused, and a task that needs the network or a write outside
+its sandbox fails. Fallback may
 return its contract as its final JSON message (including from a read-only sandbox); plain text,
 invalid JSON or exit zero alone is never success. Existing native Codex output/schema operations
 keep their output contract and read-only sandbox.
@@ -504,8 +662,8 @@ started by this version; upgrading the daemon does not replace code in an alread
 
 A provider whose usage comes back before its reported reset - a plan upgraded, a limit reset by the
 provider - is freed with `operator cooldown clear <claude|codex>`, for this host once the manifest
-names hosts. The daemon notices the change at its next poll and decides every job waiting for a quota
-again, so a job waiting for the fallback's reset moves back too. A run replaying evidence observed
+names hosts, or with `--host h` for that one. The daemon notices the change at its next poll and
+decides every job waiting for a quota again, so a job waiting for the fallback's reset moves back too. A run replaying evidence observed
 before the clear cannot bring the cooldown back; a limit observed after it starts a new one, and one
 recorded while the clear runs stands - the command then exits 1 naming it.
 
@@ -519,31 +677,33 @@ operator run --dry-run                          # scripts run, agents are only l
 operator run --allow-root                       # start even as root (not recommended: see below)
 operator init [--project name]                  # check, write a starter, start the root's communication session
 operator slot add <pool> --subject s [--host h]  |  operator slot list  |  operator slot remove <name>
-operator event <name> [--subject s] [--input json] [--id id]   # one monitor run per event id
+operator slot release <pool> <member>             # free a slot a subject still holds
+operator event <name> [--subject s] [--input json] [--id id] [--host h]   # one monitor run per event id; --host: that host's own monitor
 operator activity --hosts                       # every host's running jobs, as each last recorded them
 operator trigger <workflow> <name> --subject pr-7 --key q-1 --input '{"answer":"yes"}'
 operator jobs [--status queued]  |  operator job <id>  |  operator waits  |  operator tabs [--json]
+operator note <workflow> --subject item-1 --id c-1 --text '...'   # a person's note to the subject's run (docs/notes.md)
+operator status [--json]  |  operator status --all [--json]   # a bounded snapshot of health and work (docs/status.md)
+operator tasks [--json] [--limit n] [--phase p,...] [--all]  |  operator task <projectId> <id>  |  operator tasks clear   # the task list (docs/tasks.md)
 operator activity [dir] [--json]                 # what works in a directory on this host: panes, sessions, last message
 operator state get|put|list|delete <collection> [key]   # project state for scripts and skills
 operator claim take|renew|release <subject> --run <id> [--ttl 1h]  |  operator claim show [subject]
 operator queue add --title t --body-file spec.md  |  queue list|get|take|update   # private work queue
-operator pause --wait [--reason text] [--timeout 2h]   # finish running jobs, start none; before a host restart (only this host's, once hosts are named)
-operator resume                                 # also happens by itself when the service starts again
-operator cooldown clear <claude|codex>          # the provider's usage is back before its reported reset
+operator pause --wait [--reason text] [--timeout 2h] [--host h]   # finish running jobs, start none; before a host restart (only this host's, or --host h's, once hosts are named)
+operator resume [--host h]                      # also happens by itself when the service starts again
+operator cooldown clear <claude|codex> [--host h]   # the provider's usage is back before its reported reset
+operator order <host> update|restart  |  operator orders [--host h]   # a fixed action for another host's daemon, and what each did
 operator service install <project> --manifest operator.yaml [--env-file secrets.env] [--no-start]
 operator service status <project>  |  operator service uninstall <project>
 ```
 
-A project keeps its state - queue, claims, leases, slots - in a folder on its host unless the manifest
-says `state: { provider: ainoflow }`: `~/.local/state/operator/_state`, one folder for every project
-of the user so a `shared` limit is counted across them, readable by its owner only; the daemon removes
-its expired entries every ten minutes. A project on several hosts needs Ainoflow, which they all
+A project keeps its state - queue, claims, leases, slots - in a folder on its host with
+`state: { provider: file }`, or in Ainoflow with `state: { provider: ainoflow }`. The folder is
+`~/.local/state/operator/_state`, one for every project of the user so a `shared` limit is counted
+across them, readable by its owner only; the daemon removes its expired entries every ten minutes. A project on several hosts needs Ainoflow, which they all
 share; with file state, a manifest that names more than one host is refused. `operator init --state
-ainoflow` starts a project there. A manifest that names no provider is refused too while an Ainoflow
-key is in reach - in the environment, in `envKeys`, or named in the manifest's `envFile`, the
-project's `~/.config/operator/<project>.credentials`, its `~/.config/operator/<project>.env` or the
-secrets file that one points to - so a project
-that kept its state in Ainoflow before file became the default names it instead of starting afresh.
+ainoflow` starts a project there. `state.provider` is required, so a manifest always says where its
+state lives; `operator init` writes it.
 
 `AINOFLOW_API_KEY` comes from the environment, or from the manifest's `envFile` /
 `OPERATOR_ENV_FILE` (`envKeys` / `OPERATOR_ENV_KEYS` limit what is taken, and a missing file is fine

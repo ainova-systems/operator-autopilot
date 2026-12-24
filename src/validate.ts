@@ -8,12 +8,22 @@ import type { Herdr } from './herdr.ts';
 import { errorText } from './log.ts';
 import { declaredHosts, isLocal, thisHost, type Manifest, type OperationSpec } from './manifest.ts';
 import { moveSecretsAdvice, secretsIn, servicePaths } from './service.ts';
+import { checkedOutBranch, offBranch } from './worktrees.ts';
 
 const execFileAsync = promisify(execFile);
 
 export interface ValidationReport {
   problems: string[];
   warnings: string[];
+}
+
+/** The base managed slots start from, and where it comes from. */
+export interface BaseInUse {
+  /** The branch, or undefined when the main checkout is detached or not a git checkout. */
+  base?: string;
+  source: 'manifest' | 'main checkout';
+  /** One line for a person. */
+  text: string;
 }
 
 export interface ValidateOptions {
@@ -24,6 +34,41 @@ export interface ValidateOptions {
   stateProblems?: string[];
   /** The home folder whose service env file is checked for secrets (default: this user's). */
   home?: string;
+  /** Leaves origin alone: the manifest's `base` is not looked up there. */
+  offline?: boolean;
+}
+
+async function git(root: string, args: string[]): Promise<string> {
+  return (await execFileAsync('git', ['-C', root, ...args], { timeout: 30_000 })).stdout.trim();
+}
+
+/** The base in use: the manifest's `base`, else whatever the main checkout holds. */
+export async function baseInUse(manifest: Pick<Manifest, 'root' | 'base'>): Promise<BaseInUse> {
+  if (manifest.base !== undefined) {
+    return { base: manifest.base, source: 'manifest', text: `base ${manifest.base}, configured in the manifest: slots start from origin/${manifest.base}, freshly fetched` };
+  }
+  let branch: string | undefined;
+  try { branch = await checkedOutBranch(manifest.root); } catch {
+    return { source: 'main checkout', text: 'no base: the main checkout is not a git checkout, and the manifest names no base' };
+  }
+  if (branch === undefined) {
+    const head = await git(manifest.root, ['rev-parse', '--short', 'HEAD']).catch(() => 'an unknown commit');
+    return { source: 'main checkout', text: `base: the detached HEAD at ${head}, taken from the main checkout because the manifest names no base` };
+  }
+  return { base: branch, source: 'main checkout', text: `base ${branch}, taken from the branch the main checkout holds because the manifest names no base: slots start from origin/${branch} when origin has it` };
+}
+
+/** Why the manifest's `base` cannot be used, or undefined when origin has it. */
+async function baseOnOriginProblem(root: string, base: string): Promise<string | undefined> {
+  try { await git(root, ['remote', 'get-url', 'origin']); } catch { return `base: ${base} is set, but the main checkout has no remote named origin to fetch it from`; }
+  try {
+    await git(root, ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${base}`]);
+    return undefined;
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 2) return `base: ${base} does not exist on origin; slots would not be prepared`;
+    const detail = ((error as { stderr?: string }).stderr ?? (error as Error).message).trim().split('\n')[0];
+    return `base: could not look up ${base} on origin (${detail})`;
+  }
 }
 
 async function onPath(binary: string): Promise<boolean> {
@@ -60,6 +105,14 @@ export async function validateProject(manifest: Manifest, warnings: string[], op
     const operatorHost = process.env['OPERATOR_HOST'];
     report.warnings.push(`primary names host ${manifest.primary}, which is neither this machine (${hostname()}) nor OPERATOR_HOST${operatorHost ? ` (${operatorHost})` : ''}, so a daemon here stays idle and never starts the root sessions or discovery; a project on one host leaves primary out, and one on several names logical hosts, each machine setting its own in OPERATOR_HOST`);
   }
+  if (manifest.base !== undefined) {
+    const found = await offBranch(manifest.root, manifest.base);
+    if (found !== undefined) report.warnings.push(`base: the main checkout is on ${found}, not the base ${manifest.base}; a daemon starts no job until it is back on ${manifest.base}`);
+    if (!options.offline) {
+      const problem = await baseOnOriginProblem(manifest.root, manifest.base);
+      if (problem) report.problems.push(problem);
+    }
+  }
   const paths = servicePaths(options.home ?? homedir(), manifest.project);
   const secrets = secretsIn(paths.env, manifest.envKeys);
   if (secrets.length > 0) report.warnings.push(moveSecretsAdvice(paths, manifest.project, secrets));
@@ -94,8 +147,7 @@ export async function validateProject(manifest: Manifest, warnings: string[], op
       if (op.placement === 'herdr') {
         const pool = op.pool ? manifest.pools.get(op.pool) : undefined;
         if (pool?.kind === 'workspaces') for (const member of pool.members) { if (isLocal(member, thisHost())) herdrWorkspaces.add(member.herdr); }
-        else if (manifest.herdr.workspace) herdrWorkspaces.add(manifest.herdr.workspace);
-        else report.warnings.push(`${where}: placement herdr without a herdr workspace (herdr.workspace or a workspaces pool); it will run headless`);
+        else herdrWorkspaces.add(manifest.herdr.workspace);
       }
       if (options.describe && op.kind === 'script' && op.command) {
         try {
@@ -112,7 +164,7 @@ export async function validateProject(manifest: Manifest, warnings: string[], op
   if (rootSpec) {
     engines.add('claude');
     if (rootSpec.instructions && !existsSync(rootSpec.instructions)) report.problems.push(`root.instructions: ${rootSpec.instructions} does not exist`);
-    if (manifest.herdr.workspace && (await options.herdr.available()) && !(await options.herdr.findWorkspace(manifest.herdr.workspace))) {
+    if ((await options.herdr.available()) && !(await options.herdr.findWorkspace(manifest.herdr.workspace))) {
       report.warnings.push(`herdr workspace ${manifest.herdr.workspace} does not exist yet; the daemon creates it for the root sessions`);
     }
   }

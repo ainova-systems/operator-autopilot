@@ -2,6 +2,7 @@ import type { SlotHold } from './jobs.ts';
 import { EndingLocks, endOwnedLock, retakeLock } from './locks.ts';
 import type { Logger } from './log.ts';
 import { isLocal, namesHosts, type Manifest, type WorkspaceMember } from './manifest.ts';
+import { heldFromSubject, type SlotPins } from './slot-holds.ts';
 import type { StateBackend } from './state/types.ts';
 
 export type PoolDecision =
@@ -75,8 +76,10 @@ export class Pools {
   /**
    * `member` asks for that workspace member only, e.g. the slot holding the job's subject; a job
    * waits for it rather than taking another. `read` places the job in the member without its lease.
+   * Without a member named, `pins` keeps a member that holds another subject's unfinished work out of
+   * the choice (slot-holds.ts); `subject` is the job's own, whose pins never keep it out.
    */
-  async acquire(poolName: string, jobId: string, options: { member?: string; read?: boolean } = {}): Promise<PoolDecision> {
+  async acquire(poolName: string, jobId: string, options: { member?: string; read?: boolean; subject?: string; pins?: SlotPins } = {}): Promise<PoolDecision> {
     const pool = this.manifest.pools.get(poolName);
     if (!pool) return { granted: false, waitingFor: `pool ${poolName} is not configured`, retryAfterMs: LOCAL_RETRY_MS };
     // With hosts named, several daemons read the same queue: a job another host's members serve is
@@ -124,8 +127,11 @@ export class Pools {
     }
     const busy = new Set([...holds.values()].filter((hold) => !hold.read).map((hold) => hold.member));
     let lapsing = 0;
+    const held: string[] = [];
     for (const member of local) {
-      if (busy.has(member.name)) continue;
+      if (busy.has(member.name) || member.manual) continue;
+      // Pins are read once per pass for free; a held member costs no lease read at all.
+      if (heldFromSubject(options.pins, poolName, member.name, options.subject)) { held.push(member.name); continue; }
       const key = memberLockKey(poolName, member.name);
       const left = this.ending.remaining(key);
       if (left > 0) { lapsing = lapsing === 0 ? left : Math.min(lapsing, left); continue; }
@@ -137,7 +143,10 @@ export class Pools {
       holds.set(jobId, hold);
       return { granted: true, hold, member };
     }
-    return { granted: false, waitingFor: hosts ? `every workspace of pool ${poolName} is busy` : `every workspace of pool ${poolName} is busy (${pool.members.map((m) => m.name).join(', ')})`, retryAfterMs: lapsing > 0 ? lapsing : LOCAL_RETRY_MS };
+    const names = pool.members.filter((m) => !m.manual).map((m) => m.name).join(', ');
+    if (names === '') return { granted: false, waitingFor: `pool ${poolName} has no member a job may take without naming it: every one is manual`, retryAfterMs: LOCAL_RETRY_MS };
+    if (held.length > 0) return { granted: false, waitingFor: hosts ? `every workspace of pool ${poolName} is busy or held for another subject's unfinished work` : `every workspace of pool ${poolName} is busy or held for another subject's unfinished work (${names}; held: ${held.join(', ')})`, retryAfterMs: lapsing > 0 ? lapsing : LOCAL_RETRY_MS };
+    return { granted: false, waitingFor: hosts ? `every workspace of pool ${poolName} is busy` : `every workspace of pool ${poolName} is busy (${names})`, retryAfterMs: lapsing > 0 ? lapsing : LOCAL_RETRY_MS };
   }
 
   member(hold: SlotHold): WorkspaceMember | undefined {

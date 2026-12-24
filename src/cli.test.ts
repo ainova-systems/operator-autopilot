@@ -1,15 +1,17 @@
 import { after, test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { JobStore, type JobRecord } from './jobs.ts';
+import { readPause } from './pause.ts';
 import { CLI_ENTRY } from './launch.ts';
 import { coolingProvider, rememberQuota } from './provider-quota.ts';
-import { createTestProject, type TestProject } from './test-support/project.ts';
+import { createTestProject, pollUntil, type TestProject } from './test-support/project.ts';
+import { runPath } from './runfiles.ts';
 
 const run = promisify(execFile);
 // The CLI under test must never reach the herdr of the session running the suite: a daemon placing a
@@ -47,6 +49,13 @@ test('validate and trigger work against a project', async () => {
   const validated = await cli(['validate', '--manifest', manifest, '--describe']);
   assert.equal(validated.code, 0, validated.stderr + validated.stdout);
   assert.match(validated.stdout, /ok: .* project demo, 1 workflow\(s\), 6 operation\(s\), 2 pool\(s\), state file ready/);
+  assert.match(validated.stdout, /^no base: the main checkout is not a git checkout, and the manifest names no base$/m, 'describe says which base slots start from');
+  await writeFile(manifest, `${await readFile(manifest, 'utf8')}\nbase: dev\n`);
+  const configured = await cli(['validate', '--manifest', manifest, '--describe', '--offline', '--json']);
+  assert.deepEqual(JSON.parse(configured.stdout).base, { name: 'dev', source: 'manifest' });
+  const described = await cli(['validate', '--manifest', manifest, '--describe', '--offline']);
+  assert.match(described.stdout, /^base dev, configured in the manifest: slots start from origin\/dev, freshly fetched$/m);
+  assert.match(described.stdout, /^warning: base: the main checkout is on no branch git can read \(.*\), not the base dev/m);
   const first = await cli(['trigger', 'demo', 'poke', '--manifest', manifest, '--id', 'hook-1']);
   const second = await cli(['trigger', 'demo', 'poke', '--manifest', manifest, '--id', 'hook-1']);
   assert.match(first.stdout, /^queued job j/);
@@ -62,6 +71,25 @@ async function waitFor(store: JobStore, predicate: (jobs: JobRecord[]) => boolea
   }
   throw new Error('condition not reached');
 }
+
+test('a claude agent placed in a tab is warned about by validate and at daemon start, and is no error', async () => {
+  const p = await createTestProject({ extraOperations: "      watched:  { kind: agent, engine: claude, prompt: 'Do {subject}', placement: herdr }" });
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  const warning = /^warning: workflows\.demo\.operations\.watched: kind agent with engine claude in a herdr tab shows claude -p output nobody can talk to; use kind: interactive for work a person should steer$/m;
+  const validated = await cli(['validate', '--manifest', manifest, '--offline']);
+  assert.equal(validated.code, 0, validated.stderr + validated.stdout);
+  assert.match(validated.stdout + validated.stderr, warning);
+  const child = spawn(process.execPath, [CLI_ENTRY, 'run', '--dry-run', '--manifest', manifest], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  children.push(child);
+  let stderr = '';
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no warning at daemon start: ${stderr}`)), 20_000);
+    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); if (warning.test(stderr)) { clearTimeout(timer); resolve(); } });
+  });
+  child.kill('SIGTERM');
+  await new Promise((resolve) => child.once('exit', resolve));
+});
 
 test('kill -9 of the daemon mid-job: the restart adopts the run and launches nothing twice', async () => {
   const p = await createTestProject();
@@ -270,6 +298,80 @@ test('cooldown clear ends this host\'s provider cooldown, once, and only for a h
   assert.match((await cli(['cooldown', 'clear', 'codex', '--manifest', manifest], { OPERATOR_HOST: 'vm1' })).stdout, /^codex is not cooling down\n$/);
 });
 
+const ONE_HOST = '  host-slot:\n    workspaces:\n      h: { count: 1, host: vm1, cwd: . }\n';
+
+test('pause, resume and cooldown clear reach another host with --host, through its record alone', async () => {
+  const p = await createTestProject({ pools: ONE_HOST });
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  // File state keeps the test on one machine: the other host is one a daemon leads as.
+  assert.equal(await p.daemon({ host: 'vm2' }).acquireLeader(), true);
+  const paused = await cli(['pause', '--manifest', manifest, '--host', 'vm2', '--reason', 'disk cleanup'], { OPERATOR_HOST: 'vm1' });
+  assert.equal(paused.code, 0, paused.stderr);
+  assert.match(paused.stdout, /pausing/);
+  assert.equal((await readPause(p.backend.docs, 'vm2'))?.reason, 'disk cleanup');
+  assert.equal(await readPause(p.backend.docs, 'vm1'), undefined, 'the asking host is not paused');
+  assert.match((await cli(['resume', '--manifest', manifest, '--host', 'vm2'], { OPERATOR_HOST: 'vm1' })).stdout, /resumed/);
+  assert.equal(await readPause(p.backend.docs, 'vm2'), undefined);
+  const until = new Date(Date.now() + 4 * 24 * 3_600_000).toISOString();
+  await rememberQuota(p.backend.docs, { id: 'w2', provider: 'claude', detectedAt: new Date().toISOString(), until, reason: 'claude usage limit', explicitReset: true }, 'vm2');
+  const cleared = await cli(['cooldown', 'clear', 'claude', '--manifest', manifest, '--host', 'vm2'], { OPERATOR_HOST: 'vm1' });
+  assert.equal(cleared.code, 0, cleared.stderr);
+  assert.equal(await coolingProvider(p.backend.docs, 'claude', Date.now(), 'vm2'), undefined);
+  const unknown = await cli(['pause', '--manifest', manifest, '--host', 'vm9'], { OPERATOR_HOST: 'vm1' });
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /the manifest declares no host vm9 and no daemon runs as it \(hosts: vm1\)/);
+  const single = await createTestProject();
+  projects.push(single);
+  const alone = await cli(['pause', '--manifest', join(single.root, 'operator.yaml'), '--host', 'vm2']);
+  assert.equal(alone.code, 2);
+  assert.match(alone.stderr, /this manifest names none/);
+});
+
+test('order leaves one fixed action for another host, refuses anything else, and orders lists what each did', async () => {
+  const p = await createTestProject({ pools: ONE_HOST });
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  assert.equal(await p.daemon({ host: 'vm2' }).acquireLeader(), true);
+  const placed = await cli(['order', 'vm2', 'update', '--manifest', manifest], { OPERATOR_HOST: 'vm1' });
+  assert.equal(placed.code, 0, placed.stderr);
+  assert.match(placed.stdout, /^order [0-9a-f-]+: update on vm2; its daemon reads its orders every 30 seconds/);
+  for (const refused of [['order', 'vm2', 'rm', '-rf'], ['order', 'vm2', 'shell'], ['order', 'vm2']]) {
+    assert.equal((await cli([...refused, '--manifest', manifest], { OPERATOR_HOST: 'vm1' })).code, 2, refused.join(' '));
+  }
+  const unknown = await cli(['order', 'vm9', 'restart', '--manifest', manifest], { OPERATOR_HOST: 'vm1' });
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /declares no host vm9/);
+  const listed = await cli(['orders', '--manifest', manifest, '--json']);
+  const orders = JSON.parse(listed.stdout) as { host: string; action: string; status: string; by: string }[];
+  assert.deepEqual(orders.map((order) => `${order.host} ${order.action} ${order.status}`), ['vm2 update pending']);
+  assert.match(orders[0]?.by ?? '', /@/);
+  assert.match((await cli(['orders', '--manifest', manifest, '--host', 'vm1'])).stdout, /^no orders\n$/);
+  const single = await createTestProject();
+  projects.push(single);
+  assert.equal((await cli(['order', 'vm2', 'update', '--manifest', join(single.root, 'operator.yaml')])).code, 2, 'one host takes no orders');
+});
+
+test('event --host names a host the manifest declares, the primary\'s event staying the primary\'s', async () => {
+  const p = await createTestProject({ pools: ONE_HOST, topLevel: 'primary: vm1\nroot: { monitor: { stuckAfter: 1h } }' });
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  const store = new JobStore(p.backend.docs, p.manifest.runtime.retentionMs);
+  const raised = await cli(['event', 'disk-check', '--manifest', manifest, '--host', 'vm1', '--id', 'x1']);
+  assert.equal(raised.code, 0, raised.stderr);
+  const job = await store.get(/monitor job (j[0-9a-f]+)/.exec(raised.stdout)?.[1] ?? '');
+  assert.equal(job?.host, undefined);
+  assert.equal(job?.input['runsOn'], 'vm1');
+  const unknown = await cli(['event', 'disk-check', '--manifest', manifest, '--host', 'vm9', '--id', 'x2']);
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /declares no host vm9/);
+  const noPrimary = await createTestProject({ topLevel: 'root: { monitor: { stuckAfter: 1h } }' });
+  projects.push(noPrimary);
+  const refused = await cli(['event', 'disk-check', '--manifest', join(noPrimary.root, 'operator.yaml'), '--host', 'vm1']);
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, /names no hosts with a primary/);
+});
+
 test('validate refuses file state on a manifest naming several hosts, offline too', async () => {
   const p = await createTestProject({ pools: '  far:\n    workspaces:\n      d1: { host: vm1 }\n      a1: { host: vm2 }', topLevel: 'primary: vm1' });
   projects.push(p);
@@ -279,4 +381,39 @@ test('validate refuses file state on a manifest naming several hosts, offline to
     assert.notEqual(validated.code, 0, `validate ${extra.join(' ')} passed`);
     assert.match(validated.stdout + validated.stderr, /file state stays on one host, and this manifest names several \(vm1, vm2\)/);
   }
+});
+
+test('AC7: operator note takes the path a result note takes, and operator job shows its deliveries without the text', async () => {
+  const p = await createTestProject();
+  projects.push(p);
+  const manifest = join(p.root, 'operator.yaml');
+  const unknown = await cli(['note', 'demo', '--subject', 'item-1', '--id', 'c-1', '--text', 'Check the footer.', '--manifest', manifest]);
+  assert.equal(unknown.code, 3, unknown.stderr);
+  assert.match(unknown.stdout, /^new, dropped: note c-1 for demo\/item-1 \(unknown subject/);
+  const queued = await cli(['enqueue', 'demo', 'work', '--subject', 'item-2', '--id', 'w-2', '--input', '{"seconds":1}', '--manifest', manifest]);
+  const jobId = /job (j[0-9a-f]+)/.exec(queued.stdout)?.[1] ?? '';
+  const textFile = join(p.root, 'note.txt');
+  await writeFile(textFile, 'Check   the footer.\n');
+  const first = await cli(['note', 'demo', '--subject', 'item-2', '--id', 'c-2', '--text-file', textFile, '--manifest', manifest]);
+  assert.equal(first.code, 0, first.stderr);
+  assert.match(first.stdout, /^new: note c-2 for demo\/item-2 is pending/);
+  const again = await cli(['note', 'demo', '--subject', 'item-2', '--id', 'c-2', '--text', 'Something else.', '--manifest', manifest, '--json']);
+  assert.equal(again.code, 0, again.stderr);
+  assert.deepEqual(JSON.parse(again.stdout), { outcome: 'known', id: 'c-2', workflow: 'demo', subject: 'item-2', state: 'pending', reason: null, deliveries: [] });
+  for (const args of [['--text', ''], ['--text', 'x'.repeat(2001)], ['--text', 'a', '--text-file', textFile], []]) {
+    assert.equal((await cli(['note', 'demo', '--subject', 'item-2', '--id', 'c-3', ...args, '--manifest', manifest])).code, 2, args.join(' '));
+  }
+  assert.equal((await cli(['note', 'nope', '--subject', 'item-2', '--id', 'c-3', '--text', 'a', '--manifest', manifest])).code, 2);
+  assert.equal((await cli(['state', 'delete', 'notes', 'any', '--manifest', manifest])).code, 2, 'the runtime owns the notes collection');
+  // The daemon hands it to the subject's next run exactly as it hands a result's note.
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await pollUntil(daemon, async () => (await daemon.jobs.get(jobId))?.status === 'done');
+  const input = JSON.parse(await readFile(runPath((await daemon.jobs.get(jobId))?.run?.runDir ?? '', 'input'), 'utf8')) as { notes?: { id: string; text: string }[] };
+  assert.deepEqual(input.notes?.map((note) => [note.id, note.text]), [['c-2', 'Check   the footer.\n']]);
+  const shown = await cli(['job', jobId, '--manifest', manifest]);
+  assert.equal(shown.code, 0, shown.stderr);
+  const notes = (JSON.parse(shown.stdout) as { notes: { id: string; how: string; at: string }[] }).notes;
+  assert.deepEqual(notes.map((note) => [note.id, note.how, Object.keys(note)]), [['c-2', 'input', ['id', 'how', 'at']]]);
+  assert.ok(!shown.stdout.includes('footer'), 'operator job never shows a note\'s text');
 });

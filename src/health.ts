@@ -43,6 +43,8 @@ export interface HostHealth {
   version: string;
   /** Why the daemon is paused, while it is. */
   paused?: string;
+  /** What the main checkout holds instead of the manifest's base while the daemon holds for it, when not paused. */
+  offBase?: string;
   /** The free space of the disk that holds the project, or why it could not be read. */
   disk: { freeBytes: number; totalBytes: number } | { error: string };
   errors: { lastHour: number; spans: number; recent: string[] };
@@ -114,7 +116,15 @@ const redacted = (value: string): string => {
  * the next space, quote, `&`, `;` or `)` - a token of a well-known shape, and a long opaque run. The rest stays, because it is what says what failed.
  */
 export function scrub(text: string): string {
-  const clean = text.slice(0, SCRUB_INPUT_LIMIT)
+  return scrubText(text, ERROR_TEXT_LIMIT, SCRUB_INPUT_LIMIT);
+}
+
+/**
+ * Free text scrubbed as `scrub` scrubs it, at most `limit` characters and an ellipsis; only the first
+ * `inputLimit` characters are read.
+ */
+export function scrubText(text: string, limit: number, inputLimit: number = Math.max(limit, SCRUB_INPUT_LIMIT)): string {
+  const clean = text.slice(0, inputLimit)
     // Escaped JSON reads as JSON, so its names and values are found.
     .replace(/\\"/g, '"')
     .replace(/:\/\/[^/\s]*@/g, '://[redacted]@')
@@ -124,7 +134,7 @@ export function scrub(text: string): string {
     .replace(NAMED_FLAG, (match, name: string, space: string, value: string) => (SECRET_NAME.test(name) ? `${name}${space}${redacted(value)}` : match))
     .replace(KNOWN_TOKEN, '[redacted]')
     .replace(OPAQUE_RUN, (run) => (opaque(run) ? '[redacted]' : run));
-  return clean.length > ERROR_TEXT_LIMIT ? `${clean.slice(0, ERROR_TEXT_LIMIT - 1)}…` : clean;
+  return clean.length > limit ? `${clean.slice(0, limit - 1)}…` : clean;
 }
 
 /**
@@ -224,6 +234,11 @@ interface Seen {
 
 const episodeKey = (name: HealthEventName, host: string): string => `${name}.${host}`;
 
+/** Whether a host is in an open silence: its record stopped changing and it has not written since. */
+export async function hostSilent(docs: DocStore, host: string): Promise<boolean> {
+  return (await docs.get<HealthEpisode>(HEALTH_EPISODES_COLLECTION, episodeKey('host-silent', host))) !== undefined;
+}
+
 /**
  * The primary's judgement of the hosts' health records. Every age is measured on the primary's own
  * clock - since it saw a host's record change - so a host whose clock runs off is never taken for
@@ -247,10 +262,13 @@ export class HealthWatch {
   private lastJudged: number | undefined;
   private readonly docs: DocStore;
   private readonly log: Logger | undefined;
+  /** Judges only whether a host went silent: a worker's watch of the primary, which judges its own record's content. */
+  private readonly silenceOnly: boolean;
 
-  constructor(docs: DocStore, log?: Logger) {
+  constructor(docs: DocStore, log?: Logger, options: { silenceOnly?: boolean } = {}) {
     this.docs = docs;
     this.log = log;
+    this.silenceOnly = options.silenceOnly === true;
   }
 
   /** `own` names the caller's host when it just wrote that record itself: it needs no second sight to be judged. */
@@ -304,6 +322,7 @@ export class HealthWatch {
     }
     if (!seen.written) return;
     await this.close(episodes, 'host-silent', host);
+    if (this.silenceOnly) return;
     const { disk, errors } = record;
     const share = 'freeBytes' in disk ? (disk.totalBytes > 0 ? disk.freeBytes / disk.totalBytes : undefined) : undefined;
     const backendFailing = record.writeFailedAt !== undefined && Date.parse(record.at) - Date.parse(record.writeFailedAt) < HOUR_MS;

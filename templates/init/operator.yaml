@@ -6,8 +6,8 @@ __STATE__
 # No primary: on one host the runtime runs everything on the host it runs on. A project that grows
 # to several hosts names them by logical names - each workspace member's host, and primary - and
 # each machine sets its own in OPERATOR_HOST: docs/manifest.md > primary.
-herdr:
-  workspace: __PROJECT__
+__BASE__
+__TERMINAL__
 # The root sessions: a communication session the person talks to, and a monitor for failures and
 # stuck jobs. Both read the project's own instructions.
 root:
@@ -16,9 +16,11 @@ root:
 pools:
   # Slots w1 and w2: worktrees of this checkout the runtime creates when first needed and resets when
   # their task changes. `count` is how many stay; `operator slot add` makes one more for a single task.
+  # Each slot's runs open in a terminal space of its own, named after its worktree folder, beside the
+  # root's space; `herdr: __PROJECT__` puts them all in the project's space instead.
   slot:
     workspaces:
-      w: { count: 2, cwd: '../__DIR__-{name}', herdr: __PROJECT__, worktree: true }
+      w: { count: 2, cwd: '../__DIR__-{name}', herdr: '__DIR__-{name}', worktree: true }
 workflows:
   tasks:
     triggers:
@@ -27,8 +29,9 @@ workflows:
     operations:
       # Finds the work and asks for it; never does it. One pass at a time.
       discover: { kind: script, command: node operator/discover.mjs, timeout: 2m, exclusive: true }
+      # interactive: a Claude session in the slot's tab the person can ask and redirect while it works.
       work:
-        kind: agent
+        kind: interactive
         engine: claude
         pool: slot
         placement: herdr

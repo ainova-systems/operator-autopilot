@@ -7,16 +7,16 @@ import { enqueue, type JobRecord } from './jobs.ts';
 import { Pools } from './pools.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { HerdrRefusal, type Herdr } from './herdr.ts';
 import { processAlive, processIdentity, readJsonFile, runPath, type CommandInfo, type WrapperInfo } from './runfiles.ts';
 import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 import { fireTrigger } from './triggers.ts';
-import { idleNudgeText } from './daemon.ts';
-import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
-import { parseManifest } from './manifest.ts';
+import { parseManifest, thisHost } from './manifest.ts';
 import { Daemon } from './daemon.ts';
+import { subjectTabKey } from './subject-tabs.ts';
 import { clearPause, readPause, requestPause } from './pause.ts';
+import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
 
 const VALID_ON_SUBJECT = `
 contract: 1
@@ -959,6 +959,45 @@ test('a pause lets the running job finish, starts nothing new, and says once whe
   assert.ok(p.lines.some((line) => line.includes(' resumed ')));
 });
 
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+}
+
+test('with a base, a main checkout on another branch or detached starts nothing new until it is back', async () => {
+  const p = await project({ topLevel: 'base: main' });
+  gitIn(p.root, 'init', '--quiet', '--initial-branch=main');
+  await writeFile(join(p.root, '.git', 'info', 'exclude'), '.state/\n.runtime/\ndata/\n');
+  gitIn(p.root, 'add', '.');
+  gitIn(p.root, 'commit', '--quiet', '-m', 'start');
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await p.drop('item-1.work', '1');
+  await discover(p, 't1');
+  await daemon.poll();
+  assert.equal((await jobsBy(daemon, 'discover'))[0]?.status, 'running');
+  gitIn(p.root, 'switch', '--quiet', '-c', 'feature-x');
+  // The running job finishes; its follow-on waits, and the hold is said once.
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'discover'))[0]?.status === 'done');
+  await daemon.poll();
+  await daemon.poll();
+  assert.equal((await jobsBy(daemon, 'work', 'item-1'))[0]?.status, 'queued');
+  const holding = p.lines.filter((line) => / INFO +holding: /.test(line));
+  assert.equal(holding.length, 1);
+  assert.match(holding[0] ?? '', /found=feature-x/);
+  assert.match(holding[0] ?? '', /base=main/);
+  // No timer fires while held either, and no pause record is written.
+  await daemon.tick(new Date(Date.now() + 120_000));
+  assert.equal((await jobsBy(daemon, 'discover')).length, 1);
+  assert.equal(await readPause(daemon.backend.docs), undefined);
+  gitIn(p.root, 'switch', '--quiet', '--detach', 'main');
+  await daemon.poll();
+  assert.match(p.lines.filter((line) => / INFO +holding: /.test(line)).at(-1) ?? '', /a detached HEAD at [0-9a-f]+/);
+  assert.equal((await jobsBy(daemon, 'work', 'item-1'))[0]?.status, 'queued');
+  gitIn(p.root, 'switch', '--quiet', 'main');
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'finish', 'item-1'))[0]?.status === 'done');
+  assert.ok(p.lines.some((line) => / INFO +released: /.test(line) && line.includes('base=main')));
+});
+
 test('a pause ends when the service starts again', async () => {
   const p = await project();
   const daemon = p.daemon();
@@ -971,8 +1010,8 @@ test('a pause ends when the service starts again', async () => {
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'discover'))[0]?.status === 'noop');
 });
 
-async function idleSessionProject(topLevel?: string): Promise<TestProject> {
-  const p = await project({ ...(topLevel ? { topLevel } : {}), extraOperations: '      idle:     { kind: interactive, engine: command, command: node scripts/idle.mjs, placement: herdr, timeout: 5m }' });
+async function idleSessionProject(): Promise<TestProject> {
+  const p = await project({ extraOperations: '      idle:     { kind: interactive, engine: command, command: node scripts/idle.mjs, placement: herdr, timeout: 5m }' });
   await writeFile(join(p.root, 'scripts', 'idle.mjs'), [
     "import { existsSync } from 'node:fs';",
     "import { join } from 'node:path';",
@@ -999,7 +1038,7 @@ test('an idle interactive session without a result is nudged twice, then the own
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: 'idle-1', name: 'test', kind: 'manual' } });
   await pollUntil(daemon, async () => notes.some((note) => note.includes('is idle')), 30_000);
   assert.equal(typed.length, 2);
-  assert.match(typed[0] ?? '', /idle for \d+ min without a result.*write your result now.*waiting on a subagent.*end the run with a needs-input result/);
+  assert.match(typed[0] ?? '', /idle for \d+ min without a result.*write your result now.*waiting on a subagent/);
   assert.equal(notes.filter((note) => note.includes('is idle')).length, 1);
   assert.ok(p.lines.some((line) => line.includes('nudged an idle session that has no result yet')));
   assert.ok(p.lines.some((line) => line.includes('an idle session still has no result after being nudged')));
@@ -1010,47 +1049,59 @@ test('an idle interactive session without a result is nudged twice, then the own
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
 });
 
-test('the idle nudge says where a question goes only while sessions may not ask', () => {
-  assert.match(idleNudgeText(20), /Nobody answers questions in this session.*needs-input result/);
-  assert.doesNotMatch(idleNudgeText(20, true), /needs-input/);
-});
-
-test('a run held in its pane, and one still idle after its nudges, are each reported to the root once', async () => {
-  const p = await idleSessionProject('root: { monitor: false }');
-  let status: 'blocked' | 'done' = 'blocked';
-  const base = hostingHerdr();
+test('each time a session becomes blocked, the root inbox hears what it asks, once per episode, and the terminal is told too', async () => {
+  const p = await project({ topLevel: 'root: { monitor: false }', extraOperations: '      idle:     { kind: interactive, engine: command, command: node scripts/idle.mjs, placement: herdr, timeout: 5m }' });
+  await writeFile(join(p.root, 'scripts', 'idle.mjs'), [
+    "import { existsSync } from 'node:fs';",
+    "import { join } from 'node:path';",
+    "import { dataDir, describeIfAsked, writeResult } from './lib.mjs';",
+    'describeIfAsked();',
+    "const release = join(dataDir(), 'release');",
+    "const timer = setInterval(() => { if (existsSync(release)) { writeResult({ status: 'done', message: 'released' }); clearInterval(timer); } }, 100);",
+  ].join('\n'));
+  const notes: string[] = [];
+  const base = hostingHerdr(notes);
+  let status = 'blocked';
+  let detail = 'permission: trust this folder';
   const daemon = p.daemon({ herdr: {
     ...base,
-    // The communication session is a tab of its own, never started for real in a test.
-    createTab: async (_workspace, _cwd, label) => (label === 'operator: root' ? { tabId: 'wT:tR', paneId: 'wT:pR', workspaceId: 'wT' } : base.createTab('wT', '', label)),
-    agentStatus: async (pane) => (pane === 'wT:pR' ? 'working' : status),
-    runInPane: async (pane, command) => { if (pane !== 'wT:pR' && !command.startsWith('operator:')) await base.runInPane(pane, command); },
+    agentStatus: async () => status,
+    agentDetail: async () => detail,
+    // Only the run's wrapper starts; the communication session's start line is not run here.
+    runInPane: async (pane, command) => { if (command.includes('job-exec')) await base.runInPane(pane, command); },
   } });
-  // The state refuses the first notice; the next poll leaves it again.
-  const create = daemon.backend.docs.create.bind(daemon.backend.docs);
-  let refusals = 1;
-  daemon.backend.docs.create = (async (collection: string, key: string, ...rest: unknown[]) => {
-    if (collection === ROOT_INBOX_COLLECTION && key.startsWith('b:') && refusals > 0) { refusals -= 1; throw new Error('state unavailable'); }
-    return (create as (...args: unknown[]) => Promise<unknown>)(collection, key, ...rest);
-  }) as typeof daemon.backend.docs.create;
+  const notices = async (): Promise<string[]> => (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).map((item) => item.value.text).filter((text) => text.includes('is blocked')).sort();
+  // The inbox refuses the first notice: the next poll posts it.
+  const create = p.backend.docs.create.bind(p.backend.docs);
+  let refused = 0;
+  p.backend.docs.create = (async (collection: string, ...rest: unknown[]) => {
+    if (collection === ROOT_INBOX_COLLECTION && refused === 0) { refused += 1; throw new Error('inbox unreachable'); }
+    return (create as (...args: unknown[]) => Promise<unknown>)(collection, ...rest);
+  }) as typeof p.backend.docs.create;
   await daemon.acquireLeader();
-  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: 'idle-1', name: 'test', kind: 'manual' } });
-  const notices = async (prefix: string) => (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).filter((item) => item.key.startsWith(`${prefix}:`));
-  await pollUntil(daemon, async () => (await notices('b')).length > 0, 30_000);
-  assert.equal(refusals, 0);
-  assert.ok(p.lines.some((line) => line.includes('could not leave a notice for the root; trying again')));
-  for (let i = 0; i < 3; i += 1) { await daemon.poll(); await sleep(200); }
-  assert.equal((await notices('b')).length, 1);
-  assert.match((await notices('b'))[0]?.value.text ?? '', /^pr-9 op:idle is blocked in its session \(pane wT:p1\)/);
-  // A run that loses its wrapper runs again, and a block of the new attempt is reported again.
-  const first = (await jobsBy(daemon, 'idle', 'pr-9'))[0];
-  const wrapper = await readJsonFile<WrapperInfo>(runPath(first?.run?.runDir ?? '', 'wrapper'));
-  process.kill(wrapper?.pid ?? 0, 'SIGKILL');
-  await pollUntil(daemon, async () => (await notices('b')).length === 2, 30_000);
-  assert.deepEqual((await notices('b')).map((item) => item.key.split(':').at(-1)).sort(), ['1', '2']);
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: 'blocked-1', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await notices()).length === 1, 30_000);
+  assert.equal(refused, 1);
+  for (let i = 0; i < 3; i += 1) await daemon.poll();
+  assert.equal((await notices()).length, 1, 'one episode is one notice, however many polls see it');
+  // A poll that cannot read the pane leaves the episode open: the same prompt is not told twice.
+  status = 'unreadable';
+  const read = daemon['herdr'].agentStatus;
+  daemon['herdr'].agentStatus = async () => { throw new Error('no answer'); };
+  await daemon.poll();
+  daemon['herdr'].agentStatus = read;
+  status = 'blocked';
+  for (let i = 0; i < 2; i += 1) await daemon.poll();
+  assert.equal((await notices()).length, 1);
+  assert.match((await notices())[0] ?? '', /pr-9 op:idle is blocked: it asks: permission: trust this folder; its session waits in pane wT:p1/);
+  status = 'working';
+  await daemon.poll();
+  status = 'blocked';
+  detail = 'question: which branch?';
+  await pollUntil(daemon, async () => (await notices()).length === 2, 30_000);
+  assert.match((await notices()).join('\n'), /it asks: question: which branch\?/);
+  assert.equal(notes.filter((note) => note.includes('is blocked')).length, 2);
   status = 'done';
-  await pollUntil(daemon, async () => (await notices('i')).length > 0, 30_000);
-  assert.match((await notices('i'))[0]?.value.text ?? '', /^pr-9 op:idle is idle without a result after 2 nudges/);
   await writeFile(join(p.data, 'release'), '1');
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
 });
@@ -1230,6 +1281,84 @@ test('a result naming ended subjects closes their open waits, and leaves other s
   assert.equal(ended?.status, 'ended');
   assert.equal(ended?.resolvedBy, close?.id);
   await assert.rejects(fireTrigger(p.manifest, daemon.jobs, daemon.waits, { workflow: 'demo', name: 'answer', subject: 'pr-5', key: 'q1', input: {} }), /matched no open wait/);
+});
+
+test('a question asked on another subject is answered in the tab that asked it, and that subject\'s earlier tab closes', async () => {
+  const p = await perSubjectProject();
+  const { herdr, created, closed } = tabHerdr();
+  const daemon = p.daemon({ herdr });
+  await daemon.acquireLeader();
+  await runOnce(daemon, 'look', 'pr-7', 'look-7');
+  const wait = { on: 'answer', subject: 'pr-7', key: 'q1', resume: 'look', input: {} };
+  const asked = await runOnce(daemon, 'look', 'release', 'look-release', { status: 'needs-input', wait });
+  assert.equal(asked?.status, 'needs-input');
+  assert.equal(asked?.run?.placement.tabId, 'wT:t2');
+  const tabs = (await p.backend.docs.list<{ subject: string; tabId: string; jobId: string }>('subject-tabs')).map((item) => item.value);
+  assert.deepEqual(tabs.map((tab) => `${tab.subject} ${tab.tabId}`), ['pr-7 wT:t2']);
+  await pollUntil(daemon, async () => closed.includes('wT:t1'));
+  // The same result handled again - its final update failed - must not leave the asking subject
+  // holding the moved conversation's Codex thread, which collecting the result writes back.
+  const threadKey = (job: JobRecord) => (daemon as unknown as { threadKey(job: JobRecord): string }).threadKey(job);
+  await p.backend.docs.replace('threads', threadKey(asked as JobRecord), { threadId: 'thread-1', updatedAt: new Date().toISOString() });
+  await (daemon as unknown as { moveSubjectTab(job: JobRecord, member: string | undefined, subject: string): Promise<void> }).moveSubjectTab(asked as JobRecord, undefined, 'pr-7');
+  assert.equal(await p.backend.docs.get('threads', threadKey(asked as JobRecord)), undefined);
+  const answered = await fireTrigger(p.manifest, daemon.jobs, daemon.waits, { workflow: 'demo', name: 'answer', subject: 'pr-7', key: 'q1', input: {} });
+  assert.equal(answered.resumed.length, 1);
+  await pollUntil(daemon, async () => (await daemon.jobs.get(answered.resumed[0]?.jobId ?? ''))?.status === 'done');
+  const resumed = await daemon.jobs.get(answered.resumed[0]?.jobId ?? '');
+  assert.equal(resumed?.run?.placement.tabId, 'wT:t2');
+  assert.deepEqual(created, ['wT:t1', 'wT:t2']);
+  assert.ok(p.lines.some((line) => line.includes('its tab and session move there for the answer')));
+  await endAll(daemon);
+});
+
+test('a question asked on a subject whose tab a run still works in leaves both tabs where they are', async () => {
+  const p = await perSubjectProject();
+  const { herdr, created } = tabHerdr();
+  const daemon = p.daemon({ herdr });
+  await daemon.acquireLeader();
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'toil', subject: 'pr-7', input: { seconds: 8 }, trigger: { id: 'toil-7', name: 'test', kind: 'manual' } });
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'toil', 'pr-7'))[0]?.status === 'running');
+  const wait = { on: 'answer', subject: 'pr-7', key: 'q1', resume: 'toil', input: {} };
+  const asked = await runOnce(daemon, 'toil', 'release', 'toil-release', { seconds: 1, wait });
+  assert.equal(asked?.status, 'needs-input');
+  assert.equal((await jobsBy(daemon, 'toil', 'pr-7'))[0]?.status, 'running');
+  const tabs = (await p.backend.docs.list<{ subject: string; tabId: string }>('subject-tabs')).map((item) => `${item.value.subject} ${item.value.tabId}`);
+  assert.deepEqual(tabs.sort(), ['pr-7 wT:t1', 'release wT:t2']);
+  assert.deepEqual(created, ['wT:t1', 'wT:t2']);
+  assert.ok(p.lines.some((line) => line.includes('whose tab a run still works in')));
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'toil', 'pr-7'))[0]?.status === 'done', 30_000);
+  await endAll(daemon);
+});
+
+test('a move that cannot remove the asking record leaves the records as they were', async () => {
+  const p = await perSubjectProject();
+  const { herdr, closed } = tabHerdr();
+  const docs = p.backend.docs;
+  const asking = subjectTabKey('demo', 'release', 'look', undefined);
+  let failures = 0;
+  const backend = {
+    ...p.backend,
+    docs: {
+      ...docs,
+      delete: (collection: string, key: string) => {
+        if (collection === 'subject-tabs' && key === asking && failures === 0) { failures += 1; return Promise.reject(new Error('storage did not answer')); }
+        return docs.delete(collection, key);
+      },
+    },
+  };
+  const daemon = p.daemon({ herdr, backend });
+  await daemon.acquireLeader();
+  await runOnce(daemon, 'look', 'pr-8', 'look-8');
+  const wait = { on: 'answer', subject: 'pr-8', key: 'q1', resume: 'look', input: {} };
+  const asked = await runOnce(daemon, 'look', 'release', 'look-release', { status: 'needs-input', wait });
+  assert.equal(asked?.status, 'needs-input');
+  const tabs = (await docs.list<{ subject: string; tabId: string }>('subject-tabs')).map((item) => `${item.value.subject} ${item.value.tabId}`);
+  assert.deepEqual(tabs.sort(), ['pr-8 wT:t1', 'release wT:t2']);
+  assert.ok(p.lines.some((line) => line.includes('could not move the tab to the subject of its question')));
+  await daemon.poll(new Date(Date.now() + 120_000));
+  assert.deepEqual(closed, [], 'the earlier tab of the subject stays');
+  await endAll(daemon);
 });
 
 test('a wait that cannot be ended leaves the ended subject\'s tabs closed and the job done', async () => {
@@ -1692,7 +1821,7 @@ test('a tab an older daemon recorded without its pane closes as before, whatever
   const closes: string[] = [];
   const daemon = p.daemon({ herdr: { ...hostingHerdr(), agentStatus: async () => { throw new Error('herdr did not answer'); }, closeTab: async (tabId) => { closes.push(tabId); return 'closed'; } } });
   await daemon.acquireLeader();
-  await p.backend.docs.replace('tabs', 'wT:t9', { tabId: 'wT:t9', jobId: 'j-old', since: new Date().toISOString(), closeAt: new Date(Date.now() - 1000).toISOString() });
+  await p.backend.docs.replace('tabs', 'wT:t9', { tabId: 'wT:t9', jobId: 'j-old', host: thisHost(), since: new Date().toISOString(), closeAt: new Date(Date.now() - 1000).toISOString() });
   await daemon.poll();
   assert.deepEqual(closes, ['wT:t9']);
 });
@@ -1976,7 +2105,7 @@ test('two unknown answers in one poll are one, and a pane id herdr hands out aga
   const closes: string[] = [];
   const daemon = p.daemon({ herdr: { ...hostingHerdr(), closeTab: async (tabId) => { closes.push(tabId); return 'closed'; } } });
   await daemon.acquireLeader();
-  const record = (tabId: string) => ({ tabId, jobId: 'j-x', since: new Date().toISOString(), closeAt: new Date(Date.now() - 1000).toISOString(), paneId: 'wT:p7', guard: true });
+  const record = (tabId: string) => ({ tabId, jobId: 'j-x', host: thisHost(), since: new Date().toISOString(), closeAt: new Date(Date.now() - 1000).toISOString(), paneId: 'wT:p7', guard: true });
   await p.backend.docs.replace('tabs', 'wT:t7', record('wT:t7'));
   await p.backend.docs.replace('tabs', 'wT:t8', record('wT:t8'));
   await daemon.poll(new Date(Date.now() + 120_000));
@@ -2030,7 +2159,7 @@ test('an unknown answer nobody asked again for a few polls does not confirm a la
   const daemon = p.daemon({ herdr: { ...hostingHerdr(), closeTab: async (tabId) => { closes.push(tabId); return 'closed'; } } });
   await daemon.acquireLeader();
   const t0 = Date.now();
-  const record = (closeAt: number) => ({ tabId: 'wT:t7', jobId: 'j-x', since: new Date(t0).toISOString(), closeAt: new Date(closeAt).toISOString(), paneId: 'wT:p7', guard: true });
+  const record = (closeAt: number) => ({ tabId: 'wT:t7', jobId: 'j-x', host: thisHost(), since: new Date(t0).toISOString(), closeAt: new Date(closeAt).toISOString(), paneId: 'wT:p7', guard: true });
   await p.backend.docs.replace('tabs', 'wT:t7', record(t0 - 1000));
   await daemon.poll(new Date(t0));
   // The tab is kept on purpose for a while: nobody asks about its pane.

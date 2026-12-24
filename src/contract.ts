@@ -48,6 +48,18 @@ export interface OperationResult {
   failure?: { reason: string; retryable: boolean };
   /** Subjects whose work is over: their per-subject tabs close and their agent sessions are forgotten. */
   endSubjects?: string[];
+  /** In a `hold: subject` pool: the subject that takes over the slot this run held, e.g. new work an intake run created. */
+  slotSubject?: string;
+  /**
+   * The result's `tasks` and `tasksComplete` as written, when it carries either. tasks.ts judges them
+   * after the run is collected: a list it refuses is recorded as a refusal and never fails the run.
+   */
+  tasks?: { list: unknown; complete: unknown };
+  /**
+   * The result's `notes` as written, when it carries them. notes.ts judges them after the run is
+   * collected: a note it refuses is dropped with its reason on the job and never fails the run.
+   */
+  notes?: unknown;
 }
 
 export interface OperationInput {
@@ -60,10 +72,15 @@ export interface OperationInput {
   dryRun: boolean;
   /** The workspace member the run holds or reads; follow-ons in its pool stay there unless they name another. */
   member?: string;
+  /** With a `hold: subject` pool in the manifest: the project's subject holds when the run was placed, bounded. */
+  slotHolds?: { pool: string; member: string; subject: string; since: string }[];
+  /** A person's notes about the subject, oldest first, at most 100 (notes.ts, docs/notes.md). */
+  notes?: { id: string; text: string; createdAt: string }[];
   agent?: { engine: string; skill?: string; agent?: string; outputPath?: string };
 }
 
-export type TriggerKind = 'timer' | 'cli' | 'next' | 'resume' | 'manual' | 'event';
+/** `note`: started by a note on a subject that waits (`workflows.<name>.notes.start`). */
+export type TriggerKind = 'timer' | 'cli' | 'next' | 'resume' | 'manual' | 'event' | 'note';
 
 /** Workspace member names follow the manifest's name rule. */
 export function isMemberName(value: unknown): value is string {
@@ -162,6 +179,9 @@ export function parseResult(raw: unknown, defaultSubject: string): ParseOutcome<
     else if (raw['endSubjects'].length > 0) endSubjects = [...new Set(raw['endSubjects'] as string[])];
   }
 
+  const slotSubject = raw['slotSubject'];
+  if (slotSubject !== undefined && (typeof slotSubject !== 'string' || slotSubject === '')) errors.push('slotSubject: expected a non-empty subject');
+
   let failure: OperationResult['failure'];
   if (status === 'failed') {
     const rawFailure = raw['failure'];
@@ -171,6 +191,12 @@ export function parseResult(raw: unknown, defaultSubject: string): ParseOutcome<
       failure = { reason: rawFailure['reason'], retryable: rawFailure['retryable'] === true };
     }
   }
+
+  // The task list is carried as written: its rules are tasks.ts's, and breaking them refuses the list, not the result.
+  // A file the runtime already applied carries `tasksApplied` in place of its list: collected again
+  // after a crash, it publishes nothing, which is neither a refusal nor a failure.
+  const applied = raw['tasksApplied'] !== undefined && raw['tasks'] === undefined;
+  const tasks = !applied && (raw['tasks'] !== undefined || raw['tasksComplete'] !== undefined) ? { list: raw['tasks'], complete: raw['tasksComplete'] } : undefined;
 
   if (errors.length > 0) return { ok: false, errors };
   return {
@@ -184,6 +210,9 @@ export function parseResult(raw: unknown, defaultSubject: string): ParseOutcome<
       ...(wait ? { wait } : {}),
       ...(failure ? { failure } : {}),
       ...(endSubjects ? { endSubjects } : {}),
+      ...(typeof slotSubject === 'string' ? { slotSubject } : {}),
+      ...(tasks ? { tasks } : {}),
+      ...(raw['notes'] !== undefined ? { notes: raw['notes'] } : {}),
     },
   };
 }

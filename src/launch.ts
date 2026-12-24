@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { CONTRACT_VERSION, type OperationInput } from './contract.ts';
 import { readCodexAgent } from './codex-agent.ts';
 import { buildCommand, type EngineCommand } from './engines.ts';
-import { shellQuote, type Herdr, type HerdrTab } from './herdr.ts';
+import { shellQuote, type Herdr, type HerdrTab, type TerminalTags } from './herdr.ts';
 import type { JobRecord } from './jobs.ts';
 import type { Manifest, OperationSpec } from './manifest.ts';
 import { runPath, writeJsonAtomic, type LaunchSpec } from './runfiles.ts';
@@ -37,7 +37,7 @@ export const ATTENDED_CLOSE_GRACE_MS = 5_000;
  * Writes the run directory: the contract input file and the wrapper's launch spec. `attended` is
  * an interactive operation that got its terminal; one that did not runs as an agent.
  */
-export async function prepareRun(manifest: Manifest, job: JobRecord, op: OperationSpec, options: { cwd: string; threadId?: string; dryRun: boolean; attended?: boolean; member?: string; session?: { id: string; resume: boolean }; retain?: boolean; host?: string }): Promise<PreparedRun> {
+export async function prepareRun(manifest: Manifest, job: JobRecord, op: OperationSpec, options: { cwd: string; threadId?: string; dryRun: boolean; attended?: boolean; member?: string; session?: { id: string; resume: boolean }; retain?: boolean; host?: string; slotHolds?: OperationInput['slotHolds']; notes?: OperationInput['notes'] }): Promise<PreparedRun> {
   const runDir = runDirFor(manifest, job);
   await rm(runDir, { recursive: true, force: true });
   await mkdir(runDir, { recursive: true });
@@ -60,7 +60,6 @@ export async function prepareRun(manifest: Manifest, job: JobRecord, op: Operati
     ...(options.threadId ? { threadId: options.threadId } : {}),
     ...(codexAgent ? { codexAgent } : {}),
     ...(options.attended ? { attended: true } : {}),
-    ...(manifest.runtime.sessionQuestions ? { sessionQuestions: true } : {}),
     ...(options.session ? { session: options.session } : {}),
     ...(jsonSchema !== undefined ? { jsonSchema } : {}),
     ...(claudeAgentPrompt ? { claudeAgentPrompt } : {}),
@@ -74,6 +73,8 @@ export async function prepareRun(manifest: Manifest, job: JobRecord, op: Operati
     resultPath,
     dryRun: options.dryRun,
     ...(options.member ? { member: options.member } : {}),
+    ...(options.slotHolds ? { slotHolds: options.slotHolds } : {}),
+    ...(options.notes && options.notes.length > 0 ? { notes: options.notes } : {}),
     ...(op.kind !== 'script' ? { agent: { engine: op.engine, ...(op.skill ? { skill: op.skill } : {}), ...(op.agent ? { agent: op.agent } : {}), ...(command.outputPath ? { outputPath: command.outputPath } : {}) } } : {}),
   };
   const launch: LaunchSpec = {
@@ -120,11 +121,11 @@ export async function startHeadless(runDir: string): Promise<number> {
 }
 
 /** Opens a tab of its own in the target herdr workspace; the wrapper starts there separately. */
-export async function openHerdrTab(herdr: Herdr, workspace: string, cwd: string, title: string): Promise<HerdrTab | { degraded: string }> {
+export async function openHerdrTab(herdr: Herdr, workspace: string, cwd: string, title: string, tags?: TerminalTags): Promise<HerdrTab | { degraded: string }> {
   if (!(await herdr.available())) return { degraded: 'herdr is not reachable' };
   const workspaceId = await herdr.findWorkspace(workspace);
   if (!workspaceId) return { degraded: `herdr workspace ${workspace} not found` };
-  return herdr.createTab(workspaceId, cwd, title);
+  return herdr.createTab(workspaceId, cwd, title, tags);
 }
 
 export async function startInHerdr(herdr: Herdr, paneId: string, runDir: string): Promise<void> {
