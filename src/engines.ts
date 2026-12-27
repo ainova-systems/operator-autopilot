@@ -35,6 +35,8 @@ export interface CommandContext {
   codexAgent?: CodexAgent;
   /** An interactive run that got its terminal: claude starts a session instead of `-p`. */
   attended?: boolean;
+  /** `runtime.sessionQuestions`: an attended session may ask the person and wait in its terminal. */
+  sessionQuestions?: boolean;
   /** A claude session this run starts under a known id, or resumes when `resume` is set. */
   session?: { id: string; resume: boolean };
   /** The schema's JSON text, which a structured-output claude run passes to `--json-schema`. */
@@ -47,6 +49,13 @@ export interface CommandContext {
    */
   claudeAgentPrompt?: string;
 }
+
+/**
+ * Denies the Claude tools that stop a session until the person answers in its terminal: the question
+ * dialog, and plan mode, whose exit asks for approval. One `=` argument, so the list cannot swallow
+ * the argument after it.
+ */
+export const NO_SESSION_QUESTIONS = '--disallowedTools=AskUserQuestion,EnterPlanMode,ExitPlanMode';
 
 export const DEFAULT_CLAUDE_PROMPT = 'Run the {skill} skill for subject {subject}. The operation input file is {input}. Write the operation result (contract 1) to {result}.';
 export const DEFAULT_CODEX_PROMPT = 'Act as the {agent} agent defined in {agentFile} for subject {subject}. The operation input file is {input}. Answer only with the requested output.';
@@ -77,8 +86,10 @@ export function buildCommand(op: OperationSpec, context: CommandContext): Engine
       const structured = op.structuredOutput ? ['--json-schema', context.jsonSchema ?? '', ...(context.claudeAgentPrompt ? ['--append-system-prompt', context.claudeAgentPrompt] : [])] : [];
       // A session takes the prompt as its first message and stays open; -p answers once and exits.
       // A per-subject tab names its session, so the next run of the operation continues it.
+      // Unless the manifest lets it ask in its terminal, an attended session asks through its result.
+      const noQuestions = context.attended && !context.sessionQuestions ? [NO_SESSION_QUESTIONS] : [];
       const outputArgs = context.attended || op.args.some((arg) => arg === '--output-format' || arg.startsWith('--output-format=')) ? [] : ['--output-format', 'stream-json', '--verbose'];
-      const argv = (session: string[]): string[] => ['claude', ...(context.attended ? [] : ['-p']), prompt, ...session, ...(op.model ? ['--model', op.model] : []), ...structured, ...op.args, ...outputArgs];
+      const argv = (session: string[]): string[] => ['claude', ...(context.attended ? [] : ['-p']), prompt, ...session, ...(op.model ? ['--model', op.model] : []), ...structured, ...noQuestions, ...op.args, ...outputArgs];
       const output = outputPath ? { outputPath } : {};
       // A structured-output run answers once, so it never starts or resumes a session.
       if (!context.session || op.structuredOutput) return { argv: argv([]), ...output };
