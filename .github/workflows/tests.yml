@@ -37,6 +37,34 @@ jobs:
       - name: Pack and run the installed CLI
         run: npm run test:pack
 
+  # The runtime also runs on macOS hosts: the whole suite and the installed package run there too.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Tests
+        run: npm test
+        env:
+          # The service tests also install a real LaunchAgent here, and remove it.
+          OPERATOR_LAUNCHD_TEST: '1'
+
+      - name: Pack and run the installed CLI
+        run: npm run test:pack
+
   # Herdr Desktop workstations are often Windows: the extension installer, its buttons placement
   # and the installed package also run there.
   windows:

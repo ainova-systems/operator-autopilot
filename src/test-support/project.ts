@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -46,7 +46,9 @@ export interface TestProject {
  * `topLevel` to the manifest's top level.
  */
 export async function createTestProject(options: { extraOperations?: string; pools?: string; topLevel?: string } = {}): Promise<TestProject> {
-  const root = await mkdtemp(join(tmpdir(), 'operator-test-'));
+  // The real path: on macOS the temporary folder is reached through a symlink (/var -> /private/var),
+  // and processes report their working directory by its real path.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'operator-test-')));
   await cp(FIXTURE, root, { recursive: true, filter: (source) => !source.includes(`${join('demo', 'data')}`) || source.endsWith('data') });
   const data = join(root, 'data');
   await mkdir(join(data, 'inbox'), { recursive: true });

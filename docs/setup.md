@@ -36,8 +36,8 @@ given `--allow-root`, and `operator service install` refuses root.
 
 - **Outcomes, not steps.** Each prompt states the state to reach, the limits and how to show it is
   reached. The agent works out the commands for the host and repository it finds - the OS, the
-  service manager (`operator service` installs a systemd user service; elsewhere `operator run` runs
-  under the host's own service manager), the code host and the tools already there.
+  service manager (`operator service` installs a systemd user service on Linux and a LaunchAgent on
+  macOS; elsewhere `operator run` runs under the host's own service manager), the code host and the tools already there.
 - **One question at a time, with a recommendation.** Every choice a workflow makes - phases, judges,
   QA admission, merge gates - is the owner's. The prompts research first, then ask; nothing is
   decided silently, and the pattern docs supply the options and the reasoning behind each.

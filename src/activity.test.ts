@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -10,7 +10,8 @@ import { listHerdrPanes, type HerdrPane } from './herdr.ts';
 import { CLI_ENTRY } from './launch.ts';
 
 function fixture(): { root: string; work: string; projects: string; env: Record<string, string>; done: () => void } {
-  const root = mkdtempSync(join(tmpdir(), 'operator-activity-'));
+  // The real path: on macOS the temporary folder is reached through a symlink (/var -> /private/var).
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'operator-activity-')));
   const work = join(root, 'work', 'member-1');
   mkdirSync(work, { recursive: true });
   const config = join(root, 'claude');

@@ -215,7 +215,9 @@ test('after a restart the superseded attempt is stopped and the current one keep
 
 test('a process counts as the recorded one only while boot and start ticks match', async () => {
   const self = processIdentity(process.pid);
-  if (!self) return; // no /proc here: nothing is ever signalled from a record
+  // Linux reads /proc and macOS asks sysctl and ps; elsewhere nothing is ever signalled from a record.
+  if (process.platform === 'linux' || process.platform === 'darwin') assert.ok(self, 'this system can tell a process from a reused pid');
+  if (!self) return;
   assert.equal(await sameProcess(process.pid, self), true);
   assert.equal(await sameProcess(process.pid, { ...self, ticks: self.ticks + 1 }), false, 'a reused pid starts at another tick');
   assert.equal(await sameProcess(process.pid, { ...self, boot: 'another-boot' }), false);
