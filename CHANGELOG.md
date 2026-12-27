@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - `events: session` on a manual slot types new events of the branch checked out there - which any operation returns as `events`, each with a link - as one line into the agent session a person has open in it, once per event; with no session open nothing happens ([docs/events.md](docs/events.md)).
+- `operator service install`, `status` and `uninstall` work on macOS too: the same command installs the LaunchAgent `operator.<project>`, which reads the same `~/.config/operator/<project>.env` and writes its output to `~/Library/Logs/operator/<project>.log`; the README shows the same setup by hand.
+- On macOS the daemon tells a run's own process from a reused process id, so a run another daemon took over, or one superseded across a restart, is stopped there as on Linux. CI runs the whole suite and the packed install on macOS.
 - An interactive Claude run no longer waits in its own tab for an answer: it starts without the question dialog and plan mode and asks through a `needs-input` result, which the idle nudge now says too; `runtime.sessionQuestions: true` keeps the earlier behaviour, which an operation started in plan mode needs (`operator validate` warns about one).
 - The root's communication session reports each notice in a line or two without waiting on the person, goes through questions when they ask, and answers them where the project's instructions say.
 - The README opens with what Operator does for a developer: one task from queue to merge on an animated task board, what the runtime and a workflow each handle, and how to install on hosts and on Herdr Desktop.

@@ -1,6 +1,6 @@
 import { after, test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeSessionExists } from './claude-session.ts';
@@ -28,7 +28,8 @@ test('a claude session exists when its transcript does, under the project dir cl
 
 test('a symlinked cwd is read under its real path, and a relative CLAUDE_CONFIG_DIR cannot be told', async () => {
   const config = await mkdtemp(join(tmpdir(), 'operator-claude-'));
-  const real = await mkdtemp(join(tmpdir(), 'operator-real-'));
+  // The real path: on macOS the temporary folder is itself reached through a symlink (/var -> /private/var).
+  const real = await realpath(await mkdtemp(join(tmpdir(), 'operator-real-')));
   const link = `${real}-link`;
   dirs.push(config, real, link);
   await symlink(real, link);

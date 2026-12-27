@@ -410,7 +410,7 @@ export function statusText(status: StatusSnapshot): string {
 }
 
 /**
- * The projects with an operator@<project> service on this machine for this user: one per
+ * The projects with an Operator service on this machine for this user: one per
  * ~/.config/operator/<project>.env, with the manifest its OPERATOR_MANIFEST line names. Nothing else
  * in the file is taken, so a secret one still holds never reaches the answer.
  */
