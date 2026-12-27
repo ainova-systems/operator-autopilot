@@ -363,6 +363,7 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
     async available(): Promise<boolean> {
       try { await exec(['ls']); return true; } catch { return false; }
     },
+    listPanes: () => listHcPanes(exec, { complete: true }),
     // A workspace is a label on the terminals the runtime starts, so every name exists.
     async findWorkspace(labelOrId: string): Promise<string | undefined> {
       return labelOrId;
@@ -423,8 +424,12 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
   };
 }
 
-/** Every live terminal Core shows on this host, in herdr's pane shape, or undefined when hc does not answer. */
-export async function listHcPanes(exec: HcExec = defaultHcExec): Promise<HerdrPane[] | undefined> {
+/**
+ * Every live terminal Core shows on this host, in herdr's pane shape, or undefined when hc does not
+ * answer. With `complete`, one terminal hc gives no answer about makes the whole list no answer, for a
+ * caller to whom a missing terminal means a closed one.
+ */
+export async function listHcPanes(exec: HcExec = defaultHcExec, options: { complete?: boolean } = {}): Promise<HerdrPane[] | undefined> {
   let listed: unknown;
   try { listed = parse(await exec(['ls']), 'ls')['terminals']; } catch { return undefined; }
   if (!Array.isArray(listed)) throw new OperatorError('HERDR_PROTOCOL', 'hc ls answered without a list of terminals');
@@ -433,7 +438,10 @@ export async function listHcPanes(exec: HcExec = defaultHcExec): Promise<HerdrPa
     if (typeof entry.address !== 'string' || entry.state === 'finished') continue;
     let terminal: HcTerminal;
     // A terminal that ended between the list and this read is simply no longer there.
-    try { terminal = parse(await exec(['get', entry.address]), 'get') as unknown as HcTerminal; } catch { continue; }
+    try { terminal = parse(await exec(['get', entry.address]), 'get') as unknown as HcTerminal; } catch (error) {
+      if (options.complete && !(error instanceof HerdrRefusal && (error.reason === 'pane_not_found' || error.reason === 'finished'))) return undefined;
+      continue;
+    }
     const fields: Record<string, string | undefined> = {
       tabId: terminal.address,
       workspaceId: terminal.labels?.[HC_LABELS.workspace],

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `events: session` on a manual slot types new events of the branch checked out there - which any operation returns as `events`, each with a link - as one line into the agent session a person has open in it, once per event; with no session open nothing happens ([docs/events.md](docs/events.md)).
 - The README opens with what Operator does for a developer: one task from queue to merge on an animated task board, what the runtime and a workflow each handle, and how to install on hosts and on Herdr Desktop.
 
 ## [0.27.0] - 2026-12-24

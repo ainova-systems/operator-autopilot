@@ -60,6 +60,11 @@ export interface OperationResult {
    * collected: a note it refuses is dropped with its reason on the job and never fails the run.
    */
   notes?: unknown;
+  /**
+   * The result's `events` as written, when it carries them. session-events.ts judges them after the run
+   * is collected: an event it refuses is dropped with its reason on the job and never fails the run.
+   */
+  events?: unknown;
 }
 
 export interface OperationInput {
@@ -213,6 +218,7 @@ export function parseResult(raw: unknown, defaultSubject: string): ParseOutcome<
       ...(typeof slotSubject === 'string' ? { slotSubject } : {}),
       ...(tasks ? { tasks } : {}),
       ...(raw['notes'] !== undefined ? { notes: raw['notes'] } : {}),
+      ...(raw['events'] !== undefined ? { events: raw['events'] } : {}),
     },
   };
 }

@@ -23,7 +23,8 @@ export interface LimitPool { kind: 'limit'; name: string; limit: number; slotTtl
 export interface WorktreeSpec { clean: string[] }
 /** `host`: the one host whose daemon runs this member; a member without one is every host's. */
 /** `manual`: taken only by a job that names it, never handed out as a free member. */
-export interface WorkspaceMember { name: string; cwd: string; herdr: string; host?: string; worktree?: WorktreeSpec; manual?: true }
+/** `events`: new events of the branch checked out there are typed into the person's agent session (session-events.ts). */
+export interface WorkspaceMember { name: string; cwd: string; herdr: string; host?: string; worktree?: WorktreeSpec; manual?: true; events?: 'session' }
 /**
  * A `count` group whose members are managed worktrees: the template an on-demand slot is made from.
  * `cwd` and `herdr` keep their `{name}` placeholder.
@@ -313,9 +314,12 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
       if (!NAME.test(member)) { reader.problem(memberPath, 'workspace names are lower-case letters, digits and dashes'); continue; }
       const memberSpec = isObject(spec) ? spec : {};
       if (spec !== null && spec !== undefined && !isObject(spec)) reader.problem(memberPath, 'expected a mapping with cwd and herdr');
-      reader.unknownKeys(memberSpec, ['cwd', 'herdr', 'host', 'count', 'worktree', 'clean', 'manual'], memberPath);
+      reader.unknownKeys(memberSpec, ['cwd', 'herdr', 'host', 'count', 'worktree', 'clean', 'manual', 'events'], memberPath);
       if (memberSpec['manual'] !== undefined && typeof memberSpec['manual'] !== 'boolean') reader.problem(`${memberPath}.manual`, 'expected true or false');
       const manual = memberSpec['manual'] === true;
+      if (memberSpec['events'] !== undefined && memberSpec['events'] !== 'session') reader.problem(`${memberPath}.events`, 'expected session');
+      else if (memberSpec['events'] === 'session' && !manual) reader.problem(`${memberPath}.events`, 'events: session needs manual: true, a slot a person works in by hand');
+      const events = memberSpec['events'] === 'session';
       const cwd = reader.string(memberSpec, 'cwd', memberPath);
       const herdr = reader.string(memberSpec, 'herdr', memberPath);
       const host = reader.string(memberSpec, 'host', memberPath, { pattern: NAME });
@@ -330,7 +334,7 @@ function readPools(reader: Reader, raw: JsonObject, root: string): Map<string, P
         const dir = fill(cwd);
         const memberCwd = dir === undefined ? root : resolve(root, expandHome(dir));
         if (worktree && memberCwd === root) reader.problem(`${memberPath}.cwd`, 'a managed worktree is never the main checkout itself');
-        members.push({ name: one, cwd: memberCwd, herdr: fill(herdr) ?? one, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}), ...(manual ? { manual: true as const } : {}) });
+        members.push({ name: one, cwd: memberCwd, herdr: fill(herdr) ?? one, ...(host ? { host } : {}), ...(worktree ? { worktree } : {}), ...(manual ? { manual: true as const } : {}), ...(events ? { events: 'session' as const } : {}) });
       }
       // A group's members, and the on-demand slots made from it, each need a directory of their own.
       const varies = cwd !== undefined && resolve(root, expandHome(cwd.replaceAll('{name}', 'a1'))) !== resolve(root, expandHome(cwd.replaceAll('{name}', 'b2')));
