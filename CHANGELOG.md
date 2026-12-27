@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-27
+
 - `operator service install`, `status` and `uninstall` work on macOS too: the same command installs the LaunchAgent `operator.<project>`, which reads the same `~/.config/operator/<project>.env` and writes its output to `~/Library/Logs/operator/<project>.log`; the README shows the same setup by hand.
 - On macOS the daemon tells a run's own process from a reused process id, so a run another daemon took over, or one superseded across a restart, is stopped there as on Linux. CI runs the whole suite and the packed install on macOS.
 - An interactive Claude run no longer waits in its own tab for an answer: it starts without the question dialog and plan mode and asks through a `needs-input` result, which the idle nudge now says too; `runtime.sessionQuestions: true` keeps the earlier behaviour, which an operation started in plan mode needs (`operator validate` warns about one).
