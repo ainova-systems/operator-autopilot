@@ -13,7 +13,8 @@ import { processAlive, processIdentity, readJsonFile, runPath, type CommandInfo,
 import { absentHerdr, createTestProject, jobsBy, pollUntil, type TestProject } from './test-support/project.ts';
 import { fireTrigger } from './triggers.ts';
 import { parseManifest, thisHost } from './manifest.ts';
-import { Daemon } from './daemon.ts';
+import { Daemon, idleNudgeText } from './daemon.ts';
+import { NO_SESSION_QUESTIONS } from './engines.ts';
 import { subjectTabKey } from './subject-tabs.ts';
 import { clearPause, readPause, requestPause } from './pause.ts';
 import { ROOT_INBOX_COLLECTION, type InboxItem } from './root.ts';
@@ -1038,7 +1039,7 @@ test('an idle interactive session without a result is nudged twice, then the own
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: 'idle-1', name: 'test', kind: 'manual' } });
   await pollUntil(daemon, async () => notes.some((note) => note.includes('is idle')), 30_000);
   assert.equal(typed.length, 2);
-  assert.match(typed[0] ?? '', /idle for \d+ min without a result.*write your result now.*waiting on a subagent/);
+  assert.match(typed[0] ?? '', /idle for \d+ min without a result.*write your result now.*waiting on a subagent.*end the run with a needs-input result/);
   assert.equal(notes.filter((note) => note.includes('is idle')).length, 1);
   assert.ok(p.lines.some((line) => line.includes('nudged an idle session that has no result yet')));
   assert.ok(p.lines.some((line) => line.includes('an idle session still has no result after being nudged')));
@@ -1047,6 +1048,11 @@ test('an idle interactive session without a result is nudged twice, then the own
   assert.equal(notes.filter((note) => note.includes('is idle')).length, 1);
   await writeFile(join(p.data, 'release'), '1');
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
+});
+
+test('the idle nudge sends a question to the result only while sessions may not ask', () => {
+  assert.match(idleNudgeText(20, false), /needs-input result/);
+  assert.doesNotMatch(idleNudgeText(20, true), /needs-input/);
 });
 
 test('each time a session becomes blocked, the root inbox hears what it asks, once per episode, and the terminal is told too', async () => {
@@ -1872,6 +1878,23 @@ async function fakeClaude(p: TestProject): Promise<{ restore: () => void; calls:
 const CODE_OPERATION = '      code:     { kind: agent, engine: claude, prompt: "work on {subject}", placement: herdr, tabs: per-subject, timeout: 5m }';
 
 const sessionArg = (args: string[] | undefined, flag: string): string | undefined => (args && args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
+
+test('an interactive claude run starts without the tools that wait on the person, unless the manifest allows them', async () => {
+  for (const allowed of [false, true]) {
+    const p = await project({ extraOperations: CODE_OPERATION.replace('kind: agent', 'kind: interactive') });
+    p.manifest.runtime.sessionQuestions = allowed;
+    const claude = await fakeClaude(p);
+    try {
+      const { herdr } = tabHerdr();
+      const daemon = p.daemon({ herdr });
+      await daemon.acquireLeader();
+      assert.equal((await runOnce(daemon, 'code', 'pr-5', 'code-1'))?.status, 'done');
+      assert.equal((await claude.calls())[0]?.includes(NO_SESSION_QUESTIONS), !allowed);
+    } finally {
+      claude.restore();
+    }
+  }
+});
 
 test('a session whose transcript is gone starts new under the same id rather than failing to resume', async () => {
   const p = await project({ extraOperations: CODE_OPERATION });

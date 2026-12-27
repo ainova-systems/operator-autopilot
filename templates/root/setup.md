@@ -68,6 +68,15 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
 - **`tabs: per-subject`** keeps one session per subject - a pull request, a task - across its
   phases, so each later run continues the conversation the person already had with it.
 - **The result file** is the only proof that a run ended: the runtime collects it, never the screen.
+- **Questions to the person.** A run that needs a decision ends with a `needs-input` result that
+  carries the question and its `wait`; the answer resumes the work. Required of every skill a run uses:
+  interactive Claude runs start without the question dialog and plan mode, so a skill that relies on
+  them cannot ask, and a question typed as plain text holds the slot until the idle nudge.
+  `runtime.sessionQuestions: true` (optional, default `false`) gives both back, for a project whose
+  person watches the tabs; a run then waits in its tab, holding its slot, until someone answers. An
+  operation started in plan mode needs it. When questions are answered somewhere other than
+  `operator trigger` - a pull request comment, a card - say where in `operator/root.md`: the
+  communication session sends the person there.
 - **Task list (optional).** Discovery may add `tasks` (the cards: `id`, `title`, `phase` - one of
   `backlog`, `ready`, `in_progress`, `review`, `done`, `cancelled` - and optionally `stage`,
   `needsOwner`, `why`, `next`, `links`, `description`, and the `subjects` - `{workflow, subject}`
