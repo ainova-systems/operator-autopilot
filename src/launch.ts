@@ -60,6 +60,7 @@ export async function prepareRun(manifest: Manifest, job: JobRecord, op: Operati
     ...(options.threadId ? { threadId: options.threadId } : {}),
     ...(codexAgent ? { codexAgent } : {}),
     ...(options.attended ? { attended: true } : {}),
+    ...(manifest.runtime.sessionQuestions ? { sessionQuestions: true } : {}),
     ...(options.session ? { session: options.session } : {}),
     ...(jsonSchema !== undefined ? { jsonSchema } : {}),
     ...(claudeAgentPrompt ? { claudeAgentPrompt } : {}),

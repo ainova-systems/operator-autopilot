@@ -56,7 +56,7 @@ wait for the monitor.
 
 | Session | Role | Lifetime |
 |---|---|---|
-| communication | The person's chat: their commands, and the project's questions to them, one at a time | persistent: the conversation's context matters |
+| communication | The person's chat: their commands, and the project's notices and questions, reported as they arrive and gone through one at a time when the person asks | persistent: the conversation's context matters |
 | monitor | Events from the runtime: a job failed after its retries (a run interrupted too often or past its timeout included), a job queued past `stuckAfter`, a host gone quiet, its disk running full or unreadable, its daemon logging errors or restarting in a loop, or an event a script or person raises; fixes what is the runtime's or the workflow's to fix. With several hosts each host runs its own, for what happens there (*Several hosts*) | a fresh session per event, so its context never fills with logs |
 
 Rules that keep them from colliding:
@@ -65,7 +65,7 @@ Rules that keep them from colliding:
    worktree and lands through the repository's normal change process. The root checkout stays clean
    on the integration branch.
 2. **Sessions exchange nothing directly.** A question the monitor needs answered is a wait; the
-   communication session asks it and answers it with `operator trigger`. Nothing is lost when a tab
+   communication session reports it and, once the person decides, answers it with `operator trigger`. Nothing is lost when a tab
    restarts.
 3. **A running task is never steered by typing into it.** The root answers its waits, holds its
    subject or stops its job. A change to rules or configuration reaches tasks started after it.
