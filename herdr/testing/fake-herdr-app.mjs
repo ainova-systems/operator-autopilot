@@ -4,7 +4,7 @@
 // shell, a link to the node binary named herdr-app.exe that this module, preloaded through
 // NODE_OPTIONS, turns into the script. The script reads its arguments from process.argv.slice(2).
 // On Windows node answers --version itself, so a stand-in's version line is not used there.
-import { copyFileSync, linkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, linkSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -26,6 +26,19 @@ export const fakeNodeOptions = windows ? '--import=' + pathToFileURL(fileURLToPa
 export function pathFirst(dir) {
   const key = Object.keys(process.env).find(name => name.toUpperCase() === 'PATH') ?? 'PATH';
   return { [key]: dir + delimiter + (process.env[key] ?? '') };
+}
+
+/**
+ * Removes a directory a stand-in ran from. On Windows the herdr-app.exe in it can stay held for seconds
+ * after it exits (a scan of a fresh executable), so a removal that still fails there leaves the directory
+ * in the temp folder instead of failing a test whose checks all passed.
+ */
+export function removeFakeDir(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (error) {
+    if (!windows || !['EPERM', 'EBUSY'].includes(error?.code)) throw error;
+  }
 }
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";

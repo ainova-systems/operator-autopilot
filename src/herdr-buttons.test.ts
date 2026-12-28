@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ANCHOR, buttonsStatus, COPY_LAYOUT, editLayout, insertLines, MARK, ownHead, placeButtons, removeLines, TABS_MOD, takeLines, unplaceButtons, windowState } from './herdr-buttons.ts';
-import { fakeHerdrApp } from '../herdr/testing/fake-herdr-app.mjs';
+import { fakeHerdrApp, removeFakeDir } from '../herdr/testing/fake-herdr-app.mjs';
 import { stockLayout, stockMain, stockTabs } from '../herdr/testing/stock-standin.mjs';
 
 const format = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
@@ -19,8 +19,7 @@ const TABS = 'mods/' + TABS_MOD + '/main.js';
 
 function profile(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'operator buttons-'));
-  // Windows can hold a file of the stand-in a moment after it exits; retry rather than fail the test.
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => removeFakeDir(dir));
   const home = join(dir, 'profile');
   // A stand-in for herdr-app. The file "mode" says what it answers: open, closed, stuck
   // (open, but a switch has no effect) or anything else (an answer that cannot be read).
