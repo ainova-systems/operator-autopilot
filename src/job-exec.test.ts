@@ -184,9 +184,11 @@ for (const exitDelay of [0, 1000, 1500]) {
     // Keep the output FD open but replace its path with a directory, forcing the optional quota
     // observer to fail without preventing the wrapper from writing its required exit artifact.
     const pausedFirst = exitDelay === 1500;
-    const breakLog = `fs.unlinkSync('output.log'); fs.mkdirSync('output.log');`;
+    // The wrapper creates output.log as it opens it, which can come after the child starts: wait for it first.
+    const breakLog = (then: string) => `(function swap() { if (!fs.existsSync('output.log')) return setTimeout(swap, 5); fs.unlinkSync('output.log'); fs.mkdirSync('output.log'); ${then} })();`;
     const quota = JSON.stringify({ type: 'error', code: 'usage_limit_reached', resets_at: (Date.now() + 3_600_000) / 1000 });
-    const script = `const fs = require('node:fs'); ${pausedFirst ? `fs.appendFileSync('output.log', ${JSON.stringify(quota + '\n')}); setTimeout(() => { ${breakLog} }, 500);` : breakLog} setTimeout(() => process.exit(0), ${exitDelay});`;
+    const exit0 = `setTimeout(() => process.exit(0), ${exitDelay});`;
+    const script = `const fs = require('node:fs'); ${pausedFirst ? `fs.appendFileSync('output.log', ${JSON.stringify(quota + '\n')}); setTimeout(() => { ${breakLog('')} }, 500); ${exit0}` : breakLog(exit0)}`;
     const { dir } = await runDir(script, false, 0, 250);
     const launch = (await readJsonFile<LaunchSpec>(runPath(dir, 'launch')))!;
     launch.provider = 'codex';
