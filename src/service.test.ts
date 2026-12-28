@@ -211,6 +211,18 @@ test('on macOS a repeat install leaves a loaded, unchanged agent running, reload
   assert.equal(installService({ project: 'demo', manifest, start: true }, changed).unit, 'updated');
   assert.deepEqual(changed.calls.filter((call) => /bootout|bootstrap/.test(call)), ['launchctl bootout gui/501/operator.demo', `launchctl bootstrap gui/501 ${plistPath(host)}`]);
 
+  // launchd still taking the old agent down refuses the first load; install tries it again.
+  writeFileSync(plistPath(host), 'an older plist');
+  let refusals = 1;
+  const busy = fakeHost({ platform: 'darwin', home: host.home }, { 'launchctl print gui/501/operator.demo': { code: 0, stdout: '\tstate = running\n', stderr: '' } });
+  const answer = busy.run;
+  busy.run = (command, args) => {
+    if (args[0] === 'bootstrap' && refusals-- > 0) { busy.calls.push([command, ...args].join(' ')); return { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }; }
+    return answer(command, args);
+  };
+  assert.equal(installService({ project: 'demo', manifest, start: true }, busy).unit, 'updated');
+  assert.equal(busy.calls.filter((call) => /bootstrap/.test(call)).length, 2);
+
   const later = macHost();
   const report = installService({ project: 'demo', manifest: manifestIn(later.home), start: false }, later);
   assert.equal(report.started, false);
@@ -286,6 +298,15 @@ test('on a real Mac the LaunchAgent starts operator run with the env file read, 
     assert.equal(readFileSync(marker, 'utf8'), `run ${manifest}`);
     assert.ok(await waitFor(() => serviceStatus(project, host).active === 'active'));
     assert.equal(serviceStatus(project, host).enabled, 'enabled');
+
+    // A changed plist on a running agent: install takes it down and loads it again, and it starts once more.
+    const plist = join(home, 'Library', 'LaunchAgents', `operator.${project}.plist`);
+    writeFileSync(plist, readFileSync(plist, 'utf8').replace('<integer>5</integer>', '<integer>6</integer>'));
+    rmSync(marker);
+    assert.equal(installService({ project, manifest, start: true }, host).unit, 'updated');
+    assert.ok(await waitFor(() => existsSync(marker)), 'launchd started the reloaded agent');
+    assert.ok(await waitFor(() => serviceStatus(project, host).active === 'active'));
+
     assert.equal(uninstallService(project, host).unitRemoved, true);
     assert.equal(serviceStatus(project, host).active, 'inactive');
   } finally {

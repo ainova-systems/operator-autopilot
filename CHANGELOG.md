@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- On macOS a repeat `operator service install` that reloads a changed LaunchAgent tries the load again for a few seconds when launchd is still taking the old agent down, instead of failing with `Bootstrap failed: 5`.
+
 ## [0.29.0] - 2026-12-28
 
 - `events: session` on a manual slot types new events of the branch checked out there - which any operation returns as `events`, each with a link - as one line into the agent session a person has open in it, once per event; with no session open nothing happens ([docs/events.md](docs/events.md)).

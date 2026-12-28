@@ -190,6 +190,19 @@ function launchctl(host: ServiceHost, args: string[]): string {
   return result.stdout.trim();
 }
 
+/**
+ * Loads the agent. Right after a bootout launchd can still be taking the old one down and refuses the
+ * load (`Bootstrap failed: 5: Input/output error`), so after one it tries again for up to five seconds.
+ */
+function bootstrap(host: ServiceHost, plist: string, afterBootout: boolean): void {
+  const args = ['bootstrap', `gui/${host.uid}`, plist];
+  for (let attempt = 1; afterBootout && attempt < 10; attempt++) {
+    if (host.run('launchctl', args).code === 0) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  }
+  launchctl(host, args);
+}
+
 /** Whether launchd has the agent loaded, and the state it reports for it. */
 function launchdState(host: ServiceHost, label: string): { loaded: boolean; running: boolean } {
   const result = host.run('launchctl', ['print', `gui/${host.uid}/${label}`]);
@@ -276,8 +289,9 @@ export function installService(options: InstallOptions, host: ServiceHost = syst
     if (options.start) {
       const state = launchdState(host, paths.instance);
       // A loaded agent keeps the plist it was loaded with: a changed one is loaded again. Running jobs are detached and keep running.
-      if (state.loaded && unit !== 'unchanged') launchctl(host, ['bootout', target]);
-      if (!state.loaded || unit !== 'unchanged') launchctl(host, ['bootstrap', `gui/${host.uid}`, paths.unit]);
+      const reload = state.loaded && unit !== 'unchanged';
+      if (reload) launchctl(host, ['bootout', target]);
+      if (!state.loaded || reload) bootstrap(host, paths.unit, reload);
     }
     return { instance: paths.instance, unit, env, envPath: paths.env, secrets, started: options.start, linger: false, manager, log: paths.log! };
   }
