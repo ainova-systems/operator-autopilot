@@ -440,12 +440,22 @@ test('a daemon whose ticks fail while its health record is due names that in its
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   };
+  // The state backend goes away just as the next record falls due - between two ticks, so the next one
+  // fails at its first read rather than inside a health write, which retries on its own minute instead.
+  let dropBackend = false;
+  const tick = daemon.tick.bind(daemon);
+  daemon.tick = async (now?: Date) => {
+    await tick(now);
+    if (!dropBackend) return;
+    dropBackend = false;
+    failing = true;
+    daemon['lastHealthRecord'] = 0;
+    daemon['lastPoll'] = 0;
+  };
   const running = daemon.run();
   try {
     await until(async () => (await get('host-health', daemon.host)) !== undefined);
-    // The state backend goes away just as the next record falls due.
-    failing = true;
-    daemon['lastHealthRecord'] = 0;
+    dropBackend = true;
     await until(() => p.lines.some((line) => line.includes('tick failed')));
     failing = false;
     await until(async () => (await get<{ writeFailedAt?: string }>('host-health', daemon.host))?.value.writeFailedAt !== undefined);
