@@ -106,6 +106,11 @@ test('every live terminal is listed in herdr\'s pane shape, with its own status'
   };
   assert.deepEqual(await listHcPanes(exec), [{ paneId: 't1', tabId: 't1', cwd: '/repo', foregroundCwd: '/repo', agent: 'codex', status: 'working', title: 'pr-7 op:review' }]);
   assert.equal(await listHcPanes(async () => { throw new Error('spawn hc ENOENT'); }), undefined);
+  // For a caller to whom a missing terminal means a closed one, a read that fails is no answer.
+  assert.deepEqual((await listHcPanes(exec, { complete: true }))?.map((pane) => pane.paneId), ['t1']);
+  const flaky: HcExec = async (args) => { if (args[1] === 't3') throw new Error('timed out'); return exec(args); };
+  assert.equal((await listHcPanes(flaky))?.length, 1);
+  assert.equal(await createHc('demo', flaky).listPanes?.(), undefined);
 });
 
 test('without a space named after the workspace, its terminals share a space of their own, the same on every start', () => {

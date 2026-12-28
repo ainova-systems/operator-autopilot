@@ -38,12 +38,13 @@ import { releaseSlot, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION } from './
 import { addExtraSlot, EXTRA_SLOTS_COLLECTION, extraDir, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot } from './slots.ts';
 import { WaitStore } from './waits.ts';
 import { NOTE_LIMITS, NOTES_COLLECTION, NoteStore, parseNotes } from './notes.ts';
+import { SESSION_EVENTS_COLLECTION } from './session-events.ts';
 import { herdrExtension } from './herdr-extension.ts';
 import { RUNTIME_VERSION } from './version.ts';
 import { HOST_ORDERS_COLLECTION, isOrderAction, listOrders, ORDER_ACTIONS, placeOrder } from './orders.ts';
 
 const RESERVED_COLLECTIONS = new Set(['jobs', 'waits', 'threads', 'deliveries', 'tabs', 'provider-cooldowns', 'provider-affinities', SUBJECT_TABS_COLLECTION, CONTROL_COLLECTION, CLAIMS_COLLECTION, QUEUE_COLLECTION,
-  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION, HOST_ORDERS_COLLECTION, TASKS_COLLECTION, NOTES_COLLECTION]);
+  EXTRA_SLOTS_COLLECTION, SLOT_SUBJECTS_COLLECTION, SLOT_HOLDS_COLLECTION, SLOT_RELEASES_COLLECTION, ROOT_SESSIONS_COLLECTION, ROOT_INBOX_COLLECTION, ROOT_EVENTS_COLLECTION, HOST_ACTIVITY_COLLECTION, HOST_HEALTH_COLLECTION, HEALTH_EPISODES_COLLECTION, HOST_ORDERS_COLLECTION, TASKS_COLLECTION, NOTES_COLLECTION, SESSION_EVENTS_COLLECTION]);
 const PAUSE_POLL_MS = 5_000;
 const DEFAULT_CLAIM_TTL = '1h';
 
@@ -101,7 +102,7 @@ Commands:
                                    Project state for scripts and skills (reserved: jobs, waits, threads, deliveries,
                                    tabs, subject-tabs, provider-cooldowns, provider-affinities, control, subject-claims, work-queue,
                                    extra-slots, slot-subjects, slot-holds, slot-releases, root-sessions, root-inbox, root-events, host-activity, host-health,
-                                   host-health-episodes, host-orders, tasks, notes)
+                                   host-health-episodes, host-orders, tasks, notes, session-events)
   claim <take|renew|release|show> [subject] --run <id> [--ttl 1h]
                                    A compare-and-set lease on an opaque subject; show without a subject lists live claims
   queue <add|list|get|take|update> [id]

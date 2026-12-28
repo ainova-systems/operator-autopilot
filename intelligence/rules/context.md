@@ -51,6 +51,7 @@ src/
   status.ts       operator status: a bounded, read-only, versioned snapshot of health and work (docs/status.md)
   tasks.ts        the task list a result publishes: rules, the kept state and cards, the read with the runtime's facts (docs/tasks.md)
   notes.ts        a person's notes about a subject: rules, the create-only record, delivery state (reserved collection notes, docs/notes.md)
+  session-events.ts what happened to a branch, typed into the person's session in a manual slot: rules, the create-only record, delivery (reserved collection session-events, docs/events.md)
   service.ts      the systemd user unit and `operator service` install / uninstall / status
   state/          one interface; ainoflow.ts (HTTP) and file.ts (tests and dry runs only)
 fixtures/demo/    a complete example project used by tests and the live demo
@@ -64,8 +65,9 @@ fixtures/demo/    a complete example project used by tests and the live demo
 - A run is collected from its run directory, never from screen state. A restarted daemon adopts a
   live run and re-runs one whose wrapper died; it never starts the same attempt twice.
 - The runtime never answers an agent prompt; a pane becoming `blocked` raises a notification and, with
-  root sessions, a root inbox notice of what it asks. The one message
-  it types is the idle nudge, to an interactive session that sits without a result (`runtime.idleNudge`).
+  root sessions, a root inbox notice of what it asks. Into a run's
+  session it types only the idle nudge, when it sits without a result (`runtime.idleNudge`), and its
+  subject's notes; into a person's own session only the events of its branch, in a slot with `events: session`.
 - An interactive run is collected like any other: its result file is the proof. The wrapper ends the
   session after that file is written, because the slot goes to the next run; the terminal is where
   it runs, never how its end is decided. A kept or per-subject session is handed over instead, and

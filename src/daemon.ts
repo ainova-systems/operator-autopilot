@@ -24,6 +24,7 @@ import { hostname } from 'node:os';
 import { declaredHosts, isLocal, ManifestError, namesHosts, parseManifest, ROOT_WORKFLOW, thisHost, type Manifest, type OperationSpec, type WorkspaceMember } from './manifest.ts';
 import { lastAssistantMessage } from './activity.ts';
 import { droppedDetail, keyOf, NOTE_LIMITS, NOTE_PENDING_MS, noteLine, NoteStore, parseNotes, type NoteRecord } from './notes.ts';
+import { droppedEventsDetail, SessionEvents } from './session-events.ts';
 import { claudeSessionPath } from './claude-session.ts';
 import { deliverInbox, ensureCommunication, isRootHost, jobSummary, knownHosts, monitorHost, postInbox, raiseEvent, waitNotice } from './root.ts';
 import { EXTRA_SLOTS_COLLECTION, extraDir, extraMember, extraSlotKey, listExtraSlots, SLOT_SUBJECTS_COLLECTION, updateExtraSlot, type ExtraSlot } from './slots.ts';
@@ -158,6 +159,7 @@ export class Daemon {
   readonly jobs: JobStore;
   readonly waits: WaitStore;
   readonly notes: NoteStore;
+  readonly events: SessionEvents;
   readonly pools: Pools;
   /** Number of runs this process started; tests use it to prove nothing launched twice. */
   launches = 0;
@@ -257,6 +259,7 @@ export class Daemon {
     this.jobs = new JobStore(this.backend.docs, this.manifest.runtime.retentionMs);
     this.waits = new WaitStore(this.backend.docs);
     this.notes = new NoteStore(this.backend.docs, this.manifest.runtime.retentionMs);
+    this.events = new SessionEvents({ manifest: this.manifest, docs: this.backend.docs, herdr: this.herdr, host: this.host, log: this.log, mine: (host, runDir) => this.mine(host, runDir) });
     this.pools = new Pools(this.manifest, this.backend, this.log, { notify: async (title, body) => { await this.alert(stableId('l', title, body), title, body); }, stopping: () => this.stopped, host: this.host });
     this.control = this.manifest.control && !this.dryRun
       ? new ControlUpdater({
@@ -620,6 +623,7 @@ export class Daemon {
       }
     }
     await this.notesPass(now).catch((error: unknown) => this.log.warn('the notes pass failed; retrying on the next poll', { error: errorText(error) }));
+    if (!this.dryRun) await this.events.deliver(now).catch((error: unknown) => this.log.warn('the events pass failed; retrying on the next poll', { error: errorText(error) }));
     if (now.getTime() - this.lastWaitSweep >= WAIT_SWEEP_MS) {
       this.lastWaitSweep = now.getTime();
       await this.sweepWaits(now);
@@ -2170,8 +2174,8 @@ export class Daemon {
         if (evidence) { await this.requeueQuota(job, run, evidence); return; }
       }
     }
-    // Notes are judged apart from the rest of the result: a note it refuses never fails the run.
-    const carriedNotes = result.notes;
+    // Notes and events are judged apart from the rest of the result: one that is refused never fails the run.
+    const { notes: carriedNotes, events: carriedEvents } = result;
     const workflow = this.manifest.workflows.get(job.workflow);
     const unknown = [...result.next.map((n) => n.operation), ...(result.wait ? [result.wait.resume] : [])].filter((name) => !workflow?.operations.has(name));
     if (unknown.length > 0) {
@@ -2222,6 +2226,7 @@ export class Daemon {
       }
     }
     const droppedNotes = await this.applyResultNotes(job, carriedNotes, result);
+    const droppedEvents = this.dryRun ? [] : await this.events.apply(job, carriedEvents);
 
     // Applied before the job ends, then taken out of the run's result file, so the list is kept once in
     // the state and never in every run directory. A crash after the strip collects the stripped file,
@@ -2263,6 +2268,7 @@ export class Daemon {
         ...(result.status !== 'failed' && result.slotSubject ? { slotSubject: result.slotSubject } : {}),
       };
       if (droppedNotes.length > 0) addHistory(current, 'notes dropped', droppedDetail(droppedNotes));
+      if (droppedEvents.length > 0) addHistory(current, 'events dropped', droppedEventsDetail(droppedEvents));
       if (retry && op) {
         current.status = 'queued';
         current.attempt += 1;

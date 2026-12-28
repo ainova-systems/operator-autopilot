@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `events: session` on a manual slot types new events of the branch checked out there - which any operation returns as `events`, each with a link - as one line into the agent session a person has open in it, once per event; with no session open nothing happens ([docs/events.md](docs/events.md)).
+
 ## [0.28.0] - 2026-12-27
 
 - `operator service install`, `status` and `uninstall` work on macOS too: the same command installs the LaunchAgent `operator.<project>`, which reads the same `~/.config/operator/<project>.env` and writes its output to `~/Library/Logs/operator/<project>.log`; the README shows the same setup by hand.

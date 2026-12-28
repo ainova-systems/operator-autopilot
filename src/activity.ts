@@ -61,11 +61,12 @@ export interface ActivityOptions {
   now?: Date;
 }
 
-function real(path: string): string {
+export function real(path: string): string {
   try { return realpathSync(path); } catch { return path; }
 }
 
-function inside(path: string | undefined, dir: string): boolean {
+/** Whether a path lies in a directory, both as they resolve on disk; `dir` is already resolved. */
+export function inside(path: string | undefined, dir: string): boolean {
   if (!path) return false;
   const resolved = real(path);
   return resolved === dir || resolved.startsWith(dir.endsWith('/') ? dir : `${dir}/`);

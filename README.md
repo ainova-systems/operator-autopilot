@@ -253,7 +253,10 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   task ([docs/tasks.md](docs/tasks.md)); a list the runtime refuses never fails the run, and once
   applied the list is taken out of the run's result file. Optional `notes` hand a person's comments
   about a subject to its run - typed into its live interactive session, else in the input of its next
-  run as `notes` ([docs/notes.md](docs/notes.md)); an invalid note is dropped, never failing the run. Exit 0 without a valid result is a failure.
+  run as `notes` ([docs/notes.md](docs/notes.md)); an invalid note is dropped, never failing the run. Optional
+  `events` name what happened to a git branch, by link; each is typed once into the agent session a
+  person has open in the manual slot (`events: session`) with that branch checked out
+  ([docs/events.md](docs/events.md)). Exit 0 without a valid result is a failure.
 - **Dedupe, not exactly-once.** A job's id is derived from (workflow, operation, subject, trigger
   id); the same trigger twice is one job. A `next` request may carry a `key`: requests with the
   same operation, subject and key are one job while its record is kept, so a discovery that runs

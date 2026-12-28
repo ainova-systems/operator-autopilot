@@ -58,6 +58,8 @@ export interface TerminalTags { projectId?: string; workflow?: string; subject?:
 
 export interface Herdr {
   available(): Promise<boolean>;
+  /** Every pane on this host, in the terminal's order; undefined when it does not answer for all of them. Optional so a stand-in may leave it out. */
+  listPanes?(): Promise<HerdrPane[] | undefined>;
   findWorkspace(labelOrId: string): Promise<string | undefined>;
   createTab(workspaceId: string, cwd: string, label: string, tags?: TerminalTags): Promise<HerdrTab>;
   /** Creates a workspace and answers it with its first tab; optional so a stand-in herdr may leave it out. */
@@ -132,6 +134,7 @@ export function createHerdr(exec: HerdrExec = defaultHerdrExec): Herdr {
     async available(): Promise<boolean> {
       try { await exec(['workspace', 'list']); return true; } catch { return false; }
     },
+    listPanes: () => listHerdrPanes(exec),
     async findWorkspace(labelOrId: string): Promise<string | undefined> {
       const list = result(await exec(['workspace', 'list']), 'workspace list');
       const workspaces = (list['workspaces'] ?? []) as { workspace_id: string; label?: string }[];

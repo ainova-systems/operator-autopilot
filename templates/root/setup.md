@@ -100,6 +100,21 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
   `operator note` sends one by hand. Without notes, a comment written while a run works reaches it
   only when the run ends and discovery reads it again, and one written meanwhile can be lost. Every
   rule is in the Operator repository's docs/notes.md.
+- **Session events (optional).** For slots the person works in by hand: with `events: session` on a
+  member that has `manual: true`, discovery may add `events` to its result - each
+  `{id, branch, kind, link, at}`: a stable id, the git branch it happened to, a short lower-case word
+  such as `review-comment`, an http(s) link, the ISO time it happened with its zone; at most 100 per
+  result - and the runtime types each new one, once, as a line with the kind and, in single quotes, the
+  branch and the link into the agent session the person has open in the slot that has the branch checked
+  out. An event whose branch or link holds a single quote is dropped, with the reason in the job's
+  history: write `%27` for one in a link. With no session open there,
+  nothing happens and nothing is kept for later. There is no text field: the session reads the link.
+  Required when used: **leave out every event the session itself caused** - its own comments, replies
+  and pushes. The runtime cannot tell who caused an event, so such an event is typed back into the
+  session that made it, which answers it, which makes the next one: a loop that spends usage until
+  someone stops it. Without session events, the person learns of a review comment or a failed check on
+  a branch they drive by hand only by looking for it. Every rule is in the Operator repository's
+  docs/events.md.
 - **Keeping the checkout current (optional).** The daemon reads `operator.yaml` and the scripts from
   this checkout, and a workflow change merged on the forge reaches it only when the checkout is pulled.
   `control: { update: '<command>', every: 5m }` has every daemon run that command - `git pull
@@ -115,6 +130,7 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
 - **Slots.** A pool's members take queued work, and a member that still holds another subject's
   unfinished work (a wait, a pinned job, a kept tab) is not given to it. Optional, each:
   - `manual: true` on a member: only work that names it runs there; without it, queued work may take it.
+  - `events: session` on a manual member: new events of its branch reach the session open there (*Session events* above).
   - `hold: subject` on a pool: a slot stays with the subject of its run until the subject ends, also
     while nothing runs (review, a usage-limit reset); without it, an idle slot goes to the next job.
     With it, ending subjects is what frees slots, and every run's input lists the holds as
