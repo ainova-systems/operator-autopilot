@@ -1,15 +1,18 @@
 // Packs the package, installs the tarball into an empty directory with no workspace around it,
 // and runs the installed CLI: --version, --help, an offline validate of the demo fixture, and one of a
-// manifest with root sessions, whose monitor instructions ship in templates/.
+// manifest with root sessions, whose monitor instructions ship in templates/. With a directory argument
+// the tarball that passed is kept there, so a release publishes the very file these checks ran on.
+//   node scripts/pack-smoke.mjs [<directory>]
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fakeHerdrApp, pathFirst } from '../herdr/testing/fake-herdr-app.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const keep = process.argv[2] ? resolve(process.argv[2]) : undefined;
 const work = mkdtempSync(join(tmpdir(), 'operator-pack-'));
 // npm and the installed bin are .cmd files on Windows, which start only through a shell there.
 const windows = process.platform === 'win32';
@@ -56,6 +59,11 @@ try {
   if (described.problems?.length) throw new Error(`a manifest with root sessions does not validate: ${described.problems.join('; ')}`);
   console.log(`pack smoke ok: ${packed[0].filename} (${files.length} files), operator ${version}`);
   console.log(validated.trim().split('\n').at(-1));
+  if (keep) {
+    mkdirSync(keep, { recursive: true });
+    copyFileSync(tarball, join(keep, packed[0].filename));
+    console.log(`kept ${join(keep, packed[0].filename)}`);
+  }
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

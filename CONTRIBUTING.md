@@ -41,14 +41,18 @@ A release is a GitHub Release on `master`; `.github/workflows/release.yml` does 
    and turn `## [Unreleased]` in `CHANGELOG.md` into `## [X.Y.Z]`.
 2. After it merges, publish a GitHub Release tagged `vX.Y.Z` on `master`, or `vX.Y.Z-rc.N` marked
    as a prerelease.
-3. The workflow checks that the tag matches `package.json` and sits on `master`, runs the gates,
-   publishes the package to npm (`latest`, or `next` for a release candidate) with provenance,
-   points `next` at a final release unless `next` holds a newer release candidate, and pushes the
-   image to GHCR (`X.Y.Z`, plus `latest` for a final release).
+3. The workflow checks that the tag matches `package.json` and sits on `master`, runs the gates and
+   packs the package in a job that cannot authenticate to npm. A separate job, which runs only on a
+   release and none of the project's code, publishes that tested tarball to npm (`latest`, or `next`
+   for a release candidate) with provenance. The workflow then points `next` at a final release
+   unless `next` holds a newer release candidate, and pushes the image to GHCR (`X.Y.Z`, plus
+   `latest` for a final release).
 
 Publishing authenticates through npm trusted publishing (GitHub Actions OIDC), so no npm token is
 stored in the repository. It depends on the trusted publisher configured for
 `@ainova-systems/operator` on npmjs.com: organisation `ainova-systems`, repository
 `operator-autopilot`, workflow file `release.yml`, no environment, direct `npm publish` and
 `npm dist-tag` allowed. Renaming the workflow file breaks publishing until that configuration names
-the new file.
+the new file. npm trusts the file by its name on any branch, so a change to the workflow's jobs,
+triggers or permissions decides who can publish; `scripts/release-workflow.test.mjs` fails when a job
+that can authenticate to npm could run on a pull request.

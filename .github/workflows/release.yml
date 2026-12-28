@@ -10,6 +10,11 @@ name: Release
 # A pull request that changes this workflow, the Dockerfile or the package manifest runs the same
 # build and smoke checks without publishing anything.
 #
+# The project's own code - dependencies, tests, package scripts - runs in the `package` job, which
+# cannot authenticate to npm. It hands the tarball it tested to the `npm` job, which publishes that
+# file and runs nothing of the project. Only jobs that write to npm hold `id-token: write`, and none
+# of them runs on a pull request; scripts/release-workflow.test.mjs checks both.
+#
 # A final release also points `next` at itself, unless `next` holds a newer release candidate.
 #
 # Authenticates to npm through trusted publishing (GitHub Actions OIDC): no npm token is stored or
@@ -43,12 +48,11 @@ env:
   NPM_VERSION: 11.21.1
 
 jobs:
-  npm:
-    name: npm ${{ github.event.release.tag_name || 'dry run' }}
+  package:
+    name: package ${{ github.event.release.tag_name || 'dry run' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # npm trusted publishing (OIDC) and provenance
     outputs:
       version: ${{ steps.ver.outputs.version }}
       channel: ${{ steps.ver.outputs.channel }}
@@ -59,14 +63,14 @@ jobs:
           ref: ${{ github.event.release.tag_name || github.sha }}
           fetch-depth: 0
 
-      # No dependency cache: the job that can publish restores nothing another run wrote.
+      # No dependency cache: the job that builds the published tarball restores nothing another run wrote.
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      # Installed before the pack test, so the npm that packs the package publishes it.
+      # Installed before the pack test, so the package is packed by the npm version that publishes it.
       - name: Install npm
         run: |
           set -euo pipefail
@@ -130,18 +134,62 @@ jobs:
         run: npm version --no-git-tag-version --allow-same-version "${{ steps.ver.outputs.version }}"
 
       - name: Pack and run the installed CLI
-        run: npm run test:pack
+        run: npm run test:pack -- "$RUNNER_TEMP/package"
 
+      # Overwrites, so re-running the whole workflow replaces the tarball of the earlier attempt.
+      - name: Upload the tarball
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package/*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  # No checkout, no dependencies and no project scripts: this job can publish, so it only uploads
+  # the tarball the package job tested.
+  npm:
+    name: npm ${{ needs.package.outputs.version }}
+    needs: package
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) and provenance
+    steps:
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Install npm
+        run: |
+          set -euo pipefail
+          npm install -g "npm@$NPM_VERSION"
+          npm --version
+
+      - name: Download the tarball
+        uses: actions/download-artifact@v8
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package
+
+      # The file name carries the version, so a tarball of another version is not found.
       - name: Publish
-        if: github.event_name == 'release'
-        run: npm publish --provenance --access public --tag "${{ steps.ver.outputs.channel }}"
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          CHANNEL: ${{ needs.package.outputs.channel }}
+        run: |
+          set -euo pipefail
+          npm publish "$RUNNER_TEMP/package/ainova-systems-operator-$VERSION.tgz" \
+            --ignore-scripts --provenance --access public --tag "$CHANNEL"
 
   # Its own job, so a failed move neither skips the image nor needs a second publish: re-running
   # the failed job repeats only the move.
   next:
-    name: next ${{ needs.npm.outputs.version }}
-    needs: npm
-    if: github.event_name == 'release' && needs.npm.outputs.channel == 'latest'
+    name: next ${{ needs.package.outputs.version }}
+    needs: [package, npm]
+    if: github.event_name == 'release' && needs.package.outputs.channel == 'latest'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -165,11 +213,16 @@ jobs:
           npm --version
 
       - name: Point next at the final release
-        run: node scripts/align-next.mjs "${{ needs.npm.outputs.version }}"
+        run: node scripts/align-next.mjs "${{ needs.package.outputs.version }}"
 
+  # On a release the image follows the npm publish; on a pull request that job is skipped and the
+  # image is only built and smoked.
   image:
-    name: image ${{ needs.npm.outputs.version }}
-    needs: npm
+    name: image ${{ needs.package.outputs.version }}
+    needs: [package, npm]
+    if: >-
+      !cancelled() && needs.package.result == 'success' &&
+      (needs.npm.result == 'success' || github.event_name != 'release')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -186,13 +239,13 @@ jobs:
           node-version: 24
 
       - name: Set the release version
-        run: npm version --no-git-tag-version --allow-same-version "${{ needs.npm.outputs.version }}"
+        run: npm version --no-git-tag-version --allow-same-version "${{ needs.package.outputs.version }}"
 
       - name: Build
         id: image
         env:
           REPO: ${{ github.repository }}
-          VERSION: ${{ needs.npm.outputs.version }}
+          VERSION: ${{ needs.package.outputs.version }}
           SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: |
           set -euo pipefail
@@ -207,8 +260,8 @@ jobs:
 
       - name: Smoke the image
         env:
-          IMAGE: ${{ steps.image.outputs.name }}:${{ needs.npm.outputs.version }}
-          VERSION: ${{ needs.npm.outputs.version }}
+          IMAGE: ${{ steps.image.outputs.name }}:${{ needs.package.outputs.version }}
+          VERSION: ${{ needs.package.outputs.version }}
         run: |
           set -euo pipefail
           [ "$(docker run --rm "$IMAGE" --version)" = "$VERSION" ] || {
@@ -228,8 +281,8 @@ jobs:
         if: github.event_name == 'release'
         env:
           NAME: ${{ steps.image.outputs.name }}
-          VERSION: ${{ needs.npm.outputs.version }}
-          CHANNEL: ${{ needs.npm.outputs.channel }}
+          VERSION: ${{ needs.package.outputs.version }}
+          CHANNEL: ${{ needs.package.outputs.channel }}
         run: |
           set -euo pipefail
           docker push "$NAME:$VERSION"
