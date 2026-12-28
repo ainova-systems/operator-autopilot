@@ -185,7 +185,8 @@ jobs:
             --ignore-scripts --provenance --access public --tag "$CHANNEL"
 
   # Its own job, so a failed move neither skips the image nor needs a second publish: re-running
-  # the failed job repeats only the move.
+  # the failed job repeats only the move. It runs one script of the project, from the release tag the
+  # package job found on master, and installs no dependencies.
   next:
     name: next ${{ needs.package.outputs.version }}
     needs: [package, npm]

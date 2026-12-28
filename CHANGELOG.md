@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- The npm package of a release is published by a job that runs only on a release and none of the project's code: it uploads the tarball a separate job, without access to npm, built and tested.
+- The npm package of a release is now the very tarball that passed the tests, published by a job that runs only on a release and runs none of the project's code.
 
 ## [0.29.0] - 2026-12-28
 
