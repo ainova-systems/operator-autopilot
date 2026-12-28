@@ -36,9 +36,9 @@ discovery does, on every cycle, for what it finds:
 | Field | Type | Limit | Meaning |
 |---|---|---|---|
 | `id` | string | 1-200 chars, no control characters | The event's own stable id. The same `id` is one event in the whole project, however many results carry it. |
-| `branch` | string | 1-255 chars, no whitespace | The git branch it happened to, exactly as `git branch` names it in the slot. |
+| `branch` | string | 1-255 chars, no whitespace, no single quote | The git branch it happened to, exactly as `git branch` names it in the slot. |
 | `kind` | string | 1-40 chars | What happened: a short lower-case word with dashes, such as `checks-failed`. |
-| `link` | string | at most 2000 chars, no whitespace | An `http` or `https` URL where the session reads what happened. |
+| `link` | string | at most 2000 chars, no whitespace, no single quote | An `http` or `https` URL where the session reads what happened. Write a single quote in it as `%27`; every other character of a URL, `&` included, is typed as it is. |
 | `at` | string | ISO 8601 with its zone (`Z` or `+02:00`), at most an hour ahead | When it happened, the same every time the event is returned. |
 
 At most 100 events per result; the ones after the first 100 are dropped. An event that breaks a rule is
@@ -46,8 +46,8 @@ dropped on its own, and the job's history records why (`events dropped`, with ea
 rule). An invalid event never fails the run: the rest of its result applies as it would without it. A
 runtime older than events ignores the field.
 
-There is no text field, so what somebody wrote never reaches the session through the runtime: the
-session opens the link and judges what it reads there.
+There is no text field: the session gets the kind, the branch and the link, opens the link and judges
+what it reads there. A branch name is still a name somebody chose, and so may be parts of a link.
 
 **Leave out what the session itself caused.** The runtime cannot tell who caused an event. When an agent
 answers a review comment or pushes a commit and discovery returns that answer, or that push, as an
@@ -67,8 +67,11 @@ Each host's daemon looks at an event once for the slots on its own host, on the 
 3. **The line** is typed when that session reads `idle` or `done`:
 
    ```text
-   [operator event] review-comment feature/export https://example.com/changes/7#comment-1187
+   [operator event] review-comment 'feature/export' 'https://example.com/changes/7#comment-1187'
    ```
+
+   The branch and the link are in single quotes, and neither may hold one: if the session closes just
+   before the line arrives, the shell left in the pane runs nothing taken from them.
 
    While it reads `working`, `blocked` or `unknown`, the event waits for that session. If the session
    closes first, or the slot has another branch by the time it is free, the event is over. Several

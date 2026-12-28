@@ -104,8 +104,10 @@ The kinds and every key are in the Operator repository's docs/manifest.md > Oper
   member that has `manual: true`, discovery may add `events` to its result - each
   `{id, branch, kind, link, at}`: a stable id, the git branch it happened to, a short lower-case word
   such as `review-comment`, an http(s) link, the ISO time it happened with its zone; at most 100 per
-  result - and the runtime types each new one, once, as a line with kind, branch and link into the agent
-  session the person has open in the slot that has the branch checked out. With no session open there,
+  result - and the runtime types each new one, once, as a line with the kind and, in single quotes, the
+  branch and the link into the agent session the person has open in the slot that has the branch checked
+  out. An event whose branch or link holds a single quote is dropped, with the reason in the job's
+  history: write `%27` for one in a link. With no session open there,
   nothing happens and nothing is kept for later. There is no text field: the session reads the link.
   Required when used: **leave out every event the session itself caused** - its own comments, replies
   and pushes. The runtime cannot tell who caused an event, so such an event is typed back into the

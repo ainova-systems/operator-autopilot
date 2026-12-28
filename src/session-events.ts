@@ -66,9 +66,13 @@ export function eventKey(id: string): string {
   return stableId('e', id);
 }
 
-/** The line typed into a session: nothing in it is text somebody wrote. */
+/**
+ * The line typed into a session. Should the session close just before it arrives, a shell reads the line:
+ * the marker and the kind are plain words there, and the single quotes keep it from running anything in a
+ * branch or a link, whose rules allow no single quote.
+ */
 export function eventLine(event: Pick<EventRequest, 'kind' | 'branch' | 'link'>): string {
-  return '[operator event] ' + event.kind + ' ' + event.branch + ' ' + event.link;
+  return '[operator event] ' + event.kind + " '" + event.branch + "' '" + event.link + "'";
 }
 
 function isWebLink(value: string): boolean {
@@ -90,9 +94,9 @@ export function parseEvents(raw: unknown, now = new Date()): { events: EventRequ
     if (!isObject(item)) { dropped.push(path + ': expected {id, branch, kind, link, at}'); return; }
     const { id, branch, kind, link, at } = item;
     if (typeof id !== 'string' || id.trim() === '' || id.length > EVENT_LIMITS.id || /\p{Cc}/u.test(id)) dropped.push(path + '.id: expected 1 to ' + EVENT_LIMITS.id + ' characters without control characters');
-    else if (typeof branch !== 'string' || branch === '' || branch.length > EVENT_LIMITS.branch || UNSEEN.test(branch)) dropped.push(path + '.branch: expected a branch name of 1 to ' + EVENT_LIMITS.branch + ' characters without whitespace');
+    else if (typeof branch !== 'string' || branch === '' || branch.length > EVENT_LIMITS.branch || UNSEEN.test(branch) || branch.includes("'")) dropped.push(path + '.branch: expected a branch name of 1 to ' + EVENT_LIMITS.branch + ' characters without whitespace or a single quote');
     else if (typeof kind !== 'string' || kind.length > EVENT_LIMITS.kind || !KIND.test(kind)) dropped.push(path + '.kind: expected a lower-case word with dashes, at most ' + EVENT_LIMITS.kind + ' characters');
-    else if (typeof link !== 'string' || link.length > EVENT_LIMITS.link || UNSEEN.test(link) || !isWebLink(link)) dropped.push(path + '.link: expected an http(s) URL without whitespace, at most ' + EVENT_LIMITS.link + ' characters');
+    else if (typeof link !== 'string' || link.length > EVENT_LIMITS.link || UNSEEN.test(link) || link.includes("'") || !isWebLink(link)) dropped.push(path + '.link: expected an http(s) URL without whitespace or a single quote, at most ' + EVENT_LIMITS.link + ' characters');
     else if (typeof at !== 'string' || !ISO_TIME.test(at) || Number.isNaN(Date.parse(at))) dropped.push(path + '.at: expected an ISO 8601 time with its zone');
     else if (Date.parse(at) - now.getTime() > CLOCK_SKEW_MS) dropped.push(path + '.at: lies in the future');
     else events.push({ id, branch, kind, link, at });

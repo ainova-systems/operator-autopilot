@@ -1,7 +1,8 @@
 import { after, test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Daemon } from './daemon.ts';
 import { HerdrRefusal, type Herdr, type HerdrPane } from './herdr.ts';
@@ -19,7 +20,7 @@ const LINK = 'https://example.com/changes/7#c1';
 const HOUR = 3_600_000;
 const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
 const event = (id: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ id, branch: 'feature/export', kind: 'review-comment', link: LINK, at: ago(60_000), ...extra });
-const LINE = '[operator event] review-comment feature/export ' + LINK;
+const LINE = `[operator event] review-comment 'feature/export' '${LINK}'`;
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 
@@ -316,11 +317,11 @@ test('each rule of an event is judged on its own, and the reason names the place
   const now = new Date('2026-12-20T12:00:00Z');
   const good = { id: 'e', branch: 'feature/x#1', kind: 'checks-failed', link: 'http://example.com/a?b=c&d', at: '2026-12-20T13:00:00+02:00' };
   assert.deepEqual(parseEvents([{ ...good, text: 'ignored' }], now), { events: [good], dropped: [] });
-  assert.equal(eventLine(good), '[operator event] checks-failed feature/x#1 http://example.com/a?b=c&d');
+  assert.equal(eventLine(good), `[operator event] checks-failed 'feature/x#1' 'http://example.com/a?b=c&d'`);
   const bad: [string, unknown][] = [
-    ['id', ''], ['id', 'x'.repeat(201)], ['id', 'a\nb'], ['branch', ''], ['branch', 'a b'], ['branch', 'a' + String.fromCodePoint(0x202e) + 'b'], ['branch', 7],
+    ['id', ''], ['id', 'x'.repeat(201)], ['id', 'a\nb'], ['branch', ''], ['branch', 'a b'], ['branch', 'a' + String.fromCodePoint(0x202e) + 'b'], ['branch', 7], ['branch', "it's"],
     ['kind', 'Review'], ['kind', 'two words'], ['kind', 'a--b'], ['kind', 'x'.repeat(41)],
-    ['link', 'ftp://example.com'], ['link', 'example.com/x'], ['link', 'https://'], ['link', 'https://example.com/a b'], ['link', 'https://example.com/\n'], ['link', 'https://example.com/' + 'x'.repeat(2000)],
+    ['link', 'ftp://example.com'], ['link', 'example.com/x'], ['link', 'https://'], ['link', 'https://example.com/a b'], ['link', 'https://example.com/\n'], ['link', 'https://example.com/' + 'x'.repeat(2000)], ['link', "https://example.com/it's"],
     ['at', 'yesterday'], ['at', '2026-12-20'], ['at', '2026-12-20T12:00:00'], ['at', '2026-12-20T14:00:00Z'],
   ];
   for (const [key, value] of bad) {
@@ -332,6 +333,48 @@ test('each rule of an event is judged on its own, and the reason names the place
   const many = parseEvents(Array.from({ length: EVENT_LIMITS.perResult + 2 }, () => good), now);
   assert.equal(many.events.length, EVENT_LIMITS.perResult);
   assert.deepEqual(many.dropped, ['events: 2 beyond the first 100 dropped']);
+});
+
+test('a shell that gets the line by accident runs nothing from the branch or the link', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'session-events-sh-'));
+  try {
+    /** The files a real shell leaves behind when the line reaches it. */
+    const ran = async (line: string): Promise<string[]> => {
+      const { error } = spawnSync('sh', { cwd: dir, input: line + '\n', encoding: 'utf8' });
+      assert.equal(error, undefined);
+      const files = await readdir(dir);
+      for (const file of files) await rm(join(dir, file));
+      return files;
+    };
+    const touch = 'touch${IFS}ran';
+    for (const hostile of [';' + touch, '|' + touch, '&' + touch, '&&' + touch + ';' + touch, '$(' + touch + ')', '`' + touch + '`', '>ran']) {
+      const link = 'https://example.com/x' + hostile;
+      assert.deepEqual(await ran('true ' + link), ['ran'], 'typed bare, this value runs: ' + hostile);
+      for (const extra of [{ branch: 'x' + hostile }, { link }]) {
+        const { events, dropped } = parseEvents([event('s', extra)]);
+        assert.deepEqual(dropped, []);
+        for (const parsed of events) assert.deepEqual(await ran(eventLine(parsed)), [], JSON.stringify(extra));
+        assert.equal(events.length, 1);
+      }
+      // The one character that would end the quotes never gets that far.
+      for (const extra of [{ branch: "x'" + hostile }, { link: "https://example.com/x'" + hostile }]) assert.deepEqual(parseEvents([event('q', extra)]).events, []);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a link with & is typed unchanged, and a single quote drops its event with the reason in the history', async () => {
+  const p = await project();
+  const t = terminal([session('p1', p.slot)]);
+  const daemon = await lead(p, { herdr: t.herdr });
+  const link = 'https://example.com/changes?id=7&tab=checks#c1';
+  const job = await publish(daemon, [event('a1', { link }), event('a2', { link: "https://example.com/it's" }), event('a3', { branch: "it's" })]);
+  assert.equal(job.status, 'done');
+  assert.deepEqual(t.typed, [['p1', `[operator event] review-comment 'feature/export' '${link}'`]]);
+  const history = job.history.find((entry) => entry.event === 'events dropped')?.detail ?? '';
+  assert.match(history, /^2 event\(s\) dropped: events\[1\]\.link: .*single quote.*; events\[2\]\.branch: .*single quote/);
+  assert.ok(!history.includes("it's"));
 });
 
 test('the manifest takes events: session on a manual member or group, and names the key otherwise', () => {
