@@ -292,7 +292,8 @@ test('on a real Mac the LaunchAgent starts operator run with the env file read, 
   const marker = join(home, 'started');
   mkdirSync(bin);
   writeFileSync(join(bin, 'operator'), `#!/bin/sh\nprintf '%s %s' "$*" "$OPERATOR_MANIFEST" > '${marker}'\nexec sleep 600\n`, { mode: 0o755 });
-  const host = { ...systemHost(), home, path: `${bin}:/usr/bin:/bin` };
+  // The stand-in is found through the PATH a new terminal would get, as the real one would be.
+  const host = { ...systemHost(), home, path: `${bin}:/usr/bin:/bin`, loginPath: () => `${bin}:/usr/bin:/bin`, nodeDir: bin };
   const manifest = manifestIn(home);
   const waitFor = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await new Promise((done) => setTimeout(done, 200)); return check(); };
   try {
