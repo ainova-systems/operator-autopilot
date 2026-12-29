@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `operator service install` writes the `PATH` a new terminal of yours gets instead of the calling shell's, so an agent session's temporary directories and repeated entries no longer reach the service; `--refresh-path` rewrites the `PATH` of an existing env file, and `operator service status` warns when that `PATH` repeats a directory or names one that is gone.
 - The npm package of a release is now the very tarball that passed the tests, published by a job that runs only on a release and runs none of the project's code.
 
 ## [0.29.0] - 2026-12-28

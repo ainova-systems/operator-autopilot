@@ -144,6 +144,7 @@ Options:
   --ttl <duration>      claim take/renew: how long the lease lasts (default 1h)
   --env-file <path>     service install: secrets file the service reads (OPERATOR_ENV_FILE)
   --no-start            service install: enable the service without starting it now
+  --refresh-path        service install: rewrite the PATH line of an existing env file from your login shell
   --json                Machine-readable output
   --log-level <level>   debug, info, warn or error (default info)
   -h, --help            This help
@@ -198,6 +199,7 @@ const options = {
   'source-ref': { type: 'string' },
   ref: { type: 'string' },
   'no-start': { type: 'boolean' },
+  'refresh-path': { type: 'boolean' },
   json: { type: 'boolean' },
   'log-level': { type: 'string' },
   help: { type: 'boolean', short: 'h' },
@@ -797,6 +799,12 @@ async function commandEvent(values: Values, positionals: string[]): Promise<numb
   return 0;
 }
 
+/** Warnings about the PATH a service env file holds, with the command that rewrites it. */
+function pathWarnings(problems: readonly string[], project: string): string[] {
+  if (problems.length === 0) return [];
+  return [`warning: the service's PATH, which jobs start with, has problems: ${problems.join('; ')}; rewrite it with \`operator service install ${project} --refresh-path\``];
+}
+
 async function commandService(values: Values, positionals: string[]): Promise<number> {
   const [action, project] = positionals;
   if (!action || !project) throw new UsageError('usage: operator service <install|uninstall|status> <project>');
@@ -810,10 +818,13 @@ async function commandService(values: Values, positionals: string[]): Promise<nu
         manifest: manifestPath(values.manifest),
         ...(values['env-file'] !== undefined ? { envFile: values['env-file'] } : {}),
         start: !values['no-start'],
+        ...(values['refresh-path'] ? { refreshPath: true } : {}),
       });
       print(values, report, () => [
         `${report.instance}: ${report.started ? 'enabled and started' : 'enabled'} (unit ${report.unit}, env file ${report.env}: ${report.envPath})`,
-        ...(report.env === 'kept' ? ['the existing env file was kept as it is; edit it to change the manifest or PATH'] : []),
+        ...(report.env === 'kept' ? ['the existing env file was kept as it is; edit it to change the manifest, or pass --refresh-path to rewrite its PATH'] : []),
+        ...(report.env === 'path-refreshed' ? ['the existing env file was kept; only its PATH was rewritten from your login shell'] : []),
+        ...pathWarnings(report.pathProblems, project),
         ...(report.secrets.length > 0 ? [`warning: ${moveSecretsAdvice({ env: report.envPath, credentials: credentialsFileFor(project) }, project, report.secrets)}`] : []),
         ...(report.manager === 'launchd'
           ? [`output goes to ${report.log}`, 'a LaunchAgent runs while you are logged in: on a Mac that runs unattended, turn on automatic login (System Settings > Users & Groups)']
@@ -834,7 +845,10 @@ async function commandService(values: Values, positionals: string[]): Promise<nu
     }
     case 'status': {
       const report = serviceStatus(project);
-      print(values, report, () => `${report.instance}: ${report.enabled}, ${report.active}; ${report.manager === 'launchd' ? 'plist' : 'unit'} ${report.unit ? 'present' : 'missing'}, env file ${report.env ? 'present' : 'missing'}${report.manager === 'launchd' ? '' : `, linger ${report.linger ? 'on' : 'off'}`}`);
+      print(values, report, () => [
+        `${report.instance}: ${report.enabled}, ${report.active}; ${report.manager === 'launchd' ? 'plist' : 'unit'} ${report.unit ? 'present' : 'missing'}, env file ${report.env ? 'present' : 'missing'}${report.manager === 'launchd' ? '' : `, linger ${report.linger ? 'on' : 'off'}`}`,
+        ...pathWarnings(report.pathProblems, project),
+      ].join('\n'));
       return report.active === 'active' ? 0 : 3;
     }
     default:
