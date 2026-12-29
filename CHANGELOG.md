@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- On Herdr Core, an interactive run whose turn ended on an error (`Send a message to try again`) and has no result is now nudged after `runtime.idleNudge` like an idle session, besides the root inbox hearing it is blocked; a dialog is still never nudged.
 - The npm package of a release is now the very tarball that passed the tests, published by a job that runs only on a release and runs none of the project's code.
 
 ## [0.29.0] - 2026-12-28

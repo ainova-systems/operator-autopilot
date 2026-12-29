@@ -86,10 +86,11 @@ installed on the host, asks which when both are (offering `hc`), and takes `--te
   runtime touches only the terminals it recorded starting. Each is kept (`hc run --keep`): after a
   restart it is back at the same address with a shell in its folder, and the runtime resumes the
   session there as it does in a herdr pane - the root session with its conversation, a run by its
-  retry. The status is the agent's own report (OSC 7501); `error` counts as `blocked`, and a
-  terminal that reports nothing - a shell - as `unknown`. Core names no agent session, so the retry
-  of an interrupted run never takes over a terminal that is still busy: it waits, as it does with a
-  herdr that does not say.
+  retry. The status is the agent's own report (OSC 7501); a terminal that reports nothing - a shell -
+  reads `unknown`, and `error` counts as `blocked`, except that an interactive run whose turn ended
+  on an error without a result is also nudged as an idle one (`runtime.idleNudge`). Core names no
+  agent session, so the retry of an interrupted run never takes over a terminal that is still busy:
+  it waits, as it does with a herdr that does not say.
 
 Whichever terminal it is, what needs a person reaches the communication session too, when the
 project has root sessions: a run whose agent is blocked (with what it asks, when the terminal says),
