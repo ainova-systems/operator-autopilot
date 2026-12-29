@@ -47,7 +47,7 @@ test('install writes the unit and a private env file, then enables and starts th
   const host = fakeHost({}, { 'loginctl show-user me --property=Linger': { code: 0, stdout: 'Linger=yes\n', stderr: '' } });
   const manifest = manifestIn(host.home);
   const report = installService({ project: 'demo', manifest, start: true }, host);
-  assert.deepEqual(report, { instance: 'operator@demo.service', unit: 'written', env: 'written', envPath: envPath(host, 'demo'), pathProblems: [], secrets: [], started: true, linger: true, manager: 'systemd' });
+  assert.deepEqual(report, { instance: 'operator@demo.service', unit: 'written', env: 'written', envPath: envPath(host, 'demo'), pathProblems: [], pathFrom: 'calling-shell', secrets: [], started: true, linger: true, manager: 'systemd' });
   assert.doesNotMatch(readFileSync(envPath(host, 'demo'), 'utf8'), /KEY|TOKEN|SECRET/, 'the env file it writes holds settings only');
   assert.equal(readFileSync(unitPath(host), 'utf8'), SERVICE_UNIT);
   assert.equal(readFileSync(envPath(host, 'demo'), 'utf8'), `OPERATOR_MANIFEST=${manifest}\nPATH=${join(host.home, 'opt-bin')}:/usr/bin\n`);
@@ -181,7 +181,7 @@ test('on macOS install writes a LaunchAgent that sources the same env file, then
   const manifest = manifestIn(host.home);
   const report = installService({ project: 'demo', manifest, start: true }, host);
   const log = join(host.home, 'Library', 'Logs', 'operator', 'demo.log');
-  assert.deepEqual(report, { instance: 'operator.demo', unit: 'written', env: 'written', envPath: envPath(host, 'demo'), pathProblems: [], secrets: [], started: true, linger: false, manager: 'launchd', log });
+  assert.deepEqual(report, { instance: 'operator.demo', unit: 'written', env: 'written', envPath: envPath(host, 'demo'), pathProblems: [], pathFrom: 'calling-shell', secrets: [], started: true, linger: false, manager: 'launchd', log });
   assert.equal(readFileSync(plistPath(host), 'utf8'), launchdPlist('demo', envPath(host, 'demo'), log));
   assert.equal(readFileSync(envPath(host, 'demo'), 'utf8'), `OPERATOR_MANIFEST=${manifest}\nPATH=${join(host.home, 'opt-bin')}:/usr/bin\n`, 'the env file is the one systemd reads');
   assert.equal(statSync(envPath(host, 'demo')).mode & 0o777, 0o600);
@@ -337,6 +337,7 @@ test('install takes the PATH from the login shell, so a calling session\'s own d
   assert.match(text, new RegExp(`^PATH=${[node, local, tools, '/usr/bin', later].join(':')}$`, 'm'), 'node first, then the login PATH once each, nothing else');
   assert.doesNotMatch(text, /guard/);
   assert.deepEqual(report.pathProblems, []);
+  assert.equal(report.pathFrom, 'terminal');
 });
 
 test('without a login shell the calling PATH is cleaned of repeats and relative entries', () => {
@@ -344,7 +345,7 @@ test('without a login shell the calling PATH is cleaned of repeats and relative 
   const [a, b] = dirsIn(host.home, 'a', 'b');
   const later = join(host.home, 'not-yet');
   const path = servicePath({ path: `${a}:${b}:${a}::relative:${later}:/usr/bin`, loginPath: () => undefined, nodeDir: b! });
-  assert.equal(path, `${a}:${b}:${later}:/usr/bin`, 'node\'s directory already on it keeps its place; one a tool creates later stays');
+  assert.deepEqual(path, { path: `${a}:${b}:${later}:/usr/bin`, from: 'calling-shell' }, 'node\'s directory already on it keeps its place; one a tool creates later stays');
   assert.equal(servicePath({ path: undefined, loginPath: () => undefined, nodeDir: b! }), undefined, 'no PATH at all writes none');
   assert.equal(servicePath({ path: 'relative', loginPath: () => undefined, nodeDir: 'also-relative' }), undefined);
 });
@@ -356,6 +357,27 @@ test('pathProblems names a gone, relative or repeated directory, and nothing in 
   assert.deepEqual(pathProblems(`${a}:/usr/bin`), []);
   assert.deepEqual(pathProblems(`${a}:${gone}:bin:${a}:`), [`${gone} does not exist`, 'bin is not an absolute directory', `${a} is listed more than once`]);
   assert.deepEqual(pathProblems(`${a}:${later}`, [a!, later]), [], 'a missing directory a new terminal names too is expected, not a problem');
+  assert.deepEqual(pathProblems(''), ['it is empty, so jobs find no command by name']);
+  assert.deepEqual(pathProblems('  '), ['it is empty, so jobs find no command by name']);
+  let asked = 0;
+  assert.deepEqual(pathProblems(`${a}:/usr/bin`, () => { asked++; return []; }), []);
+  assert.equal(asked, 0, 'with no directory missing the shell is never asked');
+  assert.deepEqual(pathProblems(`${gone}:${later}`, () => { asked++; return [later]; }), [`${gone} does not exist`]);
+  assert.equal(asked, 1, 'and asked once however many are missing');
+});
+
+test('install asks the shell once, and status asks it only when a directory is missing', () => {
+  const host = fakeHost();
+  let asked = 0;
+  const counting = { ...host, loginPath: () => { asked++; return `${join(host.home, 'opt-bin')}:${join(host.home, 'gone')}`; } };
+  installService({ project: 'demo', manifest: manifestIn(host.home), start: false }, counting);
+  assert.equal(asked, 1, 'writing the PATH and judging it share one answer');
+  installService({ project: 'demo', manifest: manifestIn(host.home), start: false, refreshPath: true }, counting);
+  assert.equal(asked, 2);
+  asked = 0;
+  writeFileSync(envPath(host, 'demo'), `PATH=${join(host.home, 'opt-bin')}:/usr/bin\n`);
+  assert.deepEqual(serviceStatus('demo', counting).pathProblems, []);
+  assert.equal(asked, 0, 'a PATH whose directories all exist never runs the user\'s profile');
 });
 
 test('a kept env file with a broken PATH is reported, and --refresh-path rewrites only its PATH line', () => {
@@ -404,6 +426,11 @@ test('the login shell starts from the system PATH, not this process\'s, and a gr
   const picky = join(home, 'picky-sh');
   writeFileSync(picky, '#!/bin/sh\ncase "$1" in -i) exit 2;; esac\nexec /bin/sh "$@"\n', { mode: 0o755 });
   assert.equal(loginShellPath(picky, home)?.split(':')[0], bin);
+  // A profile that waits - here a sleep, in life a prompt - is ended at the timeout, even interactive.
+  writeFileSync(join(home, '.profile'), 'sleep 5\n');
+  const started = Date.now();
+  assert.equal(loginShellPath('/bin/sh', home, 300), undefined, 'a shell that does not answer in time gives no PATH');
+  assert.ok(Date.now() - started < 3000, `both attempts ended at the timeout, took ${Date.now() - started}ms`);
   writeFileSync(join(home, '.profile'), 'exit 3\n');
   assert.equal(loginShellPath('/bin/sh', home), undefined, 'a login shell that fails gives no PATH');
   assert.equal(loginShellPath(join(home, 'no-such-shell'), home), undefined);

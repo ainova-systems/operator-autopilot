@@ -824,6 +824,7 @@ async function commandService(values: Values, positionals: string[]): Promise<nu
         `${report.instance}: ${report.started ? 'enabled and started' : 'enabled'} (unit ${report.unit}, env file ${report.env}: ${report.envPath})`,
         ...(report.env === 'kept' ? ['the existing env file was kept as it is; edit it to change the manifest, or pass --refresh-path to rewrite its PATH'] : []),
         ...(report.env === 'path-refreshed' ? ['the existing env file was kept; only its PATH was rewritten from your login shell'] : []),
+        ...(report.pathFrom === 'calling-shell' ? ['warning: your shell gave no PATH when started as a new terminal, so the PATH written is this shell\'s; check it in the env file, since a directory this session added for itself is gone once it ends'] : []),
         ...pathWarnings(report.pathProblems, project),
         ...(report.secrets.length > 0 ? [`warning: ${moveSecretsAdvice({ env: report.envPath, credentials: credentialsFileFor(project) }, project, report.secrets)}`] : []),
         ...(report.manager === 'launchd'

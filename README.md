@@ -744,12 +744,13 @@ on Linux, launchd on macOS - with the same command and the same files. It writes
 with, then installs and starts the service. That `PATH` is the one a new terminal of yours gets - your
 shell asked fresh, rc files included - with the directory of the `node` that ran the command in front,
 each directory once; directories the calling shell added for itself alone, such as an agent session's
-own, stay out. An existing env file is kept as it is; `--refresh-path` rewrites its `PATH` line, and
-only that line. `uninstall` stops the service and keeps the env file; running jobs are detached and
-finish on their own, so `operator pause --wait` first lets them end. `operator service status
-<project>` says whether it is enabled and running, and warns when the env file's `PATH` repeats a
-directory or names one that is gone. Elsewhere, run `operator run` under the host's own service
-manager.
+own, stay out. A shell that gives no answer within ten seconds is not used: the calling shell's
+`PATH` is written instead, cleaned the same way, and the install warns so you can check it. An
+existing env file is kept as it is; `--refresh-path` rewrites its `PATH` line, and only that line.
+`uninstall` stops the service and keeps the env file; running jobs are detached and finish on their
+own, so `operator pause --wait` first lets them end. `operator service status <project>` says whether
+it is enabled and running, and warns when the env file's `PATH` is empty, repeats a directory or names
+one that is gone. Elsewhere, run `operator run` under the host's own service manager.
 
 - **Linux** - the systemd user service `operator@<project>`: the unit goes to
   `~/.config/systemd/user/`, and the daemon's output to the journal
