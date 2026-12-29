@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The npm package of a release is now the very tarball that passed the tests, published by a job that runs only on a release and runs none of the project's code.
+
 ## [0.29.0] - 2026-12-28
 
 - On macOS a repeat `operator service install` that reloads a changed LaunchAgent tries the load again for a few seconds when launchd is still taking the old agent down, instead of failing with `Bootstrap failed: 5`.
