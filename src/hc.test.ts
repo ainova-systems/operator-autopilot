@@ -53,15 +53,21 @@ test('a job\'s terminal carries its project id, workflow and subject, a root ses
   assert.deepEqual(calls.at(-1), ['label', 't7', 'operator.subject=item-2']);
 });
 
-test('a terminal reads in herdr\'s words: its own status, unknown when it reports none, error as blocked', async () => {
+test('a terminal reads in herdr\'s words: its own status, unknown when it reports none, error as blocked unless asked for it', async () => {
   assert.equal(hcStatus({ address: 't1', status: null }), 'unknown');
   assert.equal(hcStatus({ address: 't1', status: { state: 'working' } }), 'working');
   assert.equal(hcStatus({ address: 't1', status: { state: 'done' } }), 'done');
   assert.equal(hcStatus({ address: 't1', status: { state: 'blocked' } }), 'blocked');
   assert.equal(hcStatus({ address: 't1', status: { state: 'error' } }), 'blocked');
+  assert.equal(hcStatus({ address: 't1', status: { state: 'error' } }, { error: true }), 'error');
+  assert.equal(hcStatus({ address: 't1', status: { state: 'blocked' } }, { error: true }), 'blocked', 'a dialog stays blocked');
   let answer = terminal({ status: { state: 'idle', app: 'claude-code' } });
   const hc = createHc('demo', async () => answer);
   assert.equal(await hc.agentStatus('t7'), 'idle');
+  answer = terminal({ status: { state: 'error', app: 'claude-code', msg: 'API Error' } });
+  assert.equal(await hc.agentStatus('t7'), 'blocked', 'an erroring terminal is never closed or reused');
+  assert.equal(await hc.agentStatus('t7', { error: true }), 'error');
+  answer = terminal({ status: { state: 'idle', app: 'claude-code' } });
   assert.equal(await hc.agentSession('t7'), undefined, 'Core names no session, so a busy terminal is never taken over');
   answer = terminal({ state: 'finished' });
   await assert.rejects(hc.agentStatus('t7'), (error: unknown) => error instanceof HerdrRefusal && error.reason === 'pane_not_found');
