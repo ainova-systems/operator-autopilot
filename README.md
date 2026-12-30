@@ -699,7 +699,7 @@ operator pause --wait [--reason text] [--timeout 2h] [--host h]   # finish runni
 operator resume [--host h]                      # also happens by itself when the service starts again
 operator cooldown clear <claude|codex> [--host h]   # the provider's usage is back before its reported reset
 operator order <host> update|restart  |  operator orders [--host h]   # a fixed action for another host's daemon, and what each did
-operator service install <project> --manifest operator.yaml [--env-file secrets.env] [--no-start]
+operator service install <project> --manifest operator.yaml [--env-file secrets.env] [--no-start] [--refresh-path]
 operator service status <project>  |  operator service uninstall <project>
 ```
 
@@ -741,11 +741,17 @@ A project set up before this split may keep its key in `<project>.env`; it keeps
 
 `operator service install` runs the daemon as a user service under the host's own manager - systemd
 on Linux, launchd on macOS - with the same command and the same files. It writes
-`~/.config/operator/<project>.env` with the manifest, the secrets file and your current `PATH`, which
-the jobs start with, then installs and starts the service. An existing env file is kept as it is.
+`~/.config/operator/<project>.env` with the manifest, the secrets file and the `PATH` the jobs start
+with, then installs and starts the service. That `PATH` is the one a new terminal of yours gets - your
+shell asked fresh, rc files included - with the directory of the `node` that ran the command in front,
+each directory once; directories the calling shell added for itself alone, such as an agent session's
+own, stay out. A shell that gives no answer within ten seconds is not used: the calling shell's
+`PATH` is written instead, cleaned the same way, and the install warns so you can check it. An
+existing env file is kept as it is; `--refresh-path` rewrites its `PATH` line, and only that line.
 `uninstall` stops the service and keeps the env file; running jobs are detached and finish on their
 own, so `operator pause --wait` first lets them end. `operator service status <project>` says whether
-it is enabled and running. Elsewhere, run `operator run` under the host's own service manager.
+it is enabled and running, and warns when the env file's `PATH` is empty, repeats a directory or names
+one that is gone. Elsewhere, run `operator run` under the host's own service manager.
 
 - **Linux** - the systemd user service `operator@<project>`: the unit goes to
   `~/.config/systemd/user/`, and the daemon's output to the journal
