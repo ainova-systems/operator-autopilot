@@ -1943,18 +1943,20 @@ export class Daemon {
    * A blocked pane is the owner's to answer. An interactive session that ended its turn without a
    * result reads the same from outside whether it waits on its own background work or stopped
    * short, so after `idleNudge` it is asked to write its result or say what it waits for; a second
-   * silence nudges again, and a third tells the owner. Waiting is fine; stopping short is not.
+   * silence nudges again, and a third tells the owner. Waiting is fine; stopping short is not. A
+   * session whose turn ended on an error is told to the owner as blocked, and nudged as an idle one:
+   * it waits for a typed message, which a dialog does not take.
    */
   private async watchPane(job: JobRecord, paneId: string, runDir: string): Promise<void> {
-    const status = await this.herdr.agentStatus(paneId).catch(() => undefined);
-    await this.watchBlocked(job, paneId, status);
+    const status = await this.herdr.agentStatus(paneId, { error: true }).catch(() => undefined);
+    await this.watchBlocked(job, paneId, status === 'error' ? 'blocked' : status);
     const limit = this.manifest.runtime.idleNudgeMs;
     if (limit <= 0 || this.operation(job)?.kind !== 'interactive') return;
     // A session whose result is written is handing it over, not stopping short.
     if (await resultWritten(runPath(runDir, 'result'))) { this.idle.delete(job.id); return; }
     const state = this.idle.get(job.id) ?? { nudges: 0, warned: false };
     this.idle.set(job.id, state);
-    if (status !== 'done' && status !== 'idle') { delete state.since; return; }
+    if (status !== 'done' && status !== 'idle' && status !== 'error') { delete state.since; return; }
     // A result the contract rejects is told at once, once per distinct set of problems, whatever the
     // idle nudges already spent: the session believes it is done, and only its rewrite ends the run.
     // One it ignores falls back to the idle nudges and the owner's notification below.

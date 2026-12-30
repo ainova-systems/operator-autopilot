@@ -70,7 +70,12 @@ export interface Herdr {
   setTitle(paneId: string, title: string): Promise<void>;
   /** `gone` when the tab was already closed, for example by hand. */
   closeTab(tabId: string): Promise<'closed' | 'gone'>;
-  agentStatus(paneId: string): Promise<string | undefined>;
+  /**
+   * The agent's status in herdr's words. With `error`, a program that reports its turn ended on an
+   * error reads `error`, where it otherwise reads `blocked`; a terminal that cannot tell them apart
+   * ignores it.
+   */
+  agentStatus(paneId: string, options?: { error?: boolean }): Promise<string | undefined>;
   /** The id of the agent session herdr detected in the pane; undefined when it names none. */
   agentSession(paneId: string): Promise<string | undefined>;
   /**

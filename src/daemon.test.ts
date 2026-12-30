@@ -1163,6 +1163,67 @@ test('each time a session becomes blocked, the root inbox hears what it asks, on
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
 });
 
+for (const reading of ['error', 'blocked'] as const) {
+  test(reading === 'error'
+    ? 'a session whose turn ended on an error is told as blocked once, nudged as an idle one, and its tab is not closed while it errors'
+    : 'a session at a dialog is told as blocked once and never nudged, and its tab is not closed while it is blocked', async () => {
+    // A tab kept after its run is closed only once its pane is free.
+    const p = await project({ topLevel: 'root: { monitor: false }', extraOperations: '      idle:     { kind: interactive, engine: command, command: node scripts/idle.mjs, placement: herdr, keepTab: 1s, timeout: 5m }' });
+    await writeFile(join(p.root, 'scripts', 'idle.mjs'), [
+      "import { existsSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      "import { dataDir, describeIfAsked, writeResult } from './lib.mjs';",
+      'describeIfAsked();',
+      "const release = join(dataDir(), 'release');",
+      "const timer = setInterval(() => { if (existsSync(release)) { writeResult({ status: 'done', message: 'released' }); clearInterval(timer); } }, 100);",
+    ].join('\n'));
+    p.manifest.runtime.idleNudgeMs = 300;
+    const notes: string[] = [];
+    const typed: string[] = [];
+    const closes: string[] = [];
+    const base = hostingHerdr(notes);
+    let status: string = reading;
+    let tabs = 0;
+    const daemon = p.daemon({ herdr: {
+      ...base,
+      // As Herdr Core answers: an error reads `error` only to a caller that asks for it, else `blocked`.
+      agentStatus: async (_pane, options) => (status === 'error' && !options?.error ? 'blocked' : status),
+      agentDetail: async () => (status === 'error' ? 'API Error: The response stopped arriving' : 'permission: trust this folder'),
+      // The run's tab and the communication session's are two tabs.
+      createTab: async () => { tabs += 1; return { tabId: `wT:t${tabs}`, paneId: `wT:p${tabs}`, workspaceId: 'wT' }; },
+      closeTab: async (tabId) => { closes.push(tabId); return 'closed'; },
+      runInPane: async (pane, command) => { if (command.startsWith('operator:')) typed.push(command); else if (command.includes('job-exec')) await base.runInPane(pane, command); },
+    } });
+    const notices = async (): Promise<string[]> => (await p.backend.docs.list<InboxItem>(ROOT_INBOX_COLLECTION)).map((item) => item.value.text).filter((text) => text.includes('is blocked'));
+    await daemon.acquireLeader();
+    await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'idle', subject: 'pr-9', input: {}, trigger: { id: `reading-${reading}`, name: 'test', kind: 'manual' } });
+    if (reading === 'error') {
+      await pollUntil(daemon, async () => notes.some((note) => note.includes('is idle')), 30_000);
+      assert.equal(typed.length, 2);
+      assert.match(typed[0] ?? '', /idle for \d+ min without a result.*write your result now/);
+      assert.equal(notes.filter((note) => note.includes('is idle')).length, 1);
+    } else {
+      await pollUntil(daemon, async () => (await notices()).length === 1, 30_000);
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) { await daemon.poll(); await sleep(200); }
+      assert.deepEqual(typed, [], 'nothing is typed into a dialog');
+      assert.equal(notes.filter((note) => note.includes('is idle')).length, 0);
+    }
+    assert.equal((await notices()).length, 1, 'one blocked notice for the episode');
+    // The run ends with its result; its kept tab waits while the pane still reads as the person's.
+    await writeFile(join(p.data, 'release'), '1');
+    await pollUntil(daemon, async () => (await jobsBy(daemon, 'idle', 'pr-9'))[0]?.status === 'done', 30_000);
+    // Pending closes are tried again a minute apart, so the polls run on later clocks.
+    const later = Date.now() + 3_600_000;
+    for (let i = 1; i <= 3; i += 1) await daemon.poll(new Date(later + i * 120_000));
+    assert.deepEqual(closes, [], `a ${reading} pane is not closed past keepTab`);
+    assert.ok(p.lines.some((line) => line.includes('a herdr tab is in use;') && line.includes('status=blocked')), 'its close waits as for a blocked pane');
+    status = 'idle';
+    await daemon.poll(new Date(later + 600_000));
+    assert.deepEqual(closes, ['wT:t1'], 'the run\'s tab closes once its pane is free');
+  });
+}
+
 test('an idle session whose result breaks the contract is told what to fix, then nudged and reported if it ignores it, and its rewrite ends the run', async () => {
   const p = await project({ extraOperations: '      idle:     { kind: interactive, engine: command, command: node scripts/idle-invalid.mjs, placement: herdr, timeout: 5m }' });
   await writeFile(join(p.root, 'scripts', 'idle-invalid.mjs'), [
