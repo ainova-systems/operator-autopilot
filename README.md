@@ -370,7 +370,8 @@ timer / trigger ─▶ job (deduped) ─▶ pool slot ─▶ run: script, agent 
   without its question dialog and plan mode, so a run asks the person through a `needs-input` result
   instead of waiting in a tab nobody watches. An interactive session whose pane reads `done` or `idle` for
   `runtime.idleNudge` (default 20m, `off` to disable) without a result is asked, in the session, to
-  write its result or say what it waits for; after two such nudges the owner is notified once. A
+  write its result or say what it waits for; after two such nudges the owner is notified once. On
+  Herdr Core a session whose turn ended on an error is nudged the same way; one at a dialog never is. A
   session waiting on its own background work answers and keeps waiting. A session that goes idle
   after writing a result the contract rejects is told at once what is wrong, once per distinct set of
   problems, whatever nudges were already spent, since nothing reads that file; one it ignores is

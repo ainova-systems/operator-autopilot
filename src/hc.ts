@@ -109,12 +109,14 @@ function parse(stdout: string, command: string): Record<string, unknown> {
 /**
  * The status the runtime reads, in herdr's words: the program's own OSC 7501 word, `unknown` when it
  * reports none (a shell, or an agent not started yet), and `blocked` for `error`, which waits on a
- * person as a dialog does and must be neither closed nor nudged.
+ * person as a dialog does and must never be closed or reused. Asked with `error`, it reads `error`:
+ * unlike a dialog, a turn that ended on an error (`Send a message to try again`) takes a typed
+ * message, so the idle nudge may ask it to go on.
  */
-export function hcStatus(terminal: HcTerminal): string {
+export function hcStatus(terminal: HcTerminal, options: { error?: boolean } = {}): string {
   const word = terminal.status?.state;
   if (!word) return 'unknown';
-  return word === 'error' ? 'blocked' : word;
+  return word === 'error' && !options.error ? 'blocked' : word;
 }
 
 /** One reply of Core's JSON-RPC: its result, or its error kind. */
@@ -401,8 +403,8 @@ export function createHc(project: string, exec: HcExec = defaultHcExec, readDoc:
       }
       return 'closed';
     },
-    async agentStatus(paneId: string): Promise<string | undefined> {
-      return hcStatus(await get(paneId));
+    async agentStatus(paneId: string, options?: { error?: boolean }): Promise<string | undefined> {
+      return hcStatus(await get(paneId), options);
     },
     async agentDetail(paneId: string): Promise<string | undefined> {
       const status = (await get(paneId)).status;
