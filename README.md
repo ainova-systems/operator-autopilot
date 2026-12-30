@@ -463,7 +463,7 @@ pools:
 - **Monitor.** A job that fails after its retries, one queued longer than `stuckAfter`, or a host
   that needs a look (below) queues one run of the operation `monitor` in the reserved workflow `root` with the event as its input;
   `operator event <name>` raises one by hand or from a script. Each run is a fresh Claude session in
-  the root that finds out what happened, re-runs what was passing, fixes the project's workflow in a
+  the root, run headless with no tab (its output is in the run's log), that finds out what happened, re-runs what was passing, fixes the project's workflow in a
   detached worktree, or asks the person (`needs-input`, answered with `operator trigger root answer`).
   Its runs are ordinary jobs, so `operator jobs` shows them. With several hosts each host runs its
   own monitor, one run at a time, for what happens there: a failure on the host that recorded it, a
