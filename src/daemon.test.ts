@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { JsonObject } from './contract.ts';
 import { enqueue, type JobRecord } from './jobs.ts';
 import { Pools } from './pools.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -112,6 +113,56 @@ test('a timer slot fires once however often the daemon ticks', async () => {
   assert.equal((await jobsBy(daemon, 'discover')).length, 1);
   await restarted.tick(new Date('2026-10-23T10:01:05Z'));
   assert.equal((await jobsBy(daemon, 'discover')).length, 2);
+});
+
+test('an interval adds no job while the one of an earlier slot still waits to start', async () => {
+  const p = await project();
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  // The daemon that queued this slot started nothing, as on a host that stalled.
+  const queued = await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'discover', subject: '', input: {}, trigger: { id: 'every:0:2026-10-23T09:59:00.000Z', name: 'every 60s', kind: 'timer' } });
+  await daemon.tick(new Date('2026-10-23T10:00:05Z'));
+  assert.deepEqual((await jobsBy(daemon, 'discover')).map((job) => job.id), [queued.id]);
+  await pollUntil(daemon, async () => (await jobsBy(daemon, 'discover'))[0]?.status === 'noop');
+  await daemon.tick(new Date('2026-10-23T10:01:05Z'));
+  assert.equal((await jobsBy(daemon, 'discover')).length, 2);
+});
+
+/** A job an earlier slot queued that waits for its provider's usage limit. */
+async function waitingForProvider(daemon: Daemon, triggerId: string, input: JsonObject = {}): Promise<string> {
+  const until = '2099-01-01T00:00:00.000Z';
+  const { id } = await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'discover', subject: '', input, trigger: { id: triggerId, name: 'every 60s', kind: 'timer' }, notBefore: until });
+  await daemon.jobs.update(id, (job) => { job.quotaWait = { id: 'limit', provider: 'claude', detectedAt: '2026-10-23T09:59:00.000Z', until, reason: 'usage limit', explicitReset: true }; return job; });
+  return id;
+}
+
+test('an interval adds no job while the one of an earlier slot waits for its provider', async () => {
+  const p = await project();
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  const id = await waitingForProvider(daemon, 'every:0:2026-10-23T09:59:00.000Z');
+  await daemon.tick(new Date('2026-10-23T10:00:05Z'));
+  assert.deepEqual((await jobsBy(daemon, 'discover')).map((job) => job.id), [id]);
+});
+
+test('an interval still fires while only another trigger, or its own earlier input, has a job waiting', async () => {
+  const p = await project();
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await waitingForProvider(daemon, 'every:10:2026-10-23T09:59:00.000Z');
+  await waitingForProvider(daemon, 'every:0:2026-10-23T09:59:00.000Z', { from: 'an older manifest' });
+  await daemon.tick(new Date('2026-10-23T10:00:05Z'));
+  assert.ok((await jobsBy(daemon, 'discover')).some((job) => job.trigger.id === 'every:0:2026-10-23T10:00:00.000Z'));
+});
+
+test('an interval still fires while a retry waits out its delay or another trigger has a job queued', async () => {
+  const p = await project();
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'discover', subject: '', input: {}, trigger: { id: 'every:0:2026-10-23T09:59:00.000Z', name: 'every 60s', kind: 'timer' }, notBefore: '2099-01-01T00:00:00.000Z' });
+  await discover(p, 'by-hand');
+  await daemon.tick(new Date('2026-10-23T10:00:05Z'));
+  assert.equal((await jobsBy(daemon, 'discover')).length, 3);
 });
 
 test('a full pool queues the job and says why', async () => {

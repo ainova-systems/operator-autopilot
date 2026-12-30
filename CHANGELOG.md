@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- An `every` trigger no longer adds a job while its job of an earlier interval has not started, so hours in which nothing starts, a provider's usage limit included, no longer leave a queue of identical jobs.
 - The npm package of a release is now the very tarball that passed the tests, published by a job that runs only on a release and runs none of the project's code.
 
 ## [0.29.0] - 2026-12-28
