@@ -246,7 +246,7 @@ Each trigger sets exactly one of `every`, `cron` or `on`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `every` | duration | | Start `run` once per interval, on slots aligned to the clock. A slot missed while no daemon ran is not replayed. |
+| `every` | duration | | Start `run` once per interval, on slots aligned to the clock. A slot missed while no daemon ran is not replayed, and a slot is dropped while this trigger's job of an earlier slot has not started yet, whatever it waits for; only a retry waiting out its delay does not count. |
 | `cron` | five-field cron expression | | Start `run` on this schedule, in the workflow's `timezone`: minute, hour, day of month, month, day of week (0-7, Sunday is 0 or 7), each `*`, a number, a range `a-b`, a list `a,b` or a step `*/n`; no month or weekday names. Missed minutes are not replayed. |
 | `on` | name | | Start `run` when `operator trigger <workflow> <name>` delivers this name, or resume a wait that names it. |
 | `run` | operation name | required | The operation to start. |

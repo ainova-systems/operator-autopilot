@@ -21,6 +21,7 @@ import { jobTitle, openHerdrTab, prepareRun, runDirFor, startHeadless, startInHe
 import { END_MS, EndingLocks, endOwnedLock, RETAKE_WITHIN_MS, retakeLock } from './locks.ts';
 import { errorText, type Logger } from './log.ts';
 import { hostname } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { declaredHosts, isLocal, ManifestError, namesHosts, parseManifest, ROOT_WORKFLOW, thisHost, type Manifest, type OperationSpec, type WorkspaceMember } from './manifest.ts';
 import { lastAssistantMessage } from './activity.ts';
 import { droppedDetail, keyOf, NOTE_LIMITS, NOTE_PENDING_MS, noteLine, NoteStore, parseNotes, type NoteRecord } from './notes.ts';
@@ -36,7 +37,7 @@ import { ageMs, processAlive, processIdentity, sameProcess, readJsonFile, runPat
 import type { Acquired, StateBackend } from './state/types.ts';
 import { capabilityProblems, fileStateProblem, openState } from './state/open.ts';
 import { startEnvironment } from './env.ts';
-import { dueFirings } from './triggers.ts';
+import { dueFirings, type TimerFiring } from './triggers.ts';
 import { WaitStore } from './waits.ts';
 
 export interface DaemonOptions {
@@ -135,6 +136,18 @@ export function leaderKey(hostScope: string | undefined): string {
 
 /** How often a daemon reads the orders other hosts left for it. */
 const ORDER_PASS_MS = 30_000;
+
+/**
+ * Whether `job` is one an earlier slot of the same interval queued and that has not started yet, a
+ * wait for its provider included. It does the same work once it starts, so another one behind it would
+ * only lengthen the queue. A retry waiting out its delay does not count, nor does a cron, whose slots
+ * are times someone chose.
+ */
+function waitsForSameInterval(job: JobRecord, { workflow, trigger }: TimerFiring, now: Date): boolean {
+  if (trigger.kind !== 'every' || job.trigger.kind !== 'timer' || !job.trigger.id.startsWith(`every:${trigger.index}:`)) return false;
+  if (job.workflow !== workflow || job.operation !== trigger.run || job.subject !== trigger.subject || !isDeepStrictEqual(job.input, trigger.input)) return false;
+  return job.quotaWait !== undefined || !job.notBefore || Date.parse(job.notBefore) <= now.getTime();
+}
 
 /** A host's own monitor runs beside the primary's: one at a time on each host, not across them. */
 function exclusiveScope(job: JobRecord): string {
@@ -1143,9 +1156,17 @@ export class Daemon {
   }
 
   private async fireTimers(now: Date): Promise<void> {
+    let queued: JobRecord[] | undefined;
     for (const firing of dueFirings(this.manifest, now)) {
       const memoKey = `${firing.workflow}:${firing.trigger.index}`;
       if (this.timerMemo.get(memoKey) === firing.triggerId) continue;
+      if (firing.trigger.kind === 'every') queued ??= await this.jobs.list('queued');
+      const waiting = queued?.find((job) => waitsForSameInterval(job, firing, now));
+      if (waiting) {
+        this.timerMemo.set(memoKey, firing.triggerId);
+        this.log.debug('timer slot skipped: an earlier one still waits to start', { trigger: firing.triggerId, job: waiting.id });
+        continue;
+      }
       const { id, created } = await enqueue(this.jobs, {
         project: this.manifest.project,
         workflow: firing.workflow,
