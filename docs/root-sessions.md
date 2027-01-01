@@ -29,7 +29,7 @@ person ◀── chat ──▶ ROOT (the checkout holding operator.yaml)
 | Concept | What it is |
 |---|---|
 | **Root** | The checkout that holds `operator.yaml`: the main checkout, on the integration branch, never a worktree. It needs no declaration; the manifest's directory is the root. |
-| **Root sessions** | Agent sessions in the root, one herdr tab each, with a role. Two to start: **communication** and **monitor**. |
+| **Root sessions** | Agent sessions in the root, each with a role. Two to start: **communication**, in its own herdr tab, and **monitor**, which runs headless: one `claude -p` run per event that nobody talks to, its output in the run's log and its notices in the communication session. |
 | **Runtime** | Unchanged in kind: timers, triggers, jobs, dedupe, waits, leases, crash recovery. No model runs in it. |
 | **Discovery** | Still the default router: it reads the live state and requests the next operation per subject. |
 | **Slot** | A locked git worktree of the root checkout in which one task runs. Permanent or on demand. |

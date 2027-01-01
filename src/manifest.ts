@@ -373,7 +373,11 @@ function readWorktree(reader: Reader, spec: JsonObject, path: string, cwd: strin
   return { clean: Array.isArray(clean) ? clean.filter((entry): entry is string => typeof entry === 'string') : [] };
 }
 
-/** The monitor the root runs on the runtime's events: an agent in the main checkout, one event at a time. */
+/**
+ * The monitor the root runs on the runtime's events: an agent in the main checkout, one event at a
+ * time. It runs headless: `claude -p` answers and exits, so a tab would show output nobody can talk
+ * to; its output stays in the run's log and its notices reach the communication session.
+ */
 export function monitorOperation(rootSpec: RootSpec, instructionsFile: string): OperationSpec {
   const monitor = rootSpec.monitor ?? { stuckAfterMs: 2 * 3_600_000, timeoutMs: 3_600_000 };
   const project = rootSpec.instructions ? ` and this project's instructions in ${rootSpec.instructions}` : '';
@@ -386,8 +390,8 @@ export function monitorOperation(rootSpec: RootSpec, instructionsFile: string): 
     prompt: `Follow the monitor instructions in ${instructionsFile}${project}. The event is in the operation input file {input}. Write the operation result (contract 1) to {result}.`,
     thread: 'none',
     access: 'write',
-    placement: 'herdr',
-    keepTabMs: 30 * 60_000,
+    placement: 'headless',
+    keepTabMs: 0,
     tabs: 'per-job',
     timeoutMs: monitor.timeoutMs,
     retries: 0,
