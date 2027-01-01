@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.30.0] - 2027-01-01
+
 - An `every` trigger no longer adds a job while its job of an earlier interval has not started, so hours in which nothing starts, a provider's usage limit included, no longer leave a queue of identical jobs.
 - On Herdr Core, an interactive run whose turn ended on an error (`Send a message to try again`) and has no result is now nudged after `runtime.idleNudge` like an idle session, besides the root inbox hearing it is blocked; a dialog is still never nudged.
 - The root monitor runs headless instead of opening a herdr tab per event that showed `claude -p` output nobody could talk to; its output stays in the run's log and its notices still reach the communication session.
