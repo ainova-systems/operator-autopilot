@@ -428,7 +428,10 @@ test('a request for a subject a question was opened on during the run waits for 
   const daemon = p.daemon();
   await daemon.acquireLeader();
   // A question the run could see: its subject's request stands.
-  await daemon.waits.open('demo', 'demo', 'ask-pr-8', 1, { on: 'answer', subject: 'pr-8', key: 'q1', resume: 'sink', input: {} });
+  const seen = await daemon.waits.open('demo', 'demo', 'ask-pr-8', 1, { on: 'answer', subject: 'pr-8', key: 'q1', resume: 'sink', input: {} });
+  // A question counts as opened during the run when its millisecond is not before the run's start,
+  // and the run can start in the millisecond the question was opened: let the clock pass it first.
+  while (Date.now() <= Date.parse(seen.createdAt)) await sleep(1);
   await enqueue(daemon.jobs, { project: 'demo', workflow: 'demo', operation: 'emit', subject: '', input: {}, trigger: { id: 'look', name: 'test', kind: 'manual' } });
   await pollUntil(daemon, async () => (await jobsBy(daemon, 'emit'))[0]?.status === 'running');
   await daemon.waits.open('demo', 'demo', 'ask-pr-7', 1, { on: 'answer', subject: 'pr-7', key: 'q1', resume: 'sink', input: {} });
