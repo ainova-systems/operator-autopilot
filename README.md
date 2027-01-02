@@ -427,7 +427,8 @@ runs on the primary, so a discovery that pulls updates the primary's checkout al
 daemon run that command in the manifest's directory on its own host and restart itself when the
 manifest it pulled changed and it could start on it; a failing command, or a manifest it could not
 start on, is an ERROR on each run and the daemon keeps the manifest it runs on
-([docs/manifest.md > Control](docs/manifest.md#control)).
+([docs/manifest.md > Control](docs/manifest.md#control)). Hosts load a change minutes apart, so a job of
+an operation a host does not have yet waits for a while before it fails, as described there.
 
 A daemon of the manifest before it named hosts placed every job anywhere: hosted daemons wait while
 one still holds the project's leader lease, so stop it, then start the hosted ones.
