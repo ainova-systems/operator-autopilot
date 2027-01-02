@@ -144,6 +144,11 @@ export const UNKNOWN_OPERATION_GRACE_MS = 30 * 60_000;
 /** The least time a daemon that has just met such a job - after a start, a pause or a hold - gives its host to load a change. */
 const UNKNOWN_OPERATION_RESEEN_MS = 5 * 60_000;
 
+/** When a queued job was last queued: its latest queueing, interruption or scheduled retry, else its creation. */
+function queuedSince(job: JobRecord): number {
+  return Date.parse(job.history.findLast((entry) => entry.event === 'queued' || entry.event === 'interrupted' || entry.event === 'retry scheduled')?.at ?? job.createdAt);
+}
+
 /** How often a daemon reads the orders other hosts left for it. */
 const ORDER_PASS_MS = 30_000;
 
@@ -695,7 +700,7 @@ export class Daemon {
       }
       if (job.notBefore && Date.parse(job.notBefore) > now.getTime()) continue;
       if (job.stuckReported === job.attempt) continue;
-      const since = Date.parse(job.history.findLast((entry) => entry.event === 'queued' || entry.event === 'interrupted' || entry.event === 'retry scheduled')?.at ?? job.createdAt);
+      const since = queuedSince(job);
       if (now.getTime() - since < monitor.stuckAfterMs) continue;
       const host = await this.stuckHost(job);
       const raised = await raiseEvent(this.jobs, this.manifest, { name: 'stuck', id: `stuck:${job.id}:${job.attempt}`, subject: job.subject, detail: { job: jobSummary(job, 'queued', job.waitingFor), queuedSince: new Date(since).toISOString() }, ...(host ? { host } : {}) });
@@ -1215,7 +1220,7 @@ export class Daemon {
     // waits past twice the grace, so restarts, pauses and holds cannot keep it queued for ever.
     const everyMs = this.manifest.control?.everyMs ?? 0;
     const grace = UNKNOWN_OPERATION_GRACE_MS + everyMs;
-    const queuedFor = now.getTime() - Date.parse(job.createdAt);
+    const queuedFor = now.getTime() - queuedSince(job);
     if (queuedFor >= 2 * grace) return false;
     const since = this.unknownSince.get(job.id);
     if (since === undefined) {

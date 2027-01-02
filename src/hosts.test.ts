@@ -138,6 +138,43 @@ test('restarts do not keep a job of an operation no host has queued for ever', a
   assert.equal((await daemon.jobs.get(id))?.status, 'failed', 'a restart every few minutes no longer keeps it queued');
 });
 
+test('the wait counts from the latest queueing, so a retry queued later waits again', async () => {
+  const p = await hosted();
+  const daemon = p.daemon({ host: 'vm1' });
+  await daemon.acquireLeader();
+  const { id } = await enqueue(daemon.jobs, { project: 'demo', workflow: 'added', operation: 'collect', subject: '', input: {}, trigger: { id: 'added', name: 'test', kind: 'manual' } });
+  const created = Date.parse((await daemon.jobs.get(id))!.createdAt);
+  const retried = created + 3 * UNKNOWN_OPERATION_GRACE_MS;
+  await daemon.jobs.update(id, (job) => { job.history.push({ at: new Date(retried).toISOString(), event: 'retry scheduled' }); return job; });
+  await daemon.poll(new Date(retried + 1));
+  assert.equal((await daemon.jobs.get(id))?.status, 'queued', 'a job queued again for a retry gets the whole wait');
+  await daemon.poll(new Date(retried + 2 * UNKNOWN_OPERATION_GRACE_MS));
+  assert.equal((await daemon.jobs.get(id))?.status, 'failed');
+});
+
+test('in a dry run a job of an operation the manifest does not have fails at once, even with named hosts', async () => {
+  const p = await hosted();
+  const daemon = p.daemon({ host: 'vm1', dryRun: true });
+  await daemon.acquireLeader();
+  const { id } = await enqueue(daemon.jobs, { project: 'demo', workflow: 'added', operation: 'collect', subject: '', input: {}, trigger: { id: 'added', name: 'test', kind: 'manual' } });
+  await daemon.poll();
+  assert.equal((await daemon.jobs.get(id))?.status, 'failed');
+});
+
+test('a job of a disabled workflow waits like one of an operation the host does not have', async () => {
+  const p = await hosted();
+  const workflows = new Map(p.manifest.workflows);
+  workflows.set('demo', { ...workflows.get('demo')!, enabled: false });
+  const daemon = new Daemon({ manifest: { ...p.manifest, workflows }, backend: p.backend, log: p.log, herdr: absentHerdr, host: 'vm1' });
+  await daemon.acquireLeader();
+  const { id } = await hostedJob(p, 'disabled', 'h1');
+  const start = Date.parse((await daemon.jobs.get(id))!.createdAt);
+  await daemon.poll(new Date(start));
+  assert.equal((await daemon.jobs.get(id))?.status, 'queued');
+  await daemon.poll(new Date(start + 2 * UNKNOWN_OPERATION_GRACE_MS));
+  assert.equal((await daemon.jobs.get(id))?.status, 'failed');
+});
+
 test('the wait for a newer manifest is longer by the control interval', async () => {
   const p = await hosted();
   const everyMs = 10 * 60_000;
