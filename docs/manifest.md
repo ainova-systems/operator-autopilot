@@ -144,6 +144,11 @@ it could not start on (docs/root-sessions.md > Several hosts).
 | `control.every` | duration | `5m` | How often the command runs. |
 | `control.timeout` | duration | `10m` | How long one run may take; past it, the command's process group is killed and the run counts as a failure. |
 
+Hosts load a changed manifest minutes apart, so a host may meet a queued job of an operation only
+another host's manifest has. Once the manifest names hosts, such a job stays queued for half an hour
+plus `every` (half an hour without `control`) and then fails; the wait starts again when the daemon
+restarts, or after a pause or a hold. Without named hosts, and in a dry run, it fails at once.
+
 ## Pools
 
 A pool is either a **limit pool**, a counted semaphore (Ainoflow Guard), or a **workspaces pool**,

@@ -1,11 +1,12 @@
 import { after, test } from 'node:test';
 import { strict as assert } from 'node:assert';
+import { Daemon, UNKNOWN_OPERATION_GRACE_MS } from './daemon.ts';
 import { enqueue } from './jobs.ts';
 import { processIdentity, readJsonFile, runPath, sameProcess, type WrapperInfo } from './runfiles.ts';
 import { parseManifest } from './manifest.ts';
-import { requestPause } from './pause.ts';
+import { clearPause, requestPause } from './pause.ts';
 import { coolingProvider, rememberQuota } from './provider-quota.ts';
-import { jobsBy, pollUntil, createTestProject, type TestProject } from './test-support/project.ts';
+import { absentHerdr, jobsBy, pollUntil, createTestProject, type TestProject } from './test-support/project.ts';
 
 const projects: TestProject[] = [];
 after(async () => { for (const p of projects) await p.cleanup(); });
@@ -78,6 +79,65 @@ test('each host runs its own daemon and starts only the jobs of its own workspac
   assert.equal(any?.member, 'h1');
   await pollUntil(vm2, async () => (await jobsBy(vm2, 'hosted', 'remote'))[0]?.status === 'done');
   await pollUntil(vm1, async () => (await jobsBy(vm1, 'hosted', 'any'))[0]?.status === 'done');
+});
+
+test('a job of an operation this host does not have waits for it to load a newer manifest, and fails when it never does', async () => {
+  const p = await hosted();
+  const vm1 = p.daemon({ host: 'vm1' });
+  await vm1.acquireLeader();
+  const { id } = await enqueue(vm1.jobs, { project: 'demo', workflow: 'added', operation: 'collect', subject: '', input: {}, trigger: { id: 'added', name: 'every 1800s', kind: 'timer' } });
+  const start = Date.now();
+  await vm1.poll(new Date(start));
+  await vm1.poll(new Date(start + UNKNOWN_OPERATION_GRACE_MS - 1));
+  assert.equal((await vm1.jobs.get(id))?.status, 'queued');
+  await requestPause(p.backend.docs, 'test', 'hold vm1', new Date(), 'vm1');
+  await vm1.poll(new Date(start + UNKNOWN_OPERATION_GRACE_MS));
+  await clearPause(p.backend.docs, 'vm1');
+  await vm1.poll(new Date(start + UNKNOWN_OPERATION_GRACE_MS + 1));
+  assert.equal((await vm1.jobs.get(id))?.status, 'queued', 'the time a host was paused does not count');
+  await vm1.poll(new Date(start + 2 * UNKNOWN_OPERATION_GRACE_MS + 1));
+  const failed = await vm1.jobs.get(id);
+  assert.equal(failed?.status, 'failed');
+  assert.match(failed?.outcome?.failure?.reason ?? '', /added\/collect is not configured/);
+});
+
+test('a job one host does not know is started by the daemon whose manifest has it', async () => {
+  const p = await hosted();
+  const workflows = new Map(p.manifest.workflows);
+  workflows.delete('demo');
+  const older = new Daemon({ manifest: { ...p.manifest, workflows }, backend: p.backend, log: p.log, herdr: absentHerdr, host: 'vm1' });
+  await older.acquireLeader();
+  const { id } = await hostedJob(p, 'skew', 'h1');
+  await older.poll();
+  assert.equal((await older.jobs.get(id))?.status, 'queued');
+  await p.backend.locks.release('leader.vm1');
+  const updated = p.daemon({ host: 'vm1' });
+  assert.equal(await updated.acquireLeader(), true);
+  await pollUntil(updated, async () => (await updated.jobs.get(id))?.status === 'done');
+});
+
+test('the wait for a newer manifest is longer by the control interval', async () => {
+  const p = await hosted();
+  const everyMs = 10 * 60_000;
+  const daemon = new Daemon({ manifest: { ...p.manifest, control: { update: 'true', everyMs, timeoutMs: 60_000 } }, backend: p.backend, log: p.log, herdr: absentHerdr, host: 'vm1' });
+  await daemon.acquireLeader();
+  const { id } = await enqueue(daemon.jobs, { project: 'demo', workflow: 'added', operation: 'collect', subject: '', input: {}, trigger: { id: 'added', name: 'test', kind: 'manual' } });
+  const start = Date.now();
+  await daemon.poll(new Date(start));
+  await daemon.poll(new Date(start + UNKNOWN_OPERATION_GRACE_MS + everyMs - 1));
+  assert.equal((await daemon.jobs.get(id))?.status, 'queued');
+  await daemon.poll(new Date(start + UNKNOWN_OPERATION_GRACE_MS + everyMs));
+  assert.equal((await daemon.jobs.get(id))?.status, 'failed');
+});
+
+test('without named hosts a job of an operation the manifest does not have fails at once', async () => {
+  const p = await createTestProject();
+  projects.push(p);
+  const daemon = p.daemon();
+  await daemon.acquireLeader();
+  const { id } = await enqueue(daemon.jobs, { project: 'demo', workflow: 'added', operation: 'collect', subject: '', input: {}, trigger: { id: 'added', name: 'test', kind: 'manual' } });
+  await daemon.poll();
+  assert.equal((await daemon.jobs.get(id))?.status, 'failed');
 });
 
 test('a pause holds only the host it was asked on', async () => {

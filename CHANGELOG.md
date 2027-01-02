@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- With several hosts, a job of an operation a host's manifest does not have yet - one added by a change another host loaded first - stays queued for half an hour plus the `control` interval before it fails, instead of failing at once, so the host starts it after loading the change.
+
 ## [0.30.0] - 2027-01-01
 
 - An `every` trigger no longer adds a job while its job of an earlier interval has not started, so hours in which nothing starts, a provider's usage limit included, no longer leave a queue of identical jobs.
