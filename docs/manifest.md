@@ -145,9 +145,13 @@ it could not start on (docs/root-sessions.md > Several hosts).
 | `control.timeout` | duration | `10m` | How long one run may take; past it, the command's process group is killed and the run counts as a failure. |
 
 Hosts load a changed manifest minutes apart, so a host may meet a queued job of an operation only
-another host's manifest has. Once the manifest names hosts, such a job stays queued for half an hour
-plus `every` (half an hour without `control`) and then fails; the wait starts again when the daemon
-restarts, or after a pause or a hold. Without named hosts, and in a dry run, it fails at once.
+another host's manifest has, or one of an operation that was removed or whose workflow was disabled.
+Once the manifest names hosts, such a job stays queued until half an hour plus `every` (half an hour
+without `control`) has passed since it was queued, and then fails. A daemon that has just met it -
+after a start, a pause or a hold - still gives its host `every`, and at least five minutes, to load a
+change; once twice that half hour plus `every` has passed since it was queued, the next pass of a
+host that is neither paused nor held fails it at once. Without named hosts, and in a dry run, it fails
+at once.
 
 ## Pools
 

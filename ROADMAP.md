@@ -14,3 +14,11 @@ and directives, permanent and on-demand slots, a primary host, seeing runs on wo
   ready for a check, and the monitor runs it; today a project wires that itself.
 - **Fail-over of the primary.** While the primary is down, workers finish their runs and nothing new
   is routed.
+
+## A job of an operation only another host has
+
+Problem: with several hosts, the host that decides a job of an operation it does not have has failed
+is the one that lacks it. A host that has the operation but cannot start it for longer than the wait -
+paused, held, cooling down or on a full pool - sees the job failed by a host that never loaded the
+change. Shape: hosts record which operations their loaded manifest has, and a job is failed as unknown
+only when no host that reported recently has its operation.

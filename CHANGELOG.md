@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- With several hosts, a job of an operation a host's manifest does not have yet - one added by a change another host loaded first - stays queued for half an hour plus the `control` interval before it fails, instead of failing at once, so the host starts it after loading the change.
+- With several hosts, a job of an operation a host's manifest does not have yet - one added by a change another host loaded first - stays queued for half an hour plus the `control` interval from when it was queued before it fails, instead of failing at once, so the host starts it after loading the change. A job of an operation that was removed or disabled waits the same, and once twice that has passed since it was queued, restarts, pauses and holds no longer keep it queued.
 
 ## [0.30.0] - 2027-01-01
 

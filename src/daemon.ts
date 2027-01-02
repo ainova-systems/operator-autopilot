@@ -141,6 +141,9 @@ export function leaderKey(hostScope: string | undefined): string {
  */
 export const UNKNOWN_OPERATION_GRACE_MS = 30 * 60_000;
 
+/** The least time a daemon that has just met such a job - after a start, a pause or a hold - gives its host to load a change. */
+const UNKNOWN_OPERATION_RESEEN_MS = 5 * 60_000;
+
 /** How often a daemon reads the orders other hosts left for it. */
 const ORDER_PASS_MS = 30_000;
 
@@ -635,14 +638,15 @@ export class Daemon {
       this.lastExtrasRead = now.getTime();
       await this.readExtraSlots().catch((error: unknown) => this.log.warn('reading the on-demand slots failed; retrying later', { error: errorText(error) }));
     }
-    // A paused or held host loads no changed manifest, so that time does not count against a job it does not know.
+    // A paused or held host loads no changed manifest, so a job it does not know gets another control interval once it is back.
     if (this.paused || this.held !== undefined) this.unknownSince.clear();
     if (this.paused) await this.reportQuiet(this.paused, now);
     else if (this.held === undefined) {
       await this.noticeCooldowns();
       this.passQueued = await this.jobs.list('queued');
       this.passPins = undefined;
-      for (const id of this.unknownSince.keys()) if (!this.passQueued.some((job) => job.id === id)) this.unknownSince.delete(id);
+      const queuedIds = new Set(this.passQueued.map((job) => job.id));
+      for (const id of this.unknownSince.keys()) if (!queuedIds.has(id)) this.unknownSince.delete(id);
       for (const job of this.passQueued) {
         try { await this.dispatch(job, now); } catch (error) { this.log.error('starting a queued job failed', { job: job.id, error: errorText(error) }); }
       }
@@ -1206,13 +1210,20 @@ export class Daemon {
   private mayBeNewer(job: JobRecord, now: Date): boolean {
     // A dry run has a store of its own and loads no changed manifest.
     if (this.hostScope === undefined || this.dryRun) return false;
+    // The wait counts from when the job was queued, which every host and every restart read alike; a
+    // daemon that has just met the job still gives its host a control interval to load a change. No job
+    // waits past twice the grace, so restarts, pauses and holds cannot keep it queued for ever.
+    const everyMs = this.manifest.control?.everyMs ?? 0;
+    const grace = UNKNOWN_OPERATION_GRACE_MS + everyMs;
+    const queuedFor = now.getTime() - Date.parse(job.createdAt);
+    if (queuedFor >= 2 * grace) return false;
     const since = this.unknownSince.get(job.id);
     if (since === undefined) {
       this.unknownSince.set(job.id, now.getTime());
       this.log.info('job left queued: this host\'s manifest does not have its operation; another host may have loaded a newer one', { job: job.id, workflow: job.workflow, operation: job.operation });
       return true;
     }
-    return now.getTime() - since < UNKNOWN_OPERATION_GRACE_MS + (this.manifest.control?.everyMs ?? 0);
+    return queuedFor < grace || now.getTime() - since < Math.max(everyMs, UNKNOWN_OPERATION_RESEEN_MS);
   }
 
   private async dispatch(queuedJob: JobRecord, now: Date): Promise<void> {

@@ -86,7 +86,7 @@ test('a job of an operation this host does not have waits for it to load a newer
   const vm1 = p.daemon({ host: 'vm1' });
   await vm1.acquireLeader();
   const { id } = await enqueue(vm1.jobs, { project: 'demo', workflow: 'added', operation: 'collect', subject: '', input: {}, trigger: { id: 'added', name: 'every 1800s', kind: 'timer' } });
-  const start = Date.now();
+  const start = Date.parse((await vm1.jobs.get(id))!.createdAt);
   await vm1.poll(new Date(start));
   await vm1.poll(new Date(start + UNKNOWN_OPERATION_GRACE_MS - 1));
   assert.equal((await vm1.jobs.get(id))?.status, 'queued');
@@ -94,7 +94,7 @@ test('a job of an operation this host does not have waits for it to load a newer
   await vm1.poll(new Date(start + UNKNOWN_OPERATION_GRACE_MS));
   await clearPause(p.backend.docs, 'vm1');
   await vm1.poll(new Date(start + UNKNOWN_OPERATION_GRACE_MS + 1));
-  assert.equal((await vm1.jobs.get(id))?.status, 'queued', 'the time a host was paused does not count');
+  assert.equal((await vm1.jobs.get(id))?.status, 'queued', 'a host back from a pause gets time to load the change');
   await vm1.poll(new Date(start + 2 * UNKNOWN_OPERATION_GRACE_MS + 1));
   const failed = await vm1.jobs.get(id);
   assert.equal(failed?.status, 'failed');
@@ -116,13 +116,35 @@ test('a job one host does not know is started by the daemon whose manifest has i
   await pollUntil(updated, async () => (await updated.jobs.get(id))?.status === 'done');
 });
 
+test('restarts do not keep a job of an operation no host has queued for ever', async () => {
+  const p = await hosted();
+  const first = p.daemon({ host: 'vm1' });
+  await first.acquireLeader();
+  const { id } = await enqueue(first.jobs, { project: 'demo', workflow: 'added', operation: 'collect', subject: '', input: {}, trigger: { id: 'added', name: 'test', kind: 'manual' } });
+  const start = Date.parse((await first.jobs.get(id))!.createdAt);
+  await first.poll(new Date(start));
+  let daemon = first;
+  for (let minutes = 4; minutes < 60; minutes += 4) {
+    await p.backend.locks.release('leader.vm1');
+    daemon = p.daemon({ host: 'vm1' });
+    assert.equal(await daemon.acquireLeader(), true);
+    await daemon.poll(new Date(start + minutes * 60_000));
+    assert.equal((await daemon.jobs.get(id))?.status, 'queued', `still waiting after ${minutes} minutes`);
+  }
+  await p.backend.locks.release('leader.vm1');
+  daemon = p.daemon({ host: 'vm1' });
+  await daemon.acquireLeader();
+  await daemon.poll(new Date(start + 2 * UNKNOWN_OPERATION_GRACE_MS));
+  assert.equal((await daemon.jobs.get(id))?.status, 'failed', 'a restart every few minutes no longer keeps it queued');
+});
+
 test('the wait for a newer manifest is longer by the control interval', async () => {
   const p = await hosted();
   const everyMs = 10 * 60_000;
   const daemon = new Daemon({ manifest: { ...p.manifest, control: { update: 'true', everyMs, timeoutMs: 60_000 } }, backend: p.backend, log: p.log, herdr: absentHerdr, host: 'vm1' });
   await daemon.acquireLeader();
   const { id } = await enqueue(daemon.jobs, { project: 'demo', workflow: 'added', operation: 'collect', subject: '', input: {}, trigger: { id: 'added', name: 'test', kind: 'manual' } });
-  const start = Date.now();
+  const start = Date.parse((await daemon.jobs.get(id))!.createdAt);
   await daemon.poll(new Date(start));
   await daemon.poll(new Date(start + UNKNOWN_OPERATION_GRACE_MS + everyMs - 1));
   assert.equal((await daemon.jobs.get(id))?.status, 'queued');
